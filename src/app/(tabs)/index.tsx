@@ -7,10 +7,12 @@ import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { useSystemsStore } from '@/store/systems-store';
 
 export default function MessageScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
+  const systems = useSystemsStore((state) => state.systems);
 
   return (
     <ScrollView
@@ -43,12 +45,42 @@ export default function MessageScreen() {
         <View style={[styles.divider, { backgroundColor: theme.text }]} />
       </View>
 
-      <ThemedView style={styles.header}>
-        <ThemedText type="title">Message</ThemedText>
-        <ThemedText themeColor="textSecondary">
-          Your conversations and messages.
-        </ThemedText>
-      </ThemedView>
+      {systems.length > 0 ? (
+        <View style={styles.systemsList}>
+          {systems.map((system) => (
+            <Pressable
+              key={system.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${system.name}`}
+              onPress={() =>
+                router.push({ pathname: '/chat/[id]', params: { id: system.id } })
+              }
+              style={({ pressed }) => [
+                styles.systemCard,
+                { borderColor: theme.text },
+                pressed && styles.addButtonPressed,
+              ]}>
+              <View style={[styles.systemAvatar, { borderColor: theme.text }]}>
+                <Icon name="user" size={20} color={theme.text} />
+              </View>
+              <View style={styles.systemInfo}>
+                <ThemedText style={styles.systemName}>{system.name}</ThemedText>
+                <ThemedText themeColor="textSecondary" style={styles.systemMeta}>
+                  Active • Primary Workspace
+                </ThemedText>
+              </View>
+              <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+            </Pressable>
+          ))}
+        </View>
+      ) : (
+        <ThemedView style={styles.header}>
+          <ThemedText type="title">Message</ThemedText>
+          <ThemedText themeColor="textSecondary">
+            Your conversations and messages.
+          </ThemedText>
+        </ThemedView>
+      )}
     </ScrollView>
   );
 }
@@ -62,6 +94,7 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
     padding: Spacing.four,
+    paddingBottom: 108,
     gap: Spacing.three,
   },
   searchHeader: {
@@ -100,6 +133,38 @@ const styles = StyleSheet.create({
   divider: {
     height: 1.5,
     width: '100%',
+  },
+  systemsList: {
+    gap: 12,
+  },
+  systemCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1.5,
+  },
+  systemAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  systemInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  systemName: {
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  systemMeta: {
+    fontSize: 13,
+    fontWeight: '400',
   },
   header: {
     gap: Spacing.two,

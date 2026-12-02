@@ -1,15 +1,20 @@
 import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { Icon } from '@/components/icon';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { useSystemsStore } from '@/store/systems-store';
 
 export default function CreateScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
+  const createSystem = useSystemsStore((state) => state.createSystem);
+  const systemsCount = useSystemsStore((state) => state.systems.length);
+  const [name, setName] = useState('');
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -19,10 +24,19 @@ export default function CreateScreen() {
     }
   };
 
+  const handleCreate = () => {
+    const trimmed = name.trim();
+    const resolvedName = trimmed.length > 0 ? trimmed : `AI System ${systemsCount + 1}`;
+    createSystem(resolvedName);
+    setName('');
+    handleBack();
+  };
+
   return (
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
       contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={[
         styles.contentContainer,
         contentWidth !== undefined && { width: contentWidth },
@@ -35,7 +49,7 @@ export default function CreateScreen() {
           style={({ pressed }) => [
             styles.backButton,
             { borderColor: theme.text },
-            pressed && styles.backButtonPressed,
+            pressed && styles.pressed,
           ]}>
           <Icon name="arrow-left" size={20} color={theme.text} />
         </Pressable>
@@ -67,21 +81,38 @@ export default function CreateScreen() {
 
       <View style={styles.fieldSection}>
         <ThemedText style={styles.fieldLabel}>System Name</ThemedText>
-        <View style={[styles.inputBox, { borderColor: theme.text }]}>
-          <ThemedText themeColor="textSecondary" style={styles.inputPlaceholder}>
-            Enter system name...
-          </ThemedText>
-        </View>
+        <TextInput
+          value={name}
+          onChangeText={setName}
+          placeholder="Enter system name..."
+          placeholderTextColor={theme.textSecondary}
+          returnKeyType="done"
+          onSubmitEditing={handleCreate}
+          accessibilityLabel="System Name"
+          style={[
+            styles.inputBox,
+            {
+              borderColor: theme.text,
+              color: theme.text,
+            },
+          ]}
+        />
         <ThemedText themeColor="textSecondary" style={styles.helperText}>
           Leave blank to auto-generate a wireframe system name.
         </ThemedText>
       </View>
 
-      <View style={styles.footer}>
-        <View style={[styles.createButton, { borderColor: theme.text }]}>
-          <ThemedText style={styles.createButtonLabel}>Create</ThemedText>
-        </View>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Create"
+        onPress={handleCreate}
+        style={({ pressed }) => [
+          styles.createButton,
+          { borderColor: theme.text },
+          pressed && styles.pressed,
+        ]}>
+        <ThemedText style={styles.createButtonLabel}>Create</ThemedText>
+      </Pressable>
     </ScrollView>
   );
 }
@@ -112,7 +143,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  backButtonPressed: {
+  pressed: {
     opacity: 0.65,
   },
   entityTag: {
@@ -167,20 +198,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1.5,
     paddingHorizontal: Spacing.three,
-    justifyContent: 'center',
-  },
-  inputPlaceholder: {
     fontSize: 15,
-    fontWeight: '400',
   },
   helperText: {
     fontSize: 13,
     lineHeight: 19,
     fontWeight: '400',
-  },
-  footer: {
-    marginTop: 'auto',
-    paddingTop: Spacing.five,
   },
   createButton: {
     height: 54,
