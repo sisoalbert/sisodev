@@ -15,12 +15,14 @@ interface PublishModalProps {
   setContributors: (contributors: string) => void;
   category: string;
   setCategory: (category: string) => void;
+  categories?: string[];
   tags: string;
   setTags: (tags: string) => void;
   status: BlogStatus;
   setStatus: (status: BlogStatus) => void;
   visibility: Visibility;
   setVisibility: (visibility: Visibility) => void;
+  onImageClick?: () => void;
 }
 
 const PublishModal: React.FC<PublishModalProps> = ({ 
@@ -37,12 +39,14 @@ const PublishModal: React.FC<PublishModalProps> = ({
   setContributors,
   category,
   setCategory,
+  categories = ["Technology", "Programming", "Web Development", "AI", "Data Science", "Machine Learning", "DevOps", "Design", "Other"],
   tags,
   setTags,
   status,
   setStatus,
   visibility,
-  setVisibility
+  setVisibility,
+  onImageClick
 }) => {
   useEffect(() => {
     if (isOpen && !imageUrl) {
@@ -190,6 +194,26 @@ const PublishModal: React.FC<PublishModalProps> = ({
                 fontSize: '0.875rem'
               }}
             />
+            {onImageClick && (
+              <button
+                type="button"
+                onClick={onImageClick}
+                style={{
+                  padding: '0.5rem',
+                  backgroundColor: '#3b82f6',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '0.375rem',
+                  cursor: 'pointer',
+                  fontSize: '0.75rem',
+                  fontWeight: '500',
+                  marginTop: '0.5rem',
+                  display: 'block'
+                }}
+              >
+                Upload Image
+              </button>
+            )}
           </div>
 
           <div style={{ marginBottom: '1rem' }}>
@@ -239,13 +263,10 @@ const PublishModal: React.FC<PublishModalProps> = ({
                 fontSize: '0.875rem'
               }}
             >
-              <option value="Web Development">Web Development</option>
-              <option value="Mobile Development">Mobile Development</option>
-              <option value="Data Science">Data Science</option>
-              <option value="Machine Learning">Machine Learning</option>
-              <option value="DevOps">DevOps</option>
-              <option value="Design">Design</option>
-              <option value="Other">Other</option>
+              <option value="">Select a category</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
             </select>
           </div>
 

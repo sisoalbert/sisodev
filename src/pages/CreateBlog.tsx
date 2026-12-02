@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import Editor from "../components/Editor";
-import PublishModal from "../components/PublishModal";
 import SectionSidebar from "../components/SectionSidebar";
 import { useAuthStore } from "../store/authStore";
 import { useBlogStore } from "../store/blogStore";
 import type { Section, BlogStatus, Visibility } from "../types";
 import SEO from "../components/SEO";
 import { Menu, X } from "lucide-react";
+import { UploadModal } from "../components/modals";
 
 // Media query hook for responsive behavior
 function useMediaQuery(query: string) {
@@ -29,12 +29,13 @@ function useMediaQuery(query: string) {
 function CreateBlog() {
   const [currentSectionId, setCurrentSectionId] = useState<string | null>(null);
   const [mode, setMode] = useState("edit");
-  const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [subTitle, setSubTitle] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [tags, setTags] = useState("");
   const [category, setCategory] = useState("");
+  const [categories, setCategories] = useState<string[]>(["Technology", "Programming", "Web Development", "AI", "Data Science"]);
   const [contributors, setContributors] = useState("");
   const [sections, setSections] = useState<Section[]>([]);
   const [status, setStatus] = useState<BlogStatus>("published");
@@ -118,6 +119,13 @@ function CreateBlog() {
 
   const handleModeChange = (mode: string) => {
     setMode(mode);
+  };
+
+  const handleAddCustomCategory = (newCategory: string) => {
+    if (newCategory && !categories.includes(newCategory)) {
+      setCategories(prev => [...prev, newCategory]);
+      setCategory(newCategory);
+    }
   };
 
   const handlePublish = async (e: React.FormEvent) => {
@@ -364,7 +372,7 @@ function CreateBlog() {
                 </button>
               )}
               <button
-                onClick={() => setIsPublishModalOpen(true)}
+                onClick={() => setIsUploadModalOpen(true)}
                 style={{
                   padding: "0.5rem 1rem",
                   backgroundColor: "#10b981",
@@ -402,9 +410,9 @@ function CreateBlog() {
           </div>
         </div>
 
-        <PublishModal
-          isOpen={isPublishModalOpen}
-          onClose={() => setIsPublishModalOpen(false)}
+        <UploadModal
+          isOpen={isUploadModalOpen}
+          onClose={() => setIsUploadModalOpen(false)}
           onPublish={handlePublish}
           title={title}
           setTitle={setTitle}
@@ -416,12 +424,14 @@ function CreateBlog() {
           setContributors={setContributors}
           category={category}
           setCategory={setCategory}
+          categories={categories}
           tags={tags}
           setTags={setTags}
           status={status}
           setStatus={setStatus}
           visibility={visibility}
           setVisibility={setVisibility}
+          onAddCustomCategory={handleAddCustomCategory}
         />
 
         {/* Mobile Sections Drawer - Only show on mobile */}
