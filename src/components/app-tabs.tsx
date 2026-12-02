@@ -29,14 +29,6 @@ export default function AppTabs() {
           color: dynamicTint,
         },
       }}>
-      <NativeTabs.Trigger name="avatar" prominent>
-        <NativeTabs.Trigger.Label>Avatar</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf={{ default: 'person.crop.circle', selected: 'person.crop.circle.fill' }}
-          md="account_circle"
-        />
-      </NativeTabs.Trigger>
-
       <NativeTabs.Trigger name="index">
         <NativeTabs.Trigger.Label>Message</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
@@ -53,11 +45,11 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="notifications">
-        <NativeTabs.Trigger.Label>Notifications</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="avatar" prominent>
+        <NativeTabs.Trigger.Label>Avatar</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
-          sf={{ default: 'bell', selected: 'bell.fill' }}
-          md="notifications"
+          sf={{ default: 'person.crop.circle', selected: 'person.crop.circle.fill' }}
+          md="account_circle"
         />
       </NativeTabs.Trigger>
     </NativeTabs>
