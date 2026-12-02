@@ -8,6 +8,8 @@
     "scheme": "sisodev",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.questerstudios.SisoDev",
       "icon": "./assets/expo.icon"
     },
     "android": {
@@ -17,6 +19,7 @@
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
+      "package": "com.questerstudios.SisoDev",
       "predictiveBackGestureEnabled": false
     },
     "web": {
