@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Icon } from '@/components/icon';
 import { ThemedText } from '@/components/themed-text';
-import { Fonts, Spacing } from '@/constants/theme';
+import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -23,7 +23,10 @@ export default function CreateScreen() {
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={[styles.contentContainer, { width: contentWidth }]}>
+      contentContainerStyle={[
+        styles.contentContainer,
+        contentWidth !== undefined && { width: contentWidth },
+      ]}>
       <View style={styles.topBar}>
         <Pressable
           accessibilityRole="button"
@@ -89,6 +92,8 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     flexGrow: 1,
+    width: '100%',
+    maxWidth: MaxContentWidth,
     alignSelf: 'center',
     paddingHorizontal: Spacing.four,
     paddingTop: Spacing.four,

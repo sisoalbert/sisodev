@@ -2,7 +2,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { type ThemePreference, useThemePreference } from '@/context/theme-preference';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
@@ -22,7 +22,10 @@ export default function AvatarScreen() {
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={[styles.contentContainer, { width: contentWidth }]}>
+      contentContainerStyle={[
+        styles.contentContainer,
+        contentWidth !== undefined && { width: contentWidth },
+      ]}>
       <ThemedView style={styles.header}>
         <ThemedText type="title">Avatar</ThemedText>
         <ThemedText themeColor="textSecondary">
@@ -77,6 +80,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
+    width: '100%',
+    maxWidth: MaxContentWidth,
     alignSelf: 'center',
     padding: Spacing.four,
     gap: Spacing.four,

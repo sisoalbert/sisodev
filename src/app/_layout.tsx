@@ -19,7 +19,10 @@ function RootLayoutContent() {
   const colorScheme = useColorScheme();
   useFonts(
     Platform.OS === 'web'
-      ? { [iconsGlyphMap.m.f]: require('@/assets/nanoicons/icons.ttf') }
+      ? {
+          icons: require('@/assets/nanoicons/icons.ttf'),
+          [iconsGlyphMap.m.f]: require('@/assets/nanoicons/icons.ttf'),
+        }
       : {}
   );
 

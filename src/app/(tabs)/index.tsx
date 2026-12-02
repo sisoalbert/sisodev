@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Icon } from '@/components/icon';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -16,7 +16,10 @@ export default function MessageScreen() {
     <ScrollView
       style={[styles.scrollView, { backgroundColor: theme.background }]}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={[styles.contentContainer, { width: contentWidth }]}>
+      contentContainerStyle={[
+        styles.contentContainer,
+        contentWidth !== undefined && { width: contentWidth },
+      ]}>
       <View style={styles.searchHeader}>
         <View style={styles.searchRow}>
           <View style={[styles.searchPill, { borderColor: theme.text }]}>
@@ -55,6 +58,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
+    width: '100%',
+    maxWidth: MaxContentWidth,
     alignSelf: 'center',
     padding: Spacing.four,
     gap: Spacing.three,
