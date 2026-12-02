@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "sisodev",
-    "slug": "sisodev",
+    "name": "Siso",
+    "slug": "siso",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "sisodev",
+    "scheme": "siso",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
