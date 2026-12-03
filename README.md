@@ -12,7 +12,8 @@ Bun monorepo for Siso.
 ```text
 sisodev/
 ├── docs/
-│   └── email-auth.md            # Email & password auth architecture and API guide
+│   ├── email-auth.md            # Backend email & password auth architecture and API guide
+│   └── email-auth-client.md     # Client auth screens, SecureStore, and protected routes guide
 ├── siso-client/                 # Expo / React Native app (iOS, Android, Web)
 │   ├── assets/                  # App icons, images, and nano-icons
 │   ├── scripts/                 # Helper scripts
@@ -47,7 +48,8 @@ sisodev/
 
 ## Documentation
 
-- [Email & Password Authentication](./docs/email-auth.md)
+- [Backend Email & Password Auth](./docs/email-auth.md)
+- [Client Auth & Protected Routes](./docs/email-auth-client.md)
 - [Backend Guide](./siso-backend/README.md)
 - [Client Guide](./siso-client/README.md)
 

@@ -23,7 +23,9 @@ export default defineConfig(({ mode }) => {
           id: D1_DATABASE_ID,
         }),
         ALLOWED_ORIGINS: bindings.text(
-          isProd ? "https://siso.app" : "http://localhost:8081,http://localhost:19006"
+          isProd
+            ? "https://siso.app,http://localhost:8081"
+            : "http://localhost:8081,http://localhost:19006"
         ),
         COOKIE_SECURE: bindings.text(isProd ? "true" : "false"),
       },

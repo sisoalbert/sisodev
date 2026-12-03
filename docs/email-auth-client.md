@@ -1,0 +1,163 @@
+# Client Email & Password Authentication (`siso-client`)
+
+This document explains how authentication, token persistence, and protected navigation work in `siso-client` (Expo / React Native for iOS, Android, and Web) and how it integrates with [`siso-backend`](./email-auth.md).
+
+---
+
+## Architecture & Lifecycle
+
+`siso-client` uses **Expo Router Protected Routes** (`<Stack.Protected>`), a React 19 `SessionProvider` context, platform-aware token persistence (`expo-secure-store` on native, `localStorage` on web), and Bearer token authentication against `siso-backend`.
+
+```mermaid
+sequenceDiagram
+    participant App as siso-client (_layout.tsx)
+    participant Store as SecureStore / localStorage
+    participant API as siso-backend (Workers)
+
+    App->>Store: Read "siso_session" token (splash stays visible)
+    alt Stored token found
+        App->>API: GET /api/v1/auth/me (Authorization: Bearer)
+        alt 200 OK
+            API-->>App: { user }
+            App->>App: Hide splash -> render <Stack.Protected guard={!!session}>
+        else 401 Unauthorized
+            API-->>App: 401
+            App->>Store: Clear "siso_session"
+            App->>App: Hide splash -> redirect to /sign-in
+        end
+    else No stored token
+        App->>App: Hide splash -> render <Stack.Protected guard={!session}> (/sign-in)
+    end
+```
+
+### Source Map
+
+| Responsibility | File |
+| :--- | :--- |
+| Protected routes & root provider tree | `siso-client/src/app/_layout.tsx` |
+| Sign-in screen (`/sign-in`) | `siso-client/src/app/sign-in.tsx` |
+| Sign-up screen (`/sign-up`) | `siso-client/src/app/sign-up.tsx` |
+| Account info & sign-out controls | `siso-client/src/app/(tabs)/avatar.tsx` |
+| Auth context (`SessionProvider`, `useSession`) | `siso-client/src/context/session.tsx` |
+| Persistent token hook (`useStorageState`) | `siso-client/src/hooks/use-storage-state.ts` |
+| Backend HTTP client (`auth-api.ts`) | `siso-client/src/lib/auth-api.ts` |
+| Native splash coordination | `siso-client/src/components/splash-screen-controller.tsx` |
+| Animated splash overlay (`ready` gate) | `siso-client/src/components/animated-icon.tsx` |
+
+---
+
+## Protected Routes (`_layout.tsx`)
+
+`siso-client/src/app/_layout.tsx` wraps the app in `ThemePreferenceProvider` and `SessionProvider`, then splits the root Expo Router `<Stack>` into two mutually exclusive `<Stack.Protected>` groups:
+
+```tsx
+<Stack screenOptions={{ headerShown: false }}>
+  <Stack.Protected guard={!!session}>
+    <Stack.Screen name="(tabs)" />
+    <Stack.Screen name="create" />
+    <Stack.Screen name="chat/[id]" />
+  </Stack.Protected>
+
+  <Stack.Protected guard={!session}>
+    <Stack.Screen name="sign-in" />
+    <Stack.Screen name="sign-up" />
+  </Stack.Protected>
+</Stack>
+```
+
+- When **unauthenticated** (`!session`), any attempt to open `/`, `/create`, `/chat/[id]`, or deep links automatically redirects to `/sign-in`.
+- When **authenticated** (`!!session`), `/sign-in` and `/sign-up` are guarded off and the user lands in `(tabs)`.
+- While `isLoading` is `true`:
+  - **iOS / Android**: `SplashScreenController` and `AnimatedSplashOverlay` (`ready={!isLoading}`) keep the splash screen up until storage read + session verification completes—preventing any flash of `/sign-in`.
+  - **Web**: `RootNavigator` renders a centered themed `ActivityIndicator` until `isLoading` resolves.
+
+---
+
+## Token Storage & Session Hydration
+
+### Storage (`use-storage-state.ts`)
+- Storage key: `siso_session`
+- **iOS / Android**: Stored securely in the OS Keychain / Keystore via `expo-secure-store` (`SecureStore.getItemAsync`, `setItemAsync`, `deleteItemAsync`).
+- **Web**: Stored in `localStorage` with `typeof localStorage !== 'undefined'` guards so Expo static web rendering (`expo export -p web`) runs cleanly without browser globals.
+
+### Context (`session.tsx`)
+`useSession()` exposes:
+
+```ts
+type AuthContextValue = {
+  session: string | null;
+  user: AuthUser | null;
+  isLoading: boolean;
+  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+  signOutAll: () => Promise<void>;
+};
+```
+
+Key behaviors:
+- **Startup verification**: When a token is loaded from storage, `SessionProvider` calls `GET /api/v1/auth/me` to hydrate `user` and confirm the session is still active.
+  - On `401 Unauthorized`, the stale token is cleared from storage and `<Stack.Protected>` routes the user to `/sign-in`.
+  - On transient network/offline errors, the local token is preserved so launching offline does not unexpectedly log the user out.
+- **No redundant `/me` call after login/signup**: `signIn()` and `signUp()` immediately record the verified `{ token, user }` returned by `/login` or `/register`.
+- **Optimistic sign-out**: `signOut()` and `signOutAll()` clear local state and storage immediately, then call `POST /api/v1/auth/logout` or `POST /api/v1/auth/logout-all` best-effort so the user is never stuck signed in if offline.
+
+---
+
+## Backend API Integration (`auth-api.ts`)
+
+Base URL resolution:
+
+```ts
+export const API_BASE_URL = (
+  process.env.EXPO_PUBLIC_API_URL ?? 'https://siso-backend.sisodev-com.workers.dev'
+).replace(/\/+$/, '');
+```
+
+All client auth requests use `siso-backend`'s **Native / Bearer** mode:
+
+| Function | Endpoint | Headers |
+| :--- | :--- | :--- |
+| `registerWithEmail(email, password)` | `POST /api/v1/auth/register` | `Content-Type: application/json`, `X-Auth-Mode: bearer` |
+| `loginWithEmail(email, password)` | `POST /api/v1/auth/login` | `Content-Type: application/json`, `X-Auth-Mode: bearer` |
+| `fetchCurrentUser(token)` | `GET /api/v1/auth/me` | `Authorization: Bearer <token>` |
+| `logoutSession(token)` | `POST /api/v1/auth/logout` | `Authorization: Bearer <token>` |
+| `logoutAllSessions(token)` | `POST /api/v1/auth/logout-all` | `Authorization: Bearer <token>` |
+
+Errors returned by the API (`{ error: "..." }`) or network failures are surfaced as typed `AuthApiError` instances with `.status` and `.message`, displayed inline in the form alert banner.
+
+---
+
+## Auth Screens
+
+- **`/sign-in` (`siso-client/src/app/sign-in.tsx`)**
+  - Email & password inputs with keyboard focus chaining (`next` -> `done`), show/hide password toggle, autofill hints (`email`, `current-password`), inline validation, loading indicator, and `<Link href="/sign-up" replace>`.
+- **`/sign-up` (`siso-client/src/app/sign-up.tsx`)**
+  - Email, password, and confirm-password inputs matching `siso-backend` validation rules (valid email, password 8–128 characters, confirmation match), show/hide toggle, error alert banner, and `<Link href="/sign-in" replace>`.
+- **Account section (`siso-client/src/app/(tabs)/avatar.tsx`)**
+  - Displays the authenticated `user.email` and provides **Sign out** (current session) and **Sign out of all devices** (`POST /api/v1/auth/logout-all`) buttons.
+
+---
+
+## Testing & Environment Setup
+
+### Local Web Development (`bun client:web`)
+By default, `siso-client` targets `https://siso-backend.sisodev-com.workers.dev`, whose production `ALLOWED_ORIGINS` is `https://siso.app`. When testing from `http://localhost:8081` on Web:
+
+1. Start the local backend (`bun backend`, which allows `http://localhost:8081` in dev mode).
+2. Point `siso-client/.env` at your local Worker URL:
+   ```dotenv
+   EXPO_PUBLIC_API_URL=http://localhost:5173
+   ```
+3. Run `bun client:web`.
+
+*(Alternatively, add `http://localhost:8081` to `ALLOWED_ORIGINS` in `siso-backend/cloudflare.config.ts` and redeploy.)*
+
+### Native iOS & Android Builds
+`expo-secure-store` includes native code (config plugin added to `siso-client/app.json`). Rebuild your development build before testing on a simulator or physical device:
+
+```bash
+bun client:ios
+# or
+bun client:android
+```

@@ -1,8 +1,10 @@
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useSession } from '@/context/session';
 import { type ThemePreference, useThemePreference } from '@/context/theme-preference';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
@@ -17,6 +19,22 @@ export default function AvatarScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { preference, setPreference, colorScheme } = useThemePreference();
+  const { user, signOut, signOutAll } = useSession();
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOut = async (allDevices: boolean) => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      if (allDevices) {
+        await signOutAll();
+      } else {
+        await signOut();
+      }
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return (
     <ScrollView
@@ -71,6 +89,51 @@ export default function AvatarScreen() {
           })}
         </View>
       </View>
+
+      <View style={styles.section}>
+        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+          Account
+        </ThemedText>
+        <View style={[styles.accountCard, { backgroundColor: theme.backgroundElement }]}>
+          <ThemedText type="small" themeColor="textSecondary">
+            Signed in as
+          </ThemedText>
+          <ThemedText style={styles.accountEmail}>{user?.email ?? 'Authenticated user'}</ThemedText>
+        </View>
+
+        <View style={styles.accountActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Sign out"
+            disabled={signingOut}
+            onPress={() => handleSignOut(false)}
+            style={({ pressed }) => [
+              styles.accountButton,
+              { borderColor: theme.text },
+              (pressed || signingOut) && styles.segmentPressed,
+            ]}>
+            {signingOut ? (
+              <ActivityIndicator color={theme.text} />
+            ) : (
+              <ThemedText style={styles.accountButtonLabel}>Sign out</ThemedText>
+            )}
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Sign out of all devices"
+            disabled={signingOut}
+            onPress={() => handleSignOut(true)}
+            style={({ pressed }) => [
+              styles.accountSecondaryButton,
+              (pressed || signingOut) && styles.segmentPressed,
+            ]}>
+            <ThemedText type="small" themeColor="textSecondary">
+              Sign out of all devices
+            </ThemedText>
+          </Pressable>
+        </View>
+      </View>
     </ScrollView>
   );
 }
@@ -117,5 +180,35 @@ const styles = StyleSheet.create({
   },
   segmentLabelActive: {
     fontWeight: '600',
+  },
+  accountCard: {
+    borderRadius: 14,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 14,
+    gap: 4,
+  },
+  accountEmail: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  accountActions: {
+    gap: Spacing.two,
+    marginTop: Spacing.one,
+  },
+  accountButton: {
+    height: 48,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  accountButtonLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  accountSecondaryButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.two,
   },
 });

@@ -1,22 +1,52 @@
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { Platform } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { iconsGlyphMap } from '@/components/icon';
+import { SplashScreenController } from '@/components/splash-screen-controller';
+import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-
-SplashScreen.preventAutoHideAsync();
+import { useTheme } from '@/hooks/use-theme';
 
 export const unstable_settings = {
   anchor: '(tabs)',
 };
 
+function RootNavigator() {
+  const { session, isLoading } = useSession();
+  const theme = useTheme();
+
+  if (isLoading) {
+    return (
+      <View style={[styles.loadingContainer, { backgroundColor: theme.background }]}>
+        <ActivityIndicator color={theme.text} />
+      </View>
+    );
+  }
+
+  return (
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Protected guard={!!session}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="create" />
+        <Stack.Screen name="chat/[id]" />
+      </Stack.Protected>
+
+      <Stack.Protected guard={!session}>
+        <Stack.Screen name="sign-in" />
+        <Stack.Screen name="sign-up" />
+      </Stack.Protected>
+    </Stack>
+  );
+}
+
 function RootLayoutContent() {
   const colorScheme = useColorScheme();
+  const { isLoading } = useSession();
+
   useFonts(
     Platform.OS === 'web'
       ? {
@@ -29,8 +59,9 @@ function RootLayoutContent() {
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-      <AnimatedSplashOverlay />
-      <Stack screenOptions={{ headerShown: false }} />
+      <SplashScreenController />
+      <AnimatedSplashOverlay ready={!isLoading} />
+      <RootNavigator />
     </ThemeProvider>
   );
 }
@@ -38,7 +69,17 @@ function RootLayoutContent() {
 export default function RootLayout() {
   return (
     <ThemePreferenceProvider>
-      <RootLayoutContent />
+      <SessionProvider>
+        <RootLayoutContent />
+      </SessionProvider>
     </ThemePreferenceProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
