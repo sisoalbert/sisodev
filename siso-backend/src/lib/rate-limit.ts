@@ -1,0 +1,96 @@
+export type RateLimitStatus = {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSeconds: number;
+};
+
+export interface RateLimiter {
+  check(key: string, limit: number): Promise<RateLimitStatus>;
+  consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitStatus>;
+  reset(key: string): Promise<void>;
+}
+
+export const RATE_LIMITS = {
+  registerIp: { limit: 5, windowSeconds: 15 * 60 },
+  loginIp: { limit: 20, windowSeconds: 15 * 60 },
+  loginEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
+} as const;
+
+/**
+ * D1-backed strongly consistent fixed-window rate limiter.
+ * Abstracted behind RateLimiter so it can be swapped to Durable Objects later
+ * without changing route handlers.
+ */
+export class D1RateLimiter implements RateLimiter {
+  constructor(private readonly db: D1Database) {}
+
+  async check(key: string, limit: number): Promise<RateLimitStatus> {
+    const now = Math.floor(Date.now() / 1000);
+    const row = await this.db
+      .prepare("SELECT count, reset_at FROM rate_limits WHERE key = ?")
+      .bind(key)
+      .first<{ count: number; reset_at: number }>();
+
+    if (!row || row.reset_at <= now) {
+      return { allowed: true, remaining: limit, retryAfterSeconds: 0 };
+    }
+
+    if (row.count >= limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSeconds: Math.max(1, row.reset_at - now),
+      };
+    }
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, limit - row.count),
+      retryAfterSeconds: 0,
+    };
+  }
+
+  async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitStatus> {
+    const now = Math.floor(Date.now() / 1000);
+    const nextResetAt = now + windowSeconds;
+
+    const row = await this.db
+      .prepare(
+        `INSERT INTO rate_limits (key, count, reset_at)
+         VALUES (?1, 1, ?2)
+         ON CONFLICT(key) DO UPDATE SET
+           count = CASE
+             WHEN rate_limits.reset_at <= ?3 THEN 1
+             ELSE rate_limits.count + 1
+           END,
+           reset_at = CASE
+             WHEN rate_limits.reset_at <= ?3 THEN excluded.reset_at
+             ELSE rate_limits.reset_at
+           END
+         RETURNING count, reset_at`
+      )
+      .bind(key, nextResetAt, now)
+      .first<{ count: number; reset_at: number }>();
+
+    const count = row?.count ?? 1;
+    const resetAt = row?.reset_at ?? nextResetAt;
+
+    if (count > limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSeconds: Math.max(1, resetAt - now),
+      };
+    }
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, limit - count),
+      retryAfterSeconds: 0,
+    };
+  }
+
+  async reset(key: string): Promise<void> {
+    await this.db.prepare("DELETE FROM rate_limits WHERE key = ?").bind(key).run();
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "siso-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "db:migrate:local": "cf d1 migrations apply 3d3e853e-4aac-4296-9b4a-061e421248f4 --local",
+    "db:migrate:remote": "cf d1 migrations apply 3d3e853e-4aac-4296-9b4a-061e421248f4",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "cf": "1.0.0-rc.7",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

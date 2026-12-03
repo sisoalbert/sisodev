@@ -9,7 +9,11 @@
     "client:ios": "bun --cwd siso-client ios",
     "client:android": "bun --cwd siso-client android",
     "client:web": "bun --cwd siso-client web",
+    "backend": "bun --cwd siso-backend dev",
+    "backend:build": "bun --cwd siso-backend build",
+    "backend:deploy": "bun --cwd siso-backend deploy",
+    "backend:test": "bun --cwd siso-backend test",
     "lint": "bun --cwd siso-client lint",
-    "typecheck": "bun --cwd siso-client typecheck"
+    "typecheck": "bun --cwd siso-client typecheck && bun --cwd siso-backend typecheck"
   }
 }

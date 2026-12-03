@@ -1,0 +1,158 @@
+const HASH_SCHEME = "pbkdf2_sha256";
+export const PBKDF2_ITERATIONS = 100_000;
+const SALT_BYTES = 16;
+const DERIVED_KEY_BYTES = 32;
+const SESSION_TOKEN_BYTES = 32;
+
+// Fixed 16-byte dummy salt used only to equalize login timing when a user is not found.
+const DUMMY_SALT = new Uint8Array([
+  0x4f, 0x91, 0x2c, 0x7a, 0xe3, 0x18, 0xb5, 0x6d,
+  0x0a, 0xc4, 0x88, 0x51, 0xf2, 0x3b, 0x9e, 0x10,
+]);
+
+const textEncoder = new TextEncoder();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+async function derivePbkdf2Bits(
+  password: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<Uint8Array> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+
+  const derivedBuffer = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt,
+      iterations,
+    },
+    keyMaterial,
+    DERIVED_KEY_BYTES * 8
+  );
+
+  return new Uint8Array(derivedBuffer);
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) {
+    return false;
+  }
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === "function") {
+    return subtle.timingSafeEqual(a, b);
+  }
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+/**
+ * Hashes a password with PBKDF2-SHA256 at 100,000 iterations (the Cloudflare Workers
+ * platform maximum). Never weaken iterations to fit CPU limits.
+ */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+  const derived = await derivePbkdf2Bits(password, salt, PBKDF2_ITERATIONS);
+  return `${HASH_SCHEME}$${PBKDF2_ITERATIONS}$${bytesToBase64(salt)}$${bytesToBase64(derived)}`;
+}
+
+/**
+ * Verifies a plaintext password against a stored versioned PBKDF2-SHA256 hash using
+ * constant-time comparison.
+ */
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split("$");
+  if (parts.length !== 4) {
+    return false;
+  }
+
+  const [scheme, iterStr, saltB64, expectedB64] = parts;
+  if (scheme !== HASH_SCHEME) {
+    return false;
+  }
+
+  if (!/^\d+$/.test(iterStr)) {
+    return false;
+  }
+  const iterations = Number.parseInt(iterStr, 10);
+  // Reject weakened or unsupported iteration counts (workerd caps PBKDF2 at 100,000).
+  if (iterations !== PBKDF2_ITERATIONS) {
+    return false;
+  }
+
+  const salt = base64ToBytes(saltB64);
+  const expected = base64ToBytes(expectedB64);
+  if (!salt || !expected || salt.byteLength !== SALT_BYTES || expected.byteLength !== DERIVED_KEY_BYTES) {
+    return false;
+  }
+
+  const derived = await derivePbkdf2Bits(password, salt, iterations);
+  return constantTimeEqual(derived, expected);
+}
+
+/**
+ * Runs a dummy PBKDF2 derivation when a user account does not exist so login response
+ * timing does not leak whether an email address is registered.
+ */
+export async function dummyVerifyPassword(password: string): Promise<void> {
+  await derivePbkdf2Bits(password, DUMMY_SALT, PBKDF2_ITERATIONS);
+}
+
+/**
+ * Generates a cryptographically secure 256-bit opaque session token (base64url).
+ */
+export function generateSessionToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(SESSION_TOKEN_BYTES));
+  return bytesToBase64Url(bytes);
+}
+
+/**
+ * Computes a lowercase hex SHA-256 digest for hashing session tokens and rate-limit keys.
+ */
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
+  return bytesToHex(new Uint8Array(digest));
+}

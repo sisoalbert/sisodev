@@ -51,3 +51,8 @@ build-*.aab
 
 # Firebase
 config/firebase/
+
+# Cloudflare
+.cloudflare/
+.wrangler/
+.dev.vars*
