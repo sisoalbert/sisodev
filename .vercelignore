@@ -1,0 +1,45 @@
+# Ignore backend workspace (deployed separately to Cloudflare)
+siso-backend
+
+# Cloudflare local/build files
+.cloudflare
+.wrangler
+.dev.vars*
+
+# Dependencies and native/build artifacts
+node_modules
+.expo
+.expo-shared
+android
+ios
+.gradle
+build
+*.ipa
+*.apk
+*.aab
+*.app
+*.hprof
+
+# Development/editor files
+.claude
+.vscode
+.idea
+.DS_Store
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Large generated files & signing keys
+coverage
+*.orig
+*.orig.*
+*.log
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# EAS build files
+.eas
+eas-builds
