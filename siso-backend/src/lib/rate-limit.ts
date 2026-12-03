@@ -14,6 +14,7 @@ export const RATE_LIMITS = {
   registerIp: { limit: 5, windowSeconds: 15 * 60 },
   loginIp: { limit: 20, windowSeconds: 15 * 60 },
   loginEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
+  deleteEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
 } as const;
 
 /**

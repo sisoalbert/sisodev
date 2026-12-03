@@ -112,3 +112,27 @@ export function validateCredentials(
 
   return { ok: true, email, password };
 }
+
+export type PasswordOnlyValidationResult =
+  | { ok: true; password: string }
+  | { ok: false; error: string };
+
+export function validatePasswordConfirmation(body: unknown): PasswordOnlyValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.password !== "string" || record.password.length === 0) {
+    return { ok: false, error: "Current password is required" };
+  }
+
+  if (record.password.length > MAX_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      error: `Password must be at most ${MAX_PASSWORD_LENGTH} characters`,
+    };
+  }
+
+  return { ok: true, password: record.password };
+}

@@ -44,6 +44,7 @@ bun typecheck        # Typecheck client and backend workspaces
 | `POST` | `/api/v1/auth/register` | Public (IP rate-limited) | Register with `{ email, password }` |
 | `POST` | `/api/v1/auth/login` | Public (IP + email rate-limited) | Sign in with `{ email, password }` |
 | `GET` | `/api/v1/auth/me` | Authenticated | Get the authenticated user profile |
+| `DELETE` | `/api/v1/auth/me` | Authenticated (+ `{ password }`) | Permanently delete the current user & all sessions |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke the current session |
 | `POST` | `/api/v1/auth/logout-all` | Authenticated | Revoke all active sessions for the user |
 

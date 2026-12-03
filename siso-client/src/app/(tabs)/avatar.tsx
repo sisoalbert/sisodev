@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -8,6 +8,7 @@ import { useSession } from '@/context/session';
 import { type ThemePreference, useThemePreference } from '@/context/theme-preference';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { AuthApiError } from '@/lib/auth-api';
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -19,11 +20,15 @@ export default function AvatarScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { preference, setPreference, colorScheme } = useThemePreference();
-  const { user, signOut, signOutAll } = useSession();
+  const { user, signOut, signOutAll, deleteAccount } = useSession();
   const [signingOut, setSigningOut] = useState(false);
+  const [showDeleteForm, setShowDeleteForm] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const handleSignOut = async (allDevices: boolean) => {
-    if (signingOut) return;
+    if (signingOut || deleting) return;
     setSigningOut(true);
     try {
       if (allDevices) {
@@ -33,6 +38,28 @@ export default function AvatarScreen() {
       }
     } finally {
       setSigningOut(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deleting || signingOut) return;
+    if (deletePassword.length === 0) {
+      setDeleteError('Enter your current password to confirm.');
+      return;
+    }
+
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await deleteAccount(deletePassword);
+    } catch (error) {
+      if (error instanceof AuthApiError) {
+        setDeleteError(error.message);
+      } else {
+        setDeleteError('Unable to delete account. Please try again.');
+      }
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -122,17 +149,111 @@ export default function AvatarScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Sign out of all devices"
-            disabled={signingOut}
+            disabled={signingOut || deleting}
             onPress={() => handleSignOut(true)}
             style={({ pressed }) => [
               styles.accountSecondaryButton,
-              (pressed || signingOut) && styles.segmentPressed,
+              (pressed || signingOut || deleting) && styles.segmentPressed,
             ]}>
             <ThemedText type="small" themeColor="textSecondary">
               Sign out of all devices
             </ThemedText>
           </Pressable>
         </View>
+      </View>
+
+      <View style={styles.section}>
+        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+          Danger zone
+        </ThemedText>
+
+        {!showDeleteForm ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Delete account"
+            disabled={signingOut || deleting}
+            onPress={() => {
+              setDeleteError(null);
+              setDeletePassword('');
+              setShowDeleteForm(true);
+            }}
+            style={({ pressed }) => [
+              styles.dangerButton,
+              (pressed || signingOut || deleting) && styles.segmentPressed,
+            ]}>
+            <ThemedText style={styles.dangerButtonLabel}>Delete account</ThemedText>
+          </Pressable>
+        ) : (
+          <View style={[styles.deleteCard, { backgroundColor: theme.backgroundElement }]}>
+            <ThemedText type="small" themeColor="textSecondary">
+              This permanently deletes your account and signs you out on all devices. Enter your
+              current password to confirm.
+            </ThemedText>
+
+            {deleteError ? (
+              <ThemedText type="small" accessibilityRole="alert" style={styles.dangerErrorText}>
+                {deleteError}
+              </ThemedText>
+            ) : null}
+
+            <TextInput
+              value={deletePassword}
+              onChangeText={(value) => {
+                setDeletePassword(value);
+                if (deleteError) setDeleteError(null);
+              }}
+              placeholder="Current password"
+              placeholderTextColor={theme.textSecondary}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="current-password"
+              textContentType="password"
+              returnKeyType="done"
+              editable={!deleting}
+              onSubmitEditing={handleDeleteAccount}
+              accessibilityLabel="Current password"
+              style={[styles.deleteInput, { borderColor: theme.text, color: theme.text }]}
+            />
+
+            <View style={styles.deleteActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel account deletion"
+                disabled={deleting}
+                onPress={() => {
+                  setShowDeleteForm(false);
+                  setDeletePassword('');
+                  setDeleteError(null);
+                }}
+                style={({ pressed }) => [
+                  styles.cancelDeleteButton,
+                  { borderColor: theme.text },
+                  (pressed || deleting) && styles.segmentPressed,
+                ]}>
+                <ThemedText type="small">Cancel</ThemedText>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Confirm delete account"
+                disabled={deleting}
+                onPress={handleDeleteAccount}
+                style={({ pressed }) => [
+                  styles.confirmDeleteButton,
+                  (pressed || deleting) && styles.segmentPressed,
+                ]}>
+                {deleting ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <ThemedText type="smallBold" style={styles.confirmDeleteLabel}>
+                    Confirm delete
+                  </ThemedText>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        )}
       </View>
     </ScrollView>
   );
@@ -210,5 +331,57 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: Spacing.two,
+  },
+  dangerButton: {
+    height: 48,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerButtonLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#DC2626',
+  },
+  deleteCard: {
+    borderRadius: 14,
+    padding: Spacing.three,
+    gap: Spacing.three,
+  },
+  dangerErrorText: {
+    color: '#DC2626',
+    fontWeight: '500',
+  },
+  deleteInput: {
+    height: 46,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    paddingHorizontal: Spacing.three,
+    fontSize: 15,
+  },
+  deleteActions: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+  },
+  cancelDeleteButton: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmDeleteButton: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmDeleteLabel: {
+    color: '#ffffff',
   },
 });

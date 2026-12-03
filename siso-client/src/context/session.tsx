@@ -12,6 +12,7 @@ import { useStorageState } from '@/hooks/use-storage-state';
 import {
   AuthApiError,
   type AuthUser,
+  deleteAccountWithPassword,
   fetchCurrentUser,
   loginWithEmail,
   logoutAllSessions,
@@ -34,6 +35,7 @@ type AuthContextValue = {
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -126,6 +128,18 @@ export function SessionProvider({ children }: PropsWithChildren) {
     }
   }, [session, setSession]);
 
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      if (!session) {
+        throw new AuthApiError('You must be signed in to delete your account.', 401);
+      }
+      await deleteAccountWithPassword(session, password);
+      setVerified(null);
+      setSession(null);
+    },
+    [session, setSession]
+  );
+
   const user = session && verified?.token === session ? verified.user : null;
   const isLoading = isStorageLoading || needsVerification;
 
@@ -138,8 +152,9 @@ export function SessionProvider({ children }: PropsWithChildren) {
       signUp,
       signOut,
       signOutAll,
+      deleteAccount,
     }),
-    [session, user, isLoading, signIn, signUp, signOut, signOutAll]
+    [session, user, isLoading, signIn, signUp, signOut, signOutAll, deleteAccount]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

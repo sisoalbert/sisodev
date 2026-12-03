@@ -29,7 +29,7 @@ sequenceDiagram
 | Area | File |
 | :--- | :--- |
 | Entrypoint & `/health` | `siso-backend/src/index.ts` |
-| Auth routes (`/register`, `/login`, `/me`, `/logout`, `/logout-all`) | `siso-backend/src/routes/auth.ts` |
+| Auth routes (`/register`, `/login`, `/me`, `/logout`, `/logout-all`, `DELETE /me`) | `siso-backend/src/routes/auth.ts` |
 | Password hashing, tokens & SHA-256 | `siso-backend/src/lib/crypto.ts` |
 | Session CRUD & cookie builders | `siso-backend/src/lib/sessions.ts` |
 | D1-backed rate limiting | `siso-backend/src/lib/rate-limit.ts` |
@@ -87,7 +87,7 @@ Sessions use **256-bit cryptographically random opaque tokens** (32 bytes from `
   ```
   *(In local development, `COOKIE_SECURE` is `"false"` so `Secure` is omitted over HTTP.)*
 - The raw token is **not** included in the JSON response body, preventing XSS scripts from reading it.
-- Cookie-authenticated mutating routes (`POST /logout`, `POST /logout-all`) enforce **CSRF protection** by verifying that the `Origin` (or `Referer` origin) matches `ALLOWED_ORIGINS`, rejecting mismatches with `403 Forbidden`.
+- Cookie-authenticated mutating routes (`POST /logout`, `POST /logout-all`, `DELETE /me`) enforce **CSRF protection** by verifying that the `Origin` (or `Referer` origin) matches `ALLOWED_ORIGINS`, rejecting mismatches with `403 Forbidden`.
 
 ### 2. Native / Bearer Token Mode
 - Opt in by sending header `X-Auth-Mode: bearer` on `POST /register` or `POST /login`.
@@ -107,6 +107,7 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | Register | Per IP | **5 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
 | Login | Per IP | **20 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
 | Login failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2; incremented only on failure; reset on successful login |
+| Delete account failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2 on `DELETE /me`; incremented on wrong password |
 
 ### HTTP Security Headers & CORS
 - Every response includes:
@@ -127,13 +128,14 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | `POST` | `/api/v1/auth/register` | Public | `201 Created` | Creates user, hashes password, starts session (`409` on duplicate email) |
 | `POST` | `/api/v1/auth/login` | Public | `200 OK` | Verifies email/password, starts session (`401` on invalid credentials) |
 | `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, emailVerified, createdAt } }` |
+| `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user & all sessions, clears cookie |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
 
 ### Common Error Statuses
 - `400 Bad Request` — Invalid JSON, invalid email format, password too short (`< 8`) or too long (`> 128`)
 - `401 Unauthorized` — Invalid email/password, missing/invalid/expired/revoked session
-- `403 Forbidden` — Missing or disallowed `Origin` header on a cookie-authenticated `POST /logout` or `POST /logout-all`
+- `403 Forbidden` — Missing or disallowed `Origin` header on a cookie-authenticated `POST /logout`, `POST /logout-all`, or `DELETE /me`
 - `409 Conflict` — Email already registered
 - `413 Payload Too Large` — Request body exceeds 4 KB
 - `429 Too Many Requests` — Rate limit exceeded (includes `Retry-After` seconds header)
@@ -201,4 +203,22 @@ curl -i -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/logout 
 # Bearer mode (revoke all sessions for this user)
 curl -i -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/logout-all \
   -H "Authorization: Bearer <SESSION_TOKEN>"
+```
+
+### Delete My Account (`DELETE /api/v1/auth/me`)
+
+Requires current `{ "password": "..." }` confirmation:
+
+```bash
+# Cookie mode (Origin header required for CSRF protection)
+curl -i -b cookies.txt -c cookies.txt -X DELETE https://siso-backend.sisodev-com.workers.dev/api/v1/auth/me \
+  -H "Content-Type: application/json" \
+  -H "Origin: https://siso.app" \
+  -d '{"password":"StrongPassword123!"}'
+
+# Bearer mode
+curl -i -X DELETE https://siso-backend.sisodev-com.workers.dev/api/v1/auth/me \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <SESSION_TOKEN>" \
+  -d '{"password":"StrongPassword123!"}'
 ```

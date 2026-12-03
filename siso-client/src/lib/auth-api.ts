@@ -118,3 +118,21 @@ export async function logoutAllSessions(sessionToken: string): Promise<void> {
     },
   });
 }
+
+export async function deleteAccountWithPassword(
+  sessionToken: string,
+  password: string
+): Promise<void> {
+  const response = await authFetch('/api/v1/auth/me', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ password }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+}

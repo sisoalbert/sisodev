@@ -14,7 +14,11 @@ import {
   revokeAllUserSessions,
   revokeSessionById,
 } from "../lib/sessions.ts";
-import { readBoundedJson, validateCredentials } from "../lib/validation.ts";
+import {
+  readBoundedJson,
+  validateCredentials,
+  validatePasswordConfirmation,
+} from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
@@ -214,4 +218,64 @@ authRoutes.post("/logout-all", requireAuth, requireCsrfForCookieAuth, async (c) 
 
 authRoutes.get("/me", requireAuth, (c) => {
   return c.json({ user: c.get("user") }, 200);
+});
+
+authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const emailHash = await sha256Hex(user.email);
+  const deleteLimitKey = `delete:email:${emailHash}`;
+  const loginLimitKey = `login:email:${emailHash}`;
+
+  const limitStatus = await rateLimiter.check(
+    deleteLimitKey,
+    RATE_LIMITS.deleteEmailFailures.limit
+  );
+  if (!limitStatus.allowed) {
+    c.header("Retry-After", String(limitStatus.retryAfterSeconds));
+    return c.json({ error: "Too many failed attempts. Please try again later." }, 429);
+  }
+
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validatePasswordConfirmation(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const userRow = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?1")
+    .bind(user.id)
+    .first<{ password_hash: string }>();
+
+  if (!userRow) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const isPasswordValid = await verifyPassword(validated.password, userRow.password_hash);
+  if (!isPasswordValid) {
+    await rateLimiter.consume(
+      deleteLimitKey,
+      RATE_LIMITS.deleteEmailFailures.limit,
+      RATE_LIMITS.deleteEmailFailures.windowSeconds
+    );
+    return c.json({ error: "Invalid password" }, 401);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
+    c.env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(user.id),
+    c.env.DB.prepare("DELETE FROM rate_limits WHERE key IN (?1, ?2)").bind(
+      deleteLimitKey,
+      loginLimitKey
+    ),
+  ]);
+
+  if (c.get("authTransport") === "cookie") {
+    c.header("Set-Cookie", buildClearSessionCookie(c.env.COOKIE_SECURE === "true"));
+  }
+
+  return c.body(null, 204);
 });

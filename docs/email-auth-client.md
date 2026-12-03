@@ -92,6 +92,7 @@ type AuthContextValue = {
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
 };
 ```
 
@@ -123,6 +124,7 @@ All client auth requests use `siso-backend`'s **Native / Bearer** mode:
 | `fetchCurrentUser(token)` | `GET /api/v1/auth/me` | `Authorization: Bearer <token>` |
 | `logoutSession(token)` | `POST /api/v1/auth/logout` | `Authorization: Bearer <token>` |
 | `logoutAllSessions(token)` | `POST /api/v1/auth/logout-all` | `Authorization: Bearer <token>` |
+| `deleteAccountWithPassword(token, password)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
 
 Errors returned by the API (`{ error: "..." }`) or network failures are surfaced as typed `AuthApiError` instances with `.status` and `.message`, displayed inline in the form alert banner.
 
@@ -135,7 +137,7 @@ Errors returned by the API (`{ error: "..." }`) or network failures are surfaced
 - **`/sign-up` (`siso-client/src/app/sign-up.tsx`)**
   - Email, password, and confirm-password inputs matching `siso-backend` validation rules (valid email, password 8–128 characters, confirmation match), show/hide toggle, error alert banner, and `<Link href="/sign-in" replace>`.
 - **Account section (`siso-client/src/app/(tabs)/avatar.tsx`)**
-  - Displays the authenticated `user.email` and provides **Sign out** (current session) and **Sign out of all devices** (`POST /api/v1/auth/logout-all`) buttons.
+  - Displays the authenticated `user.email`, provides **Sign out** and **Sign out of all devices** (`POST /api/v1/auth/logout-all`), and includes a **Danger zone** flow for **Delete account** (`DELETE /api/v1/auth/me`) with current-password confirmation.
 
 ---
 

@@ -321,6 +321,7 @@ describe("siso-backend auth API", () => {
     expect(allowedPreflight.status).toBe(204);
     expect(allowedPreflight.headers.get("Access-Control-Allow-Origin")).toBe(ALLOWED_ORIGIN);
     expect(allowedPreflight.headers.get("Access-Control-Allow-Credentials")).toBe("true");
+    expect(allowedPreflight.headers.get("Access-Control-Allow-Methods")).toContain("DELETE");
 
     const blockedPreflight = await SELF.fetch("http://localhost/api/v1/auth/login", {
       method: "OPTIONS",
@@ -328,5 +329,173 @@ describe("siso-backend auth API", () => {
     });
     expect(blockedPreflight.status).toBe(204);
     expect(blockedPreflight.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("deletes the authenticated user and all sessions on DELETE /api/v1/auth/me (bearer mode)", async () => {
+    const regRes = await SELF.fetch("http://localhost/api/v1/auth/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-Mode": "bearer",
+        "CF-Connecting-IP": "198.51.100.70",
+      },
+      body: JSON.stringify({ email: "delete-me@example.com", password: "StrongPassword123!" }),
+    });
+    const { sessionToken } = (await regRes.json()) as { sessionToken: string };
+
+    // Second session to verify all sessions are removed
+    const secondLogin = await SELF.fetch("http://localhost/api/v1/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-Mode": "bearer",
+        "CF-Connecting-IP": "198.51.100.70",
+      },
+      body: JSON.stringify({ email: "delete-me@example.com", password: "StrongPassword123!" }),
+    });
+    const { sessionToken: secondToken } = (await secondLogin.json()) as { sessionToken: string };
+
+    // Unauthenticated delete must fail with 401
+    const unauth = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "StrongPassword123!" }),
+    });
+    expect(unauth.status).toBe(401);
+
+    // Missing password returns 400
+    const missingPw = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(missingPw.status).toBe(400);
+
+    // Wrong password returns 401 and keeps user intact
+    const wrongPw = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({ password: "WrongPassword!" }),
+    });
+    expect(wrongPw.status).toBe(401);
+
+    // Valid password deletes account and all sessions
+    const deleteRes = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({ password: "StrongPassword123!" }),
+    });
+    expect(deleteRes.status).toBe(204);
+
+    // Both tokens are invalid and login fails
+    expect(
+      (
+        await SELF.fetch("http://localhost/api/v1/auth/me", {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await SELF.fetch("http://localhost/api/v1/auth/me", {
+          headers: { Authorization: `Bearer ${secondToken}` },
+        })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await SELF.fetch("http://localhost/api/v1/auth/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "CF-Connecting-IP": "198.51.100.70",
+          },
+          body: JSON.stringify({ email: "delete-me@example.com", password: "StrongPassword123!" }),
+        })
+      ).status
+    ).toBe(401);
+
+    const userCount = await env.DB.prepare("SELECT COUNT(*) as cnt FROM users").first<{ cnt: number }>();
+    const sessionCount = await env.DB.prepare("SELECT COUNT(*) as cnt FROM sessions").first<{ cnt: number }>();
+    expect(userCount?.cnt).toBe(0);
+    expect(sessionCount?.cnt).toBe(0);
+  });
+
+  it("enforces CSRF and clears cookie on cookie-authenticated DELETE /api/v1/auth/me", async () => {
+    const regRes = await SELF.fetch("http://localhost/api/v1/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.71" },
+      body: JSON.stringify({ email: "cookie-del@example.com", password: "StrongPassword123!" }),
+    });
+    const cookieToken = extractCookieValue(regRes.headers.get("Set-Cookie"), "siso_session")!;
+
+    // Missing Origin must fail with 403
+    const noOrigin = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `siso_session=${cookieToken}`,
+      },
+      body: JSON.stringify({ password: "StrongPassword123!" }),
+    });
+    expect(noOrigin.status).toBe(403);
+
+    // Allowed Origin succeeds and clears cookie
+    const okDelete = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `siso_session=${cookieToken}`,
+        Origin: ALLOWED_ORIGIN,
+      },
+      body: JSON.stringify({ password: "StrongPassword123!" }),
+    });
+    expect(okDelete.status).toBe(204);
+    expect(okDelete.headers.get("Set-Cookie")).toContain("Max-Age=0");
+  });
+
+  it("rate-limits repeated wrong password attempts on DELETE /api/v1/auth/me", async () => {
+    const regRes = await SELF.fetch("http://localhost/api/v1/auth/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-Mode": "bearer",
+        "CF-Connecting-IP": "198.51.100.72",
+      },
+      body: JSON.stringify({ email: "ratelimit-del@example.com", password: "StrongPassword123!" }),
+    });
+    const { sessionToken } = (await regRes.json()) as { sessionToken: string };
+
+    for (let i = 0; i < 5; i++) {
+      const res = await SELF.fetch("http://localhost/api/v1/auth/me", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ password: "WrongPassword!" }),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    const sixth = await SELF.fetch("http://localhost/api/v1/auth/me", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({ password: "StrongPassword123!" }),
+    });
+    expect(sixth.status).toBe(429);
+    expect(Number(sixth.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
 });
