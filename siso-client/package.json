@@ -1,5 +1,5 @@
 {
-  "name": "sisodev",
+  "name": "siso-client",
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
@@ -43,7 +43,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "typecheck": "tsc --noEmit"
   },
   "private": true
 }

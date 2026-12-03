@@ -1,0 +1,15 @@
+{
+  "name": "sisodev",
+  "private": true,
+  "workspaces": [
+    "siso-*"
+  ],
+  "scripts": {
+    "client": "bun --cwd siso-client start",
+    "client:ios": "bun --cwd siso-client ios",
+    "client:android": "bun --cwd siso-client android",
+    "client:web": "bun --cwd siso-client web",
+    "lint": "bun --cwd siso-client lint",
+    "typecheck": "bun --cwd siso-client typecheck"
+  }
+}
