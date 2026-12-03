@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
         }),
         ALLOWED_ORIGINS: bindings.text(
           isProd
-            ? "https://siso.app,http://localhost:8081"
+            ? "https://www.sisodev.com,https://sisodev.com,http://localhost:8081"
             : "http://localhost:8081,http://localhost:19006"
         ),
         COOKIE_SECURE: bindings.text(isProd ? "true" : "false"),

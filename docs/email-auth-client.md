@@ -144,7 +144,7 @@ Errors returned by the API (`{ error: "..." }`) or network failures are surfaced
 ## Testing & Environment Setup
 
 ### Local Web Development (`bun client:web`)
-By default, `siso-client` targets `https://siso-backend.sisodev-com.workers.dev`, whose production `ALLOWED_ORIGINS` is `https://siso.app`. When testing from `http://localhost:8081` on Web:
+By default, `siso-client` targets `https://siso-backend.sisodev-com.workers.dev`, whose production `ALLOWED_ORIGINS` includes `https://www.sisodev.com`, `https://sisodev.com`, and `http://localhost:8081`. When testing against a local Worker instead:
 
 1. Start the local backend (`bun backend`, which allows `http://localhost:8081` in dev mode).
 2. Point `siso-client/.env` at your local Worker URL:

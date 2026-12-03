@@ -194,7 +194,7 @@ curl -i -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/login \
 ```bash
 # Cookie mode (Origin header required for CSRF protection)
 curl -i -b cookies.txt -c cookies.txt -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/logout \
-  -H "Origin: https://siso.app"
+  -H "Origin: https://www.sisodev.com"
 
 # Bearer mode (single session)
 curl -i -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/logout \
@@ -213,7 +213,7 @@ Requires current `{ "password": "..." }` confirmation:
 # Cookie mode (Origin header required for CSRF protection)
 curl -i -b cookies.txt -c cookies.txt -X DELETE https://siso-backend.sisodev-com.workers.dev/api/v1/auth/me \
   -H "Content-Type: application/json" \
-  -H "Origin: https://siso.app" \
+  -H "Origin: https://www.sisodev.com" \
   -d '{"password":"StrongPassword123!"}'
 
 # Bearer mode
