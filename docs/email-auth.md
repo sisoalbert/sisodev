@@ -8,7 +8,9 @@ This document explains how email and password authentication works in `siso-back
 
 ## Architecture Overview
 
-`siso-backend` runs on **Cloudflare Workers** using **Hono** for routing, **Cloudflare D1** (SQLite) for persistence, and the runtime's native **Web Crypto API** for password hashing and token generation.
+`siso-backend` runs on **Cloudflare Workers** using **Hono** for routing, **Cloudflare D1** (SQLite) for persistence, and the runtime's native **Web Crypto API** for password hashing and token generation. Transactional email (verification and password-reset codes) goes out through **Resend**.
+
+The diagram below shows sign-in. The email flows (sign-up verification, forgot / reset password) have their own diagrams in [Email Verification & Password Reset](#email-verification--password-reset-resend).
 
 ```mermaid
 sequenceDiagram
@@ -162,11 +164,51 @@ Transactional email is sent through the [Resend](https://resend.com) HTTP API (`
 
 ### Sign-up verification
 
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant W as Worker (Hono)
+    participant D1 as D1
+    participant R as Resend
+
+    C->>W: POST /register { email, password }
+    W->>D1: Insert user + session
+    W->>D1: Upsert SHA-256(code) in email_tokens (verify_email, 30 min)
+    W-)R: Send code email (failure is logged, never fails sign-up)
+    W-->>C: 201 { user } + session
+
+    C->>W: POST /verify-email { code } (authenticated)
+    W->>D1: attempts + 1, constant-time compare (max 5)
+    W->>D1: DELETE ... RETURNING, users.email_verified = 1
+    W-->>C: 200 { user } (emailVerified: true)
+```
+
 1. `POST /register` creates the user and session, then emails a verification code (valid **30 minutes**). If Resend is down the registration still succeeds and the failure is logged; the user can call `POST /resend-verification`.
 2. The client calls `POST /verify-email` with the code. A correct code is consumed (single use) and `users.email_verified` becomes `1`.
 3. Verification is not currently required to use the app; `emailVerified` is exposed on the user object for gating features later.
 
 ### Forgot / reset password
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant W as Worker (Hono)
+    participant D1 as D1
+    participant R as Resend
+
+    C->>W: POST /forgot-password { email }
+    W-->>C: 202 same body whether or not the account exists
+    Note over W,R: waitUntil: runs after the response
+    W->>D1: Look up user, upsert SHA-256(code) (reset_password, 15 min)
+    W-)R: Send code email (only if the user exists)
+
+    C->>W: POST /reset-password { email, code, newPassword }
+    W->>D1: attempts + 1, constant-time compare (max 5)
+    W->>W: PBKDF2-SHA256 (100k iters)
+    W->>D1: Update password, email_verified = 1, delete all sessions
+    W-->>C: 204 No Content
+    C->>W: POST /login (new password)
+```
 
 1. `POST /forgot-password { email }` always responds `202` with the same body. The user lookup, code creation, and email send happen in `ctx.waitUntil` *after* the response, so neither the body nor the response time reveals whether the account exists.
 2. The code is valid for **15 minutes**. `POST /reset-password { email, code, newPassword }` validates it, hashes the new password (PBKDF2, 100k iterations), updates the user, marks the email verified (the code proves mailbox control), **deletes every session** for the user, and clears the login lockout counter. The client then signs in again.

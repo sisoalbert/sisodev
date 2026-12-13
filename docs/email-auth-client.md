@@ -137,6 +137,34 @@ Errors returned by the API (`{ error: "..." }`) or network failures are surfaced
 
 ## Auth Screens
 
+### Screen Flow
+
+```mermaid
+flowchart TD
+    subgraph signedout["Signed out"]
+        SI["/sign-in"]
+        SU["/sign-up"]
+        FP["/forgot-password"]
+        RP["/reset-password"]
+    end
+    subgraph signedin["Signed in"]
+        VE["/verify-email"]
+        TABS["(tabs)"]
+    end
+
+    SI -->|"Create account"| SU
+    SI -->|"Forgot password?"| FP
+    FP -->|"code sent (202)"| RP
+    RP -->|"204, all sessions revoked"| SI
+    SU -->|"register OK"| VE
+    SI -->|"login OK"| TABS
+    VE -->|"verified or skipped"| TABS
+    TABS -->|"Verify now (email unverified)"| VE
+    TABS -->|"sign out / delete account"| SI
+```
+
+Entering `/sign-in` with `notice=password-reset` shows the "Password updated" banner. `/verify-email` sits in the authenticated `<Stack.Protected>` group; the other three new screens sit in the signed-out group, so the router redirects between the groups automatically when `session` changes.
+
 - **`/sign-in` (`siso-client/src/app/sign-in.tsx`)**
   - Email & password inputs with keyboard focus chaining (`next` -> `done`), show/hide password toggle, autofill hints (`email`, `current-password`), inline validation, loading indicator, and `<Link href="/sign-up" replace>`.
 - **`/sign-up` (`siso-client/src/app/sign-up.tsx`)**
