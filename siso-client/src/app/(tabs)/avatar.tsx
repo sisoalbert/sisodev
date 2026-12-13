@@ -23,7 +23,7 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
 export default function AvatarScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
-  const { preference, setPreference, colorScheme } = useThemePreference();
+  const { preference, setPreference } = useThemePreference();
   const { user, signOut } = useSession();
   const updates = useAppUpdates();
   const [signingOut, setSigningOut] = useState(false);
@@ -39,7 +39,6 @@ export default function AvatarScreen() {
   };
 
   const displayName = user?.username ? `@${user.username}` : 'Set a username';
-  const isDark = colorScheme === 'dark';
 
   return (
     <ScrollView
@@ -58,17 +57,6 @@ export default function AvatarScreen() {
             Your profile, app settings, and legal preferences.
           </ThemedText>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-          onPress={() => setPreference(isDark ? 'light' : 'dark')}
-          style={({ pressed }) => [
-            styles.modeChip,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-            pressed && styles.pressed,
-          ]}>
-          <ThemedText type="small">{isDark ? 'Dark Mode' : 'Light Mode'}</ThemedText>
-        </Pressable>
       </View>
 
       <View style={styles.section}>
@@ -226,13 +214,6 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: 17,
     lineHeight: 24,
-  },
-  modeChip: {
-    marginTop: Spacing.two,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   section: {
     gap: Spacing.two + 2,

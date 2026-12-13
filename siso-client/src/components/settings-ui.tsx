@@ -143,15 +143,12 @@ export function SubPage({ title, subtitle, children }: SubPageProps) {
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        style={styles.flex}
-        contentContainerStyle={[
-          styles.content,
-          contentWidth !== undefined && { width: contentWidth },
+      {/* Full-width header: the back button sits at the screen edge on wide web windows. */}
+      <View
+        style={[
+          styles.topBar,
           {
             paddingTop: Math.max(insets.top, Spacing.three) + Spacing.two,
-            paddingBottom: Spacing.five + insets.bottom,
             paddingLeft: Math.max(Spacing.four, insets.left),
             paddingRight: Math.max(Spacing.four, insets.right),
           },
@@ -168,7 +165,21 @@ export function SubPage({ title, subtitle, children }: SubPageProps) {
           ]}>
           <Icon name="arrow-left" size={20} color={theme.text} />
         </Pressable>
+      </View>
 
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          contentWidth !== undefined && { width: contentWidth },
+          {
+            paddingTop: Spacing.three,
+            paddingBottom: Spacing.five + insets.bottom,
+            paddingLeft: Math.max(Spacing.four, insets.left),
+            paddingRight: Math.max(Spacing.four, insets.right),
+          },
+        ]}>
         <View style={styles.pageHeader}>
           <ThemedText accessibilityRole="header" style={styles.pageTitle}>
             {title}
@@ -201,6 +212,10 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.7,
+  },
+  topBar: {
+    width: '100%',
+    alignItems: 'flex-start',
   },
   backButton: {
     width: 40,
