@@ -54,8 +54,8 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="avatar" prominent>
-        <NativeTabs.Trigger.Label>Avatar</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="profile" prominent>
+        <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'person.crop.circle', selected: 'person.crop.circle.fill' }}
           md="account_circle"

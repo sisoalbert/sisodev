@@ -41,11 +41,12 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 
 ## Backend architecture (`siso-backend`)
 
-- `src/index.ts` composes the Hono app: security headers → CORS → `/health` → `/api/v1/auth` and `/api/v1/notes` routes, plus JSON `notFound`/`onError` handlers. `src/types.ts` defines `AppEnv` (bindings from the generated `Cloudflare.Env`, context variables `user`/`session`/`authTransport`).
-- **Config is code**: `cloudflare.config.ts` (typed `cf` CLI config, not wrangler) declares the D1 binding `DB`, `ALLOWED_ORIGINS` and `COOKIE_SECURE`, switching values on `mode === "production"`. Types for `Cloudflare.Env` are generated into the gitignored `.cloudflare/types/`.
+- `src/index.ts` composes the Hono app: security headers → CORS → `/health` → `/api/v1/auth`, `/api/v1/notes` and `/api/v1/avatar` routes, plus the public `/avatars/:file` asset route, plus JSON `notFound`/`onError` handlers. `src/types.ts` defines `AppEnv` (bindings from the generated `Cloudflare.Env`, context variables `user`/`session`/`authTransport`).
+- **Config is code**: `cloudflare.config.ts` (typed `cf` CLI config, not wrangler) declares the D1 binding `DB`, the R2 binding `AVATARS` (bucket `siso-assets`), `ASSETS_BASE_URL`, `ALLOWED_ORIGINS` and `COOKIE_SECURE`, switching values on `mode === "production"`, plus the `assets.sisodev.com` custom domain (with `workersDev: true` kept explicitly so the `workers.dev` API URL stays on). Types for `Cloudflare.Env` are generated into the gitignored `.cloudflare/types/`.
 - **Dual auth transport**: sessions are opaque 256-bit tokens, stored only as SHA-256 hashes in D1. Web clients get an `HttpOnly` cookie (`siso_session`); native clients send `X-Auth-Mode: bearer` on login/register to receive the token in the body and then use `Authorization: Bearer`. `middleware/auth.ts` (`requireAuth`) accepts either and records which in `authTransport`; `requireCsrfForCookieAuth` enforces an `Origin`/`Referer` check against `ALLOWED_ORIGINS` only for cookie-authenticated mutations. New mutating authenticated routes should use both middlewares.
 - `lib/sessions.ts` throttles D1 writes on purpose (sliding renewal + hourly `last_seen_at` touch) to stay within the free-plan write budget. `lib/rate-limit.ts` is a D1 fixed-window limiter behind a `RateLimiter` interface (intended to be swappable for Durable Objects); limits live in `RATE_LIMITS`.
 - **Do not weaken PBKDF2** (100,000 iterations is the workerd maximum; see `lib/crypto.ts`) to fit the free-plan 10 ms CPU limit — upgrade the plan instead. Login runs `dummyVerifyPassword` for unknown users to equalize timing.
+- **Usernames are auto-assigned** from the email's local part at sign-up (`lib/usernames.ts`; collisions get a numeric suffix) and can be changed but never cleared. **Profile photos** live in R2 and are served publicly by the Worker; keep `siso-assets` public-only and put any private files in a separate bucket behind an authenticated route (`docs/avatar.md`).
 - Tests (`test/*.test.ts`) use `@cloudflare/vitest-plugin` and call the Worker via `SELF.fetch`, with real D1 in workerd; each test file clears tables in `beforeEach`.
 - Imports use explicit `.ts` extensions (`allowImportingTsExtensions`, `verbatimModuleSyntax`).
 
@@ -54,8 +55,9 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 - Path alias `@/*` → `src/*`; `@/assets/*` → `assets/*`. Routes only in `src/app/`; everything else outside it.
 - **Auth flow** (`src/context/session.tsx`): `SessionProvider` holds the bearer token via `useStorageState` (`expo-secure-store` on native, `localStorage` on web), then verifies it with `GET /auth/me` on startup. A 401 clears the token; network/other errors keep it (offline-tolerant). `isLoading` covers storage read + verification and gates the splash screen (`AnimatedSplashOverlay`/`SplashScreenController`) so sign-in never flashes.
 - **Route protection** is declarative in `src/app/_layout.tsx` via two mutually exclusive `<Stack.Protected>` groups (`!!session` → `(tabs)`, `create`, `chat/[id]`; `!session` → `sign-in`, `sign-up`). Add new authenticated screens inside the first group.
-- Avatar tab (`(tabs)/avatar.tsx`) is a hub that links to pushed sub pages `profile`, `settings` and `terms` (plus `edit-profile`, `update-details`). They share `components/settings-ui.tsx` (`SubPage`, `Group`, `Row`, `Pill`) and use `expo-symbols` for row icons so no icon-font rebuild is needed. The profile photo is stored in R2 and served from `assets.sisodev.com`; see `docs/avatar.md`.
+- Profile tab (`(tabs)/profile.tsx`) is a hub that links to pushed sub pages under `src/app/profile/`: `details` (photo, username, email), `settings`, `terms`, `edit` (username) and `update-details` (routes `/profile/details`, `/profile/settings`, …). They share `components/settings-ui.tsx` (`SubPage`, `Group`, `Row`, `Pill`) and use `expo-symbols` for row icons so no icon-font rebuild is needed. The profile photo is stored in R2 and served from `assets.sisodev.com`; see `docs/avatar.md`.
 - `src/lib/auth-api.ts` holds the HTTP client (`authFetch`); `lib/notes-api.ts` builds on it. Base URL comes from `EXPO_PUBLIC_API_URL`, defaulting to the deployed Worker. It always sends `X-Auth-Mode: bearer`, even on web.
+- Profile photos: `lib/pick-avatar.ts` (`expo-image-picker` + `expo-image-manipulator`, native modules, so dev builds need a rebuild after they were added) and `SessionProvider.updateAvatar`; `AvatarBadge` renders `user.avatarUrl` or initials.
 - Notes: `(tabs)/notes.tsx` lists them, `app/note/[id].tsx` edits one. Rich text is a Markdown subset (`lib/rich-text.ts`) with no editor library.
 - Tabs use `expo-router/native-tabs` (`components/app-tabs.tsx`); several components have `.web.tsx` variants (tabs, animated icon, `use-color-scheme`) — keep both in sync when changing one.
 - Icons come from `react-native-nano-icons`: SVGs in `assets/icons/` are compiled into a font by the Metro/Expo plugin (see `metro.config.js`, `app.json`, `components/icon.tsx`); web loads the TTF explicitly in `_layout.tsx`.
@@ -64,8 +66,8 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 
 ## Deployment
 
-- Web: client deploys to Vercel (`siso-client/vercel.json`, `expo export -p web`). The root `.vercelignore` excludes `siso-backend`.
-- Backend: `bun backend:deploy` (`cf deploy`). Production CORS origins are `https://www.sisodev.com`, `https://sisodev.com` and `http://localhost:8081` (set in `cloudflare.config.ts`).
+- Web: client deploys to Vercel (`siso-client/vercel.json`, `expo export -p web`). The root `.vercelignore` excludes `siso-backend`. If a Vercel build fails with `WebSocketServer is not a constructor` right after dependency upgrades, it is a stale restored build cache: redeploy with `vercel --prod --force`.
+- Backend: apply migrations first (`bun --cwd siso-backend db:migrate:remote`), then `bun backend:deploy` (`cf deploy`); deploy the web client after the backend when a change needs new API behavior. Production CORS origins are `https://www.sisodev.com`, `https://sisodev.com` and `http://localhost:8081` (set in `cloudflare.config.ts`).
 - Mobile builds: EAS (`siso-client/eas.json`: development / preview / production profiles).
 
 ## Git

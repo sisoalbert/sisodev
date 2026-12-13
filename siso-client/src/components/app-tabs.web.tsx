@@ -14,7 +14,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 
 import classes from './app-tabs.module.css';
 
-type TabIconName = 'message' | 'notes' | 'automations' | 'avatar';
+type TabIconName = 'message' | 'notes' | 'automations' | 'profile';
 
 function TabIcon({
   name,
@@ -26,7 +26,7 @@ function TabIcon({
   color: string;
 }) {
   switch (name) {
-    case 'avatar':
+    case 'profile':
       return focused ? (
         <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path
@@ -109,8 +109,8 @@ export default function AppTabs() {
           <TabTrigger name="automations" href="/automations" asChild>
             <TabButton icon="automations">Automations</TabButton>
           </TabTrigger>
-          <TabTrigger name="avatar" href="/avatar" asChild>
-            <TabButton icon="avatar">Avatar</TabButton>
+          <TabTrigger name="profile" href="/profile" asChild>
+            <TabButton icon="profile">Profile</TabButton>
           </TabTrigger>
         </CustomTabList>
       </TabList>

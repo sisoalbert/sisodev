@@ -90,14 +90,14 @@ export default function SettingsScreen() {
             tint={TINTS.green}
             title="App updates"
             subtitle={`${updates.appVersion ? `Version ${updates.appVersion} · ` : ''}${UPDATE_STATUS_LABEL[updates.status]}`}
-            onPress={() => router.push('/update-details')}
+            onPress={() => router.push('/profile/update-details')}
           />
           <Row
             icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
             tint={TINTS.violet}
             title="Terms & Conditions"
             subtitle="Usage policy, data privacy & licensing"
-            onPress={() => router.push('/terms')}
+            onPress={() => router.push('/profile/terms')}
           />
         </Group>
       </View>

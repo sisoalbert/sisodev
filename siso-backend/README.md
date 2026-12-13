@@ -4,13 +4,14 @@ Cloudflare Workers API for Siso built on the **Cloudflare Free Stack**:
 
 - **Runtime & Routing**: Cloudflare Workers + [Hono](https://hono.dev)
 - **Database**: Cloudflare D1 (SQLite)
+- **File storage**: Cloudflare R2 bucket `siso-assets` (binding `AVATARS`) for profile photos, served publicly from `https://assets.sisodev.com` by this Worker (see `docs/avatar.md`)
 - **Password Security**: Web Crypto API (`PBKDF2-SHA256`, 100,000 iterations, 16-byte random salt, constant-time comparison)
 - **Sessions**: 256-bit opaque tokens stored as SHA-256 hashes in D1, supporting both Web (`HttpOnly` cookies + CSRF `Origin` checks) and Expo native clients (`Authorization: Bearer <token>`)
 - **Email**: [Resend](https://resend.com) for verification and password-reset codes (see `docs/email-auth.md`). Needs the `RESEND_API_KEY` secret: copy `.dev.vars.example` to `.dev.vars` locally, and run `cf workers secrets update RESEND_API_KEY` for production
 - **Abuse Protection**: D1-backed atomic fixed-window rate limiting (`RateLimiter` interface ready for a future Durable Objects upgrade)
 - **Tooling**: Cloudflare CLI (`cf`) with typed `cloudflare.config.ts` and Workers Logs & Traces observability
 
-> **MVP boundary**: No Cloudflare Turnstile, Google Cloud, KV, R2, Durable Objects, or Queues are included in the initial implementation.
+> **MVP boundary**: No Cloudflare Turnstile, Google Cloud, KV, Durable Objects, or Queues are included. R2 is used only for profile photos.
 
 ## Prerequisites
 
@@ -45,7 +46,7 @@ bun typecheck        # Typecheck client and backend workspaces
 | `POST` | `/api/v1/auth/register` | Public (IP rate-limited) | Register with `{ email, password }` |
 | `POST` | `/api/v1/auth/login` | Public (IP + email rate-limited) | Sign in with `{ email, password }` |
 | `GET` | `/api/v1/auth/me` | Authenticated | Get the authenticated user profile |
-| `PATCH` | `/api/v1/auth/me` | Authenticated | Set or clear the unique `username` (`{ username }`) |
+| `PATCH` | `/api/v1/auth/me` | Authenticated | Change the unique `username` (`{ username }`); it can't be cleared (it is auto-assigned from the email at sign-up) |
 | `DELETE` | `/api/v1/auth/me` | Authenticated (+ `{ password }`) | Permanently delete the current user & all sessions |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke the current session |
 | `POST` | `/api/v1/auth/logout-all` | Authenticated | Revoke all active sessions for the user |
@@ -58,6 +59,9 @@ bun typecheck        # Typecheck client and backend workspaces
 | `GET` | `/api/v1/notes/:id` | Authenticated | Get one note with its full content |
 | `PATCH` | `/api/v1/notes/:id` | Authenticated | Update `title` and/or `content` |
 | `DELETE` | `/api/v1/notes/:id` | Authenticated | Delete a note |
+| `PUT` | `/api/v1/avatar` | Authenticated | Upload the profile photo (raw JPEG/PNG/WebP body, max 256 KB); returns `{ user }` |
+| `DELETE` | `/api/v1/avatar` | Authenticated | Remove the profile photo |
+| `GET` | `/avatars/:file` | Public | Serves a stored photo (used on `assets.sisodev.com`); cached for a year |
 
 ### Web vs. Expo Native auth transport
 
@@ -87,3 +91,5 @@ bun --cwd siso-backend db:migrate:remote
 # 4. Deploy Worker
 bun backend:deploy
 ```
+
+The first deploy also provisions the `siso-assets` R2 bucket and attaches the `assets.sisodev.com` custom domain (declared in `cloudflare.config.ts`; the `sisodev.com` zone must be on the same Cloudflare account). `workersDev: true` is set explicitly, because adding a custom domain would otherwise turn the `workers.dev` URL off and the apps call the API there. Always apply new migrations (step 3) **before** deploying code that needs them.

@@ -45,11 +45,11 @@ function RootNavigator() {
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="verify-email" />
-        <Stack.Screen name="edit-profile" />
-        <Stack.Screen name="profile" />
-        <Stack.Screen name="settings" />
-        <Stack.Screen name="terms" />
-        <Stack.Screen name="update-details" />
+        <Stack.Screen name="profile/details" />
+        <Stack.Screen name="profile/edit" />
+        <Stack.Screen name="profile/settings" />
+        <Stack.Screen name="profile/terms" />
+        <Stack.Screen name="profile/update-details" />
       </Stack.Protected>
 
       <Stack.Protected guard={!session}>

@@ -1,6 +1,6 @@
 # Profile photo (avatar)
 
-Users can upload a profile photo from **Avatar → Profile & Avatar**. Without one, the app shows initials.
+Users can upload a profile photo from **Profile → Profile details**. Without one, the app shows initials.
 
 ## How it works
 

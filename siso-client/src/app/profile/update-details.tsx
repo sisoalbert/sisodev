@@ -38,7 +38,7 @@ export default function UpdateDetailsScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/avatar');
+      router.replace('/profile');
     }
   };
 

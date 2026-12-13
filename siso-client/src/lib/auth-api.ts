@@ -201,7 +201,7 @@ export async function resetPasswordWithCode(
 
 export async function updateProfile(
   sessionToken: string,
-  input: { username: string | null }
+  input: { username: string }
 ): Promise<AuthUser> {
   const response = await authFetch('/api/v1/auth/me', {
     method: 'PATCH',

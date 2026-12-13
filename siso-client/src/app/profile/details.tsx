@@ -56,7 +56,7 @@ export default function ProfileScreen() {
   const handleRemovePhoto = () => run(() => updateAvatar(null));
 
   return (
-    <SubPage title="Profile & Avatar" subtitle="How you appear in the app.">
+    <SubPage title="Profile details" subtitle="How you appear in the app.">
       <View style={styles.hero}>
         <Pressable
           accessibilityRole="button"
@@ -135,7 +135,7 @@ export default function ProfileScreen() {
             tint={TINTS.blue}
             title="Username"
             subtitle={user?.username ? `@${user.username}` : 'Not set'}
-            onPress={() => router.push('/edit-profile')}
+            onPress={() => router.push('/profile/edit')}
             accessibilityLabel="Edit username"
           />
           <Row

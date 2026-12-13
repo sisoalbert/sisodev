@@ -30,6 +30,6 @@ npx eas-cli@latest build --platform ios --profile production
 Release builds check for updates on launch and download them in the background; the new version applies on the **next** launch. Users can also do it by hand from the **Avatar** tab:
 
 - **App updates** section: shows the app version and update status, with one button that adapts: *Check for updates* → *Download and restart* (or *Restart to apply* if it is already downloaded).
-- **Update details** link → `/update-details`: status, app version, runtime version, channel, source (built-in vs over-the-air), running update ID and publish date, last check time, and any available update, plus the same check/install buttons.
+- **Update details** link → `/profile/update-details`: status, app version, runtime version, channel, source (built-in vs over-the-air), running update ID and publish date, last check time, and any available update, plus the same check/install buttons.
 
 Code: `src/hooks/use-app-updates.ts` wraps `expo-updates` (`useUpdates`, `checkForUpdateAsync`, `fetchUpdateAsync`, `reloadAsync`) into one status (`unsupported`, `idle`, `checking`, `available`, `downloading`, `ready`, `upToDate`, `error`). On web and in development builds `Updates.isEnabled` is false (or the platform is web), so the status is `unsupported` and the screens explain why instead of offering buttons.

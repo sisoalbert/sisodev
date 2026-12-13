@@ -137,7 +137,7 @@ export function SubPage({ title, subtitle, children }: SubPageProps) {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/avatar');
+      router.replace('/profile');
     }
   };
 

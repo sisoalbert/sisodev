@@ -41,7 +41,9 @@ sequenceDiagram
 | Resend email sender (`sendEmail`) | `siso-backend/src/lib/email.ts` |
 | Verification / reset email templates | `siso-backend/src/lib/email-templates.ts` |
 | One-time email codes (create / consume) | `siso-backend/src/lib/email-tokens.ts` |
-| Database schema migrations | `siso-backend/migrations/0001_init_auth.sql`, `0002_email_tokens.sql` |
+| Auto-assigned usernames (generator + collision retry) | `siso-backend/src/lib/usernames.ts` |
+| Profile photo upload/remove API, public asset route | `siso-backend/src/routes/avatar.ts` (see `docs/avatar.md`) |
+| Database schema migrations | `siso-backend/migrations/0001_init_auth.sql`, `0002_email_tokens.sql`, `0003_notes.sql`, `0004_usernames.sql`, `0005_avatars.sql` |
 
 ---
 
@@ -49,7 +51,7 @@ sequenceDiagram
 
 Defined in `siso-backend/migrations/0001_init_auth.sql`:
 
-- **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash`, `email_verified` (`0` or `1`), `created_at`, and `updated_at`.
+- **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash`, `email_verified` (`0` or `1`), `username` (`0004`, unique, always set; see Usernames), `avatar_key` (`0005`, R2 object key of the profile photo or `NULL`), `created_at`, and `updated_at`.
 - **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, and `user_agent`. Indexed on `user_id` and `expires_at`.
 - **`email_tokens`** (`0002_email_tokens.sql`): One active one-time code per `(user_id, purpose)` where `purpose` is `verify_email` or `reset_password`. Stores `code_hash` (SHA-256 of `purpose:userId:code`, never the code), `attempts`, `expires_at`, and `created_at`. Cascades on user delete.
 - **`rate_limits`**: Stores `key` (primary key, hashed IP or email), `count`, and `reset_at` (Unix timestamp in seconds). Indexed on `reset_at`.
@@ -59,7 +61,7 @@ Defined in `siso-backend/migrations/0001_init_auth.sql`:
 ## Password Hashing & Validation
 
 ### Validation Rules
-- **Request size**: JSON bodies are streamed and capped at **4 KB** (`4096` bytes); oversized payloads return `413 Payload Too Large`.
+- **Request size**: JSON bodies are streamed and capped at **4 KB** (`4096` bytes); oversized payloads return `413 Payload Too Large`. Exceptions: notes accept up to 256 KB of JSON, and `PUT /api/v1/avatar` accepts a raw image body up to 256 KB.
 - **Email**: Trimmed, lowercased, validated against a pragmatic email pattern, and capped at **254 characters**.
 - **Password**: Minimum **8 characters** on registration, maximum **128 characters** on registration and login (prevents PBKDF2 CPU exhaustion via huge inputs).
 
@@ -128,7 +130,7 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `Strict-Transport-Security: max-age=31536000; includeSubDomains` (when `COOKIE_SECURE="true"`)
 - Every `/api/v1/auth/*` response also sets `Cache-Control: no-store` and `Pragma: no-cache`.
-- CORS strictly echoes only origins listed in `ALLOWED_ORIGINS` with `Access-Control-Allow-Credentials: true` and `Vary: Origin`.
+- CORS strictly echoes only origins listed in `ALLOWED_ORIGINS` with `Access-Control-Allow-Credentials: true` and `Vary: Origin`. Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS` (`PUT` is used by the avatar upload).
 
 ---
 
@@ -139,9 +141,10 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | `GET` | `/health` | Public | `200 OK` | Checks Worker and D1 (`SELECT 1`) connectivity |
 | `POST` | `/api/v1/auth/register` | Public | `201 Created` | Creates user, hashes password, starts session (`409` on duplicate email) |
 | `POST` | `/api/v1/auth/login` | Public | `200 OK` | Verifies email/password, starts session (`401` on invalid credentials) |
-| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, username, emailVerified, createdAt } }` (`username` is `null` until set) |
-| `PATCH` | `/api/v1/auth/me` | Required | `200 OK` | Body `{ username }`. Sets, or clears with `null`/`""`, the username and returns `{ user }`. `400` invalid, `409` taken, `429` after 20 updates/hour |
-| `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user & all sessions, clears cookie |
+| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, username, avatarUrl, emailVerified, createdAt } }` (`avatarUrl` is the public `assets.sisodev.com` URL of the profile photo, or `null`) (every account has a `username`; accounts created before auto-assignment get one on their next `/me` or login) |
+| `PATCH` | `/api/v1/auth/me` | Required | `200 OK` | Body `{ username }`. Changes the username and returns `{ user }`; `null` or an empty string is rejected with `400` (a username can't be cleared). `400` invalid, `409` taken, `429` after 20 updates/hour |
+| `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user, notes & all sessions, clears cookie, and deletes the profile photo object from R2 |
+| `PUT` / `DELETE` | `/api/v1/avatar` | Required | `200 OK` | Upload (raw JPEG/PNG/WebP body, max 256 KB) or remove the profile photo; returns `{ user }`. Details in `docs/avatar.md` |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
 | `POST` | `/api/v1/auth/verify-email` | Required | `200 OK` | Body `{ code }`. Consumes the emailed code, sets `email_verified`, returns `{ user }` (`400` on wrong/expired code) |
@@ -151,9 +154,9 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 
 ### Usernames
 
-- Optional and unique. Stored **lowercase**; input is trimmed and lowercased, so `Siso_Dev` and `siso_dev` are the same name.
+- Required and unique, and **auto-assigned** at registration from the part of the email before the `@` (`testing@sisodev.com` → `testing`, `Jane.Doe+news@…` → `jane_doe_news`). On a collision, short stem or reserved word it gets a random numeric suffix (`testing482`); stems shorter than 3 characters become `user` + digits. Users can change it later. Stored **lowercase**; input is trimmed and lowercased, so `Siso_Dev` and `siso_dev` are the same name.
 - 3-20 characters, only `a-z`, `0-9` and `_`. A few names (`admin`, `root`, `support`, ...) are reserved.
-- Uniqueness is enforced by a partial unique index (`idx_users_username`, migration `0004_usernames.sql`), so many users can have no username. A taken name returns `409` and clearing a username frees it.
+- Uniqueness is enforced by a partial unique index (`idx_users_username`, migration `0004_usernames.sql`), (the auto-assigner relies on it to detect collisions, so concurrent sign-ups are safe). A taken name returns `409`; changing a username frees the old one. The generator is `src/lib/usernames.ts`.
 - Changing it is rate limited per user (`updateProfileUser`, 20/hour).
 
 ### Common Error Statuses

@@ -12,7 +12,7 @@ const USERNAME_REGEX = /^[a-z0-9_]+$/;
 /** Mirrors the backend rules so most mistakes are caught before a request is sent. */
 function validateUsername(value: string): string | null {
   if (value === '') {
-    return null; // an empty username clears it
+    return "Username can't be empty.";
   }
   if (value.length < MIN_USERNAME_LENGTH || value.length > MAX_USERNAME_LENGTH) {
     return `Username must be ${MIN_USERNAME_LENGTH}-${MAX_USERNAME_LENGTH} characters.`;
@@ -39,7 +39,7 @@ export default function EditProfileScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/avatar');
+      router.replace('/profile');
     }
   };
 
@@ -56,9 +56,9 @@ export default function EditProfileScreen() {
     setNotice(null);
     setIsSaving(true);
     try {
-      await updateUsername(normalized === '' ? null : normalized);
+      await updateUsername(normalized);
       setUsername(normalized);
-      setNotice(normalized === '' ? 'Username removed.' : 'Profile updated.');
+      setNotice('Username updated.');
     } catch (err) {
       setError(
         err instanceof AuthApiError
@@ -74,7 +74,7 @@ export default function EditProfileScreen() {
     <AuthScreen
       tag="EDIT PROFILE"
       title="Edit profile"
-      subtitle={`Signed in as ${user?.email ?? 'your account'}. Your username is unique and lowercase. Leave it empty to remove it.`}
+      subtitle={`Signed in as ${user?.email ?? 'your account'}. It starts as the name from your email. You can change it any time; it must be unique and lowercase.`}
       error={error}
       notice={notice}>
       <AuthField

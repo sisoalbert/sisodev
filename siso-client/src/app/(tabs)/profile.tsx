@@ -20,7 +20,7 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: 'dark', label: 'Dark' },
 ];
 
-export default function AvatarScreen() {
+export default function ProfileTabScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { preference, setPreference } = useThemePreference();
@@ -51,10 +51,10 @@ export default function AvatarScreen() {
       <View style={styles.header}>
         <View style={styles.headerText}>
           <ThemedText accessibilityRole="header" style={styles.title}>
-            Avatar
+            Profile
           </ThemedText>
           <ThemedText themeColor="textSecondary" style={styles.subtitle}>
-            Your profile, app settings, and legal preferences.
+            Your account, app settings, and legal preferences.
           </ThemedText>
         </View>
       </View>
@@ -65,7 +65,7 @@ export default function AvatarScreen() {
             <Pressable
               accessibilityRole="link"
               accessibilityLabel="View profile"
-              onPress={() => router.push('/profile')}
+              onPress={() => router.push('/profile/details')}
               hitSlop={8}
               style={({ pressed }) => [styles.viewProfile, pressed && styles.pressed]}>
               <ThemedText type="small" style={styles.viewProfileLabel}>
@@ -80,7 +80,7 @@ export default function AvatarScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Open profile"
-          onPress={() => router.push('/profile')}
+          onPress={() => router.push('/profile/details')}
           style={({ pressed }) => [
             styles.accountCard,
             { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
@@ -130,16 +130,16 @@ export default function AvatarScreen() {
           <Row
             icon={{ ios: 'person.crop.circle', android: 'person', web: 'person' }}
             tint={TINTS.blue}
-            title="Profile & Avatar"
-            subtitle="Edit handle and avatar color"
-            onPress={() => router.push('/profile')}
+            title="Profile details"
+            subtitle="Photo, username and email"
+            onPress={() => router.push('/profile/details')}
           />
           <Row
             icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
             tint={TINTS.amber}
             title="Settings"
             subtitle="Security, app updates & account"
-            onPress={() => router.push('/settings')}
+            onPress={() => router.push('/profile/settings')}
           />
           <Row
             icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
@@ -152,7 +152,7 @@ export default function AvatarScreen() {
                 <Icon name="chevron-right" size={18} color={theme.textSecondary} />
               </View>
             }
-            onPress={() => router.push('/terms')}
+            onPress={() => router.push('/profile/terms')}
           />
         </Group>
       </View>
@@ -165,7 +165,7 @@ export default function AvatarScreen() {
             tint={TINTS.green}
             title="App updates"
             subtitle={`${updates.appVersion ? `Version ${updates.appVersion} · ` : ''}${UPDATE_STATUS_LABEL[updates.status]}`}
-            onPress={() => router.push('/update-details')}
+            onPress={() => router.push('/profile/update-details')}
           />
           <Row
             icon={{

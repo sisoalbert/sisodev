@@ -43,8 +43,8 @@ type AuthContextValue = {
   deleteAccount: (password: string) => Promise<void>;
   verifyEmail: (code: string) => Promise<void>;
   resendVerification: () => Promise<void>;
-  /** Sets (or clears, with `null`) the username and refreshes the cached user. */
-  updateUsername: (username: string | null) => Promise<void>;
+  /** Changes the username (every account has one) and refreshes the cached user. */
+  updateUsername: (username: string) => Promise<void>;
   /** Uploads a new profile photo, or removes it with `null`, and refreshes the cached user. */
   updateAvatar: (image: Blob | null) => Promise<void>;
 };
@@ -170,7 +170,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
   }, [session]);
 
   const updateUsername = useCallback(
-    async (username: string | null) => {
+    async (username: string) => {
       if (!session) {
         throw new AuthApiError('You must be signed in to edit your profile.', 401);
       }
