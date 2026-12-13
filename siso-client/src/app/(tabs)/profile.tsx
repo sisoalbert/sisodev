@@ -54,7 +54,7 @@ export default function ProfileTabScreen() {
             Profile
           </ThemedText>
           <ThemedText themeColor="textSecondary" style={styles.subtitle}>
-            Your account, app settings, and legal preferences.
+            Your account and app settings.
           </ThemedText>
         </View>
       </View>
@@ -125,7 +125,7 @@ export default function ProfileTabScreen() {
       </View>
 
       <View style={styles.section}>
-        <SectionLabel>Workspace &amp; Legal</SectionLabel>
+        <SectionLabel>Workspace</SectionLabel>
         <Group>
           <Row
             icon={{ ios: 'person.crop.circle', android: 'person', web: 'person' }}
@@ -140,19 +140,6 @@ export default function ProfileTabScreen() {
             title="Settings"
             subtitle="Security, app updates & account"
             onPress={() => router.push('/profile/settings')}
-          />
-          <Row
-            icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
-            tint={TINTS.violet}
-            title="Terms & Conditions"
-            subtitle="Usage policy, data privacy & licensing"
-            trailing={
-              <View style={styles.rowTrailing}>
-                <Pill label="T&C" color={TINTS.slate} />
-                <Icon name="chevron-right" size={18} color={theme.textSecondary} />
-              </View>
-            }
-            onPress={() => router.push('/profile/terms')}
           />
         </Group>
       </View>
@@ -266,10 +253,5 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  rowTrailing: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.two,
   },
 });

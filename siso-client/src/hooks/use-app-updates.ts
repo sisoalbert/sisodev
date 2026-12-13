@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { Platform } from 'react-native';
 
 export type UpdateStatus =
+  | 'web'
   | 'unsupported'
   | 'idle'
   | 'checking'
@@ -14,29 +15,34 @@ export type UpdateStatus =
   | 'error';
 
 export const UPDATE_STATUS_LABEL: Record<UpdateStatus, string> = {
-  unsupported: 'Updates are not available here',
+  web: 'Refresh the page to update',
+  unsupported: 'Unavailable in development builds',
   idle: 'Not checked yet',
   checking: 'Checking for updates…',
   available: 'Update available',
   downloading: 'Downloading update…',
-  ready: 'Update downloaded. Restart to apply',
-  upToDate: 'You are up to date',
+  ready: 'Ready to restart',
+  upToDate: 'You’re up to date',
   error: 'Could not check for updates',
 };
 
 /**
  * Over-the-air updates (expo-updates) state and actions.
- * Updates only exist in release builds on iOS/Android; web and development builds are `unsupported`.
+ * Updates run in release builds on iOS/Android; web uses `web` (refresh the page)
+ * and native development builds use `unsupported`.
  */
 export function useAppUpdates() {
   const updates = Updates.useUpdates();
   const [actionError, setActionError] = useState<Error | null>(null);
 
-  const isSupported = Platform.OS !== 'web' && Updates.isEnabled;
+  const isWeb = Platform.OS === 'web';
+  const isSupported = !isWeb && Updates.isEnabled;
   const error = actionError ?? updates.checkError ?? updates.downloadError ?? null;
 
   let status: UpdateStatus;
-  if (!isSupported) {
+  if (isWeb) {
+    status = 'web';
+  } else if (!isSupported) {
     status = 'unsupported';
   } else if (updates.isChecking) {
     status = 'checking';
@@ -78,6 +84,7 @@ export function useAppUpdates() {
 
   return {
     status,
+    isWeb,
     isSupported,
     isBusy: status === 'checking' || status === 'downloading',
     canInstall: status === 'available' || status === 'ready',

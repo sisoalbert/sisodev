@@ -27,9 +27,9 @@ npx eas-cli@latest build --platform ios --profile production
 
 ## In the app
 
-Release builds check for updates on launch and download them in the background; the new version applies on the **next** launch. Users can also do it by hand from the **Avatar** tab:
+Release builds check for updates on launch and download them in the background; the new version applies on the **next** launch. Users can also check manually from the **Profile** tab or **Settings**:
 
-- **App updates** section: shows the app version and update status, with one button that adapts: *Check for updates* → *Download and restart* (or *Restart to apply* if it is already downloaded).
-- **Update details** link → `/profile/update-details`: status, app version, runtime version, channel, source (built-in vs over-the-air), running update ID and publish date, last check time, and any available update, plus the same check/install buttons.
+- **App updates** row → `/profile/update-details`: shows the app version and update status.
+- **App updates** screen (`/profile/update-details`): compact status card with version pill and a single adapting action (*Check for updates* → *Download & restart* / *Restart to apply*), plus a collapsible *Technical details* section on native release builds (runtime version, channel, source, update ID, publish date, last check time, and any available update). On web, it prompts users to refresh the page with a *Refresh page* button.
 
-Code: `src/hooks/use-app-updates.ts` wraps `expo-updates` (`useUpdates`, `checkForUpdateAsync`, `fetchUpdateAsync`, `reloadAsync`) into one status (`unsupported`, `idle`, `checking`, `available`, `downloading`, `ready`, `upToDate`, `error`). On web and in development builds `Updates.isEnabled` is false (or the platform is web), so the status is `unsupported` and the screens explain why instead of offering buttons.
+Code: `src/hooks/use-app-updates.ts` wraps `expo-updates` (`useUpdates`, `checkForUpdateAsync`, `fetchUpdateAsync`, `reloadAsync`) into one status (`web`, `unsupported`, `idle`, `checking`, `available`, `downloading`, `ready`, `upToDate`, `error`). On web, the status is `web`; in native development builds `Updates.isEnabled` is false, so the status is `unsupported`.
