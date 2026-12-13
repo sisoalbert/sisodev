@@ -66,6 +66,12 @@
         "projectId": "63e8cbc0-0c76-44be-a53d-c7dc5ce9f22c"
       }
     },
-    "owner": "questerstudios"
+    "owner": "questerstudios",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/63e8cbc0-0c76-44be-a53d-c7dc5ce9f22c"
+    }
   }
 }
