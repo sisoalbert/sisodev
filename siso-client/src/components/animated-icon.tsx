@@ -1,17 +1,20 @@
 import { Image } from 'expo-image';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
-import { Dimensions, StyleSheet, View } from 'react-native';
+import { Dimensions, StyleSheet, useColorScheme, View } from 'react-native';
 import Animated, { Easing, Keyframe } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
 const INITIAL_SCALE_FACTOR = Dimensions.get('screen').height / 90;
 const DURATION = 600;
+const SPLASH_BG_LIGHT = '#F4F1E8';
+const SPLASH_BG_DARK = '#1A1A17';
 
 export function AnimatedSplashOverlay({ ready = true }: { ready?: boolean }) {
   const [animate, setAnimate] = useState(false);
   const [visible, setVisible] = useState(true);
   const [laidOut, setLaidOut] = useState(false);
+  const isDark = useColorScheme() === 'dark';
 
   useEffect(() => {
     if (ready && laidOut && !animate) {
@@ -42,7 +45,21 @@ export function AnimatedSplashOverlay({ ready = true }: { ready?: boolean }) {
     },
   });
 
-  const image = <Image style={styles.image} source={require('@/assets/images/expo-logo.png')} />;
+  // Mirrors the native splash (expo-splash-screen plugin in app.json) so the hand-off is seamless.
+  const image = (
+    <Image
+      style={styles.splashImage}
+      source={
+        isDark
+          ? require('@/assets/images/splash-icon-dark.png')
+          : require('@/assets/images/splash-icon.png')
+      }
+    />
+  );
+  const overlayStyle = [
+    styles.splashOverlay,
+    { backgroundColor: isDark ? SPLASH_BG_DARK : SPLASH_BG_LIGHT },
+  ];
 
   return animate ? (
     <Animated.View
@@ -52,7 +69,7 @@ export function AnimatedSplashOverlay({ ready = true }: { ready?: boolean }) {
           scheduleOnRN(setVisible, false);
         }
       })}
-      style={styles.splashOverlay}>
+      style={overlayStyle}>
       {image}
     </Animated.View>
   ) : (
@@ -60,7 +77,7 @@ export function AnimatedSplashOverlay({ ready = true }: { ready?: boolean }) {
       onLayout={() => {
         setLaidOut(true);
       }}
-      style={styles.splashOverlay}>
+      style={overlayStyle}>
       {image}
     </View>
   );
@@ -138,6 +155,10 @@ const styles = StyleSheet.create({
     width: 76,
     height: 71,
   },
+  splashImage: {
+    width: 200,
+    height: 127,
+  },
   background: {
     borderRadius: 40,
     experimental_backgroundImage: `linear-gradient(180deg, #3C9FFE, #0274DF)`,
@@ -147,7 +168,6 @@ const styles = StyleSheet.create({
   },
   splashOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: '#208AEF',
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 1000,
