@@ -1,8 +1,10 @@
+import { Image } from 'expo-image';
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
-import { useAvatarAccentColor } from '@/store/profile-prefs-store';
+
+const RING_COLOR = '#8B5CF6';
 
 export function getInitials(username: string | null | undefined, email: string | null | undefined) {
   const source = username || email?.split('@')[0] || '';
@@ -13,16 +15,14 @@ export function getInitials(username: string | null | undefined, email: string |
 type AvatarBadgeProps = {
   username?: string | null;
   email?: string | null;
+  /** Profile photo URL; initials are shown when it is missing. */
+  imageUrl?: string | null;
   size?: number;
-  /** Overrides the saved accent, e.g. for the color picker preview. */
-  color?: string;
 };
 
-/** Circular initials avatar with an accent-colored ring. */
-export function AvatarBadge({ username, email, size = 64, color }: AvatarBadgeProps) {
+/** Circular avatar with a ring: the profile photo when there is one, otherwise initials. */
+export function AvatarBadge({ username, email, imageUrl, size = 64 }: AvatarBadgeProps) {
   const theme = useTheme();
-  const accent = useAvatarAccentColor();
-  const ringColor = color ?? accent;
   const ring = Math.max(2, Math.round(size / 28));
   const gap = Math.max(2, Math.round(size / 18));
 
@@ -37,7 +37,7 @@ export function AvatarBadge({ username, email, size = 64, color }: AvatarBadgePr
           height: size,
           borderRadius: size / 2,
           borderWidth: ring,
-          borderColor: ringColor,
+          borderColor: RING_COLOR,
           padding: gap,
         },
       ]}>
@@ -46,9 +46,19 @@ export function AvatarBadge({ username, email, size = 64, color }: AvatarBadgePr
           styles.inner,
           { borderRadius: size / 2, backgroundColor: theme.backgroundSelected },
         ]}>
-        <ThemedText style={{ fontSize: size * 0.32, fontWeight: '700', lineHeight: size * 0.4 }}>
-          {getInitials(username, email)}
-        </ThemedText>
+        {imageUrl ? (
+          <Image
+            source={{ uri: imageUrl }}
+            accessibilityIgnoresInvertColors
+            contentFit="cover"
+            transition={150}
+            style={styles.image}
+          />
+        ) : (
+          <ThemedText style={{ fontSize: size * 0.32, fontWeight: '700', lineHeight: size * 0.4 }}>
+            {getInitials(username, email)}
+          </ThemedText>
+        )}
       </View>
     </View>
   );
@@ -64,5 +74,10 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  image: {
+    width: '100%',
+    height: '100%',
   },
 });

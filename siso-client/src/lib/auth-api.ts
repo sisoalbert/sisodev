@@ -6,6 +6,8 @@ export type AuthUser = {
   id: string;
   email: string;
   username: string | null;
+  /** Public URL of the profile photo (served from the assets domain), or null. */
+  avatarUrl: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
@@ -208,6 +210,39 @@ export async function updateProfile(
       Authorization: `Bearer ${sessionToken}`,
     },
     body: JSON.stringify(input),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+
+  const data = (await response.json()) as { user: AuthUser };
+  return data.user;
+}
+
+/** Uploads a new profile photo (JPEG, PNG or WebP, max 256 KB) and returns the updated user. */
+export async function uploadAvatar(sessionToken: string, image: Blob): Promise<AuthUser> {
+  const response = await authFetch('/api/v1/avatar', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': image.type || 'application/octet-stream',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: image,
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+
+  const data = (await response.json()) as { user: AuthUser };
+  return data.user;
+}
+
+export async function removeAvatar(sessionToken: string): Promise<AuthUser> {
+  const response = await authFetch('/api/v1/avatar', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${sessionToken}` },
   });
 
   if (!response.ok) {

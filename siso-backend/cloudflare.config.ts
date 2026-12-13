@@ -17,6 +17,9 @@ export default defineConfig(({ mode }) => {
           enabled: true,
         },
       },
+      // Adding a custom domain turns workers.dev off by default; the apps still call the API there.
+      workersDev: true,
+      domains: isProd ? ["assets.sisodev.com"] : [],
       env: {
         DB: bindings.d1({
           name: "siso-db",
@@ -26,6 +29,11 @@ export default defineConfig(({ mode }) => {
           isProd
             ? "https://www.sisodev.com,https://sisodev.com,http://localhost:8081"
             : "http://localhost:8081,http://localhost:19006"
+        ),
+        // Profile photos live in R2 and are served publicly by this Worker on the assets domain.
+        AVATARS: bindings.r2({ name: "siso-assets" }),
+        ASSETS_BASE_URL: bindings.text(
+          isProd ? "https://assets.sisodev.com" : "http://localhost:5173"
         ),
         COOKIE_SECURE: bindings.text(isProd ? "true" : "false"),
         // Resend sender. The domain must be verified in Resend; onboarding@resend.dev only

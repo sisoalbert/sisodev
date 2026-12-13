@@ -1,13 +1,16 @@
 import { router } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { SymbolView } from 'expo-symbols';
+import { useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { AvatarBadge } from '@/components/avatar-badge';
-import { Group, Pill, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
+import { DANGER, Group, Pill, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
-import { AVATAR_ACCENTS, useProfilePrefsStore } from '@/store/profile-prefs-store';
+import { AuthApiError } from '@/lib/auth-api';
+import { pickAvatarImage } from '@/lib/pick-avatar';
 
 function formatMemberSince(value: string | undefined): string {
   if (!value) return 'Unknown';
@@ -19,14 +22,70 @@ function formatMemberSince(value: string | undefined): string {
 
 export default function ProfileScreen() {
   const theme = useTheme();
-  const { user } = useSession();
-  const accent = useProfilePrefsStore((state) => state.accent);
-  const setAccent = useProfilePrefsStore((state) => state.setAccent);
+  const { user, updateAvatar } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(
+        err instanceof AuthApiError ? err.message : 'Something went wrong. Please try again.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChoosePhoto = () =>
+    run(async () => {
+      const result = await pickAvatarImage();
+      if (result.status === 'denied') {
+        setError('Allow photo access in your device settings to choose a picture.');
+        return;
+      }
+      if (result.status === 'picked') {
+        await updateAvatar(result.image);
+      }
+    });
+
+  const handleRemovePhoto = () => run(() => updateAvatar(null));
 
   return (
     <SubPage title="Profile & Avatar" subtitle="How you appear in the app.">
       <View style={styles.hero}>
-        <AvatarBadge username={user?.username} email={user?.email} size={120} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Change profile photo"
+          disabled={busy}
+          onPress={handleChoosePhoto}
+          style={({ pressed }) => [styles.avatarButton, pressed && styles.pressed]}>
+          <AvatarBadge
+            username={user?.username}
+            email={user?.email}
+            imageUrl={user?.avatarUrl}
+            size={120}
+          />
+          <View
+            style={[
+              styles.cameraBadge,
+              { backgroundColor: theme.text, borderColor: theme.background },
+            ]}>
+            {busy ? (
+              <ActivityIndicator size="small" color={theme.background} />
+            ) : (
+              <SymbolView
+                name={{ ios: 'camera.fill', android: 'photo_camera', web: 'photo_camera' }}
+                size={16}
+                tintColor={theme.background}
+              />
+            )}
+          </View>
+        </Pressable>
         <View style={styles.heroText}>
           <ThemedText style={styles.heroName}>
             {user?.username ? `@${user.username}` : 'No username yet'}
@@ -36,36 +95,36 @@ export default function ProfileScreen() {
       </View>
 
       <View style={styles.section}>
-        <SectionLabel>Avatar color</SectionLabel>
-        <View
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Avatar color"
-          style={[
-            styles.swatches,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-          ]}>
-          {AVATAR_ACCENTS.map((option) => {
-            const selected = option.key === accent;
-            return (
-              <Pressable
-                key={option.key}
-                accessibilityRole="radio"
-                accessibilityLabel={option.label}
-                accessibilityState={{ checked: selected }}
-                onPress={() => setAccent(option.key)}
-                hitSlop={4}
-                style={[
-                  styles.swatchRing,
-                  { borderColor: selected ? option.color : 'transparent' },
-                ]}>
-                <View style={[styles.swatch, { backgroundColor: option.color }]} />
-              </Pressable>
-            );
-          })}
-        </View>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.hint}>
-          Saved on this device only.
-        </ThemedText>
+        <SectionLabel>Photo</SectionLabel>
+        <Group>
+          <Row
+            icon={{
+              ios: 'photo.on.rectangle',
+              android: 'add_photo_alternate',
+              web: 'add_photo_alternate',
+            }}
+            tint={TINTS.violet}
+            title={user?.avatarUrl ? 'Change photo' : 'Choose photo'}
+            subtitle="Pick a picture from your library"
+            disabled={busy}
+            onPress={handleChoosePhoto}
+          />
+          {user?.avatarUrl ? (
+            <Row
+              icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+              title="Remove photo"
+              subtitle="Go back to your initials"
+              destructive
+              disabled={busy}
+              onPress={handleRemovePhoto}
+            />
+          ) : null}
+        </Group>
+        {error ? (
+          <ThemedText type="small" accessibilityRole="alert" style={styles.error}>
+            {error}
+          </ThemedText>
+        ) : null}
       </View>
 
       <View style={styles.section}>
@@ -124,27 +183,27 @@ const styles = StyleSheet.create({
   section: {
     gap: Spacing.two + 2,
   },
-  swatches: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    padding: Spacing.three,
-    borderRadius: 24,
-    borderWidth: StyleSheet.hairlineWidth,
+  pressed: {
+    opacity: 0.7,
   },
-  swatchRing: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    borderWidth: 2.5,
+  avatarButton: {
+    width: 120,
+    height: 120,
+  },
+  cameraBadge: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  swatch: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-  },
-  hint: {
+  error: {
+    color: DANGER,
+    fontWeight: '500',
     paddingHorizontal: Spacing.two,
   },
 });

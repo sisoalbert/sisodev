@@ -18,8 +18,10 @@ import {
   logoutAllSessions,
   logoutSession,
   registerWithEmail,
+  removeAvatar as removeAvatarRequest,
   resendVerificationEmail,
   updateProfile as updateProfileRequest,
+  uploadAvatar as uploadAvatarRequest,
   verifyEmailWithCode,
 } from '@/lib/auth-api';
 
@@ -43,6 +45,8 @@ type AuthContextValue = {
   resendVerification: () => Promise<void>;
   /** Sets (or clears, with `null`) the username and refreshes the cached user. */
   updateUsername: (username: string | null) => Promise<void>;
+  /** Uploads a new profile photo, or removes it with `null`, and refreshes the cached user. */
+  updateAvatar: (image: Blob | null) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -176,6 +180,19 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [session]
   );
 
+  const updateAvatar = useCallback(
+    async (image: Blob | null) => {
+      if (!session) {
+        throw new AuthApiError('You must be signed in to change your photo.', 401);
+      }
+      const updatedUser = image
+        ? await uploadAvatarRequest(session, image)
+        : await removeAvatarRequest(session);
+      setVerified({ token: session, user: updatedUser });
+    },
+    [session]
+  );
+
   const user = session && verified?.token === session ? verified.user : null;
   const isLoading = isStorageLoading || needsVerification;
 
@@ -192,6 +209,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       verifyEmail,
       resendVerification,
       updateUsername,
+      updateAvatar,
     }),
     [
       session,
@@ -205,6 +223,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       verifyEmail,
       resendVerification,
       updateUsername,
+      updateAvatar,
     ]
   );
 

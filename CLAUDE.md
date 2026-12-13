@@ -11,7 +11,7 @@ Bun workspaces monorepo (`siso-*`), two independent packages:
 - `siso-client/` — Expo (SDK 58) / React Native app for iOS, Android and Web, using Expo Router, React Compiler and typed routes.
 - `siso-backend/` — Cloudflare Worker (Hono) + D1 (SQLite) API: email/password auth and per-user notes.
 
-`docs/email-auth.md` (backend) and `docs/email-auth-client.md` (client) are the detailed auth design docs; update them when changing auth behavior. `docs/notes.md` covers the notes feature (table, API, rich-text format, client screens) and `docs/ota-updates.md` covers over-the-air updates (EAS Update commands and the in-app update screens).
+`docs/email-auth.md` (backend) and `docs/email-auth-client.md` (client) are the detailed auth design docs; update them when changing auth behavior. `docs/notes.md` covers the notes feature (table, API, rich-text format, client screens) and `docs/ota-updates.md` covers over-the-air updates (EAS Update commands and the in-app update screens), and `docs/avatar.md` covers profile photos (R2 storage, the assets domain, upload API and client flow).
 
 ## Commands
 
@@ -54,7 +54,7 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 - Path alias `@/*` → `src/*`; `@/assets/*` → `assets/*`. Routes only in `src/app/`; everything else outside it.
 - **Auth flow** (`src/context/session.tsx`): `SessionProvider` holds the bearer token via `useStorageState` (`expo-secure-store` on native, `localStorage` on web), then verifies it with `GET /auth/me` on startup. A 401 clears the token; network/other errors keep it (offline-tolerant). `isLoading` covers storage read + verification and gates the splash screen (`AnimatedSplashOverlay`/`SplashScreenController`) so sign-in never flashes.
 - **Route protection** is declarative in `src/app/_layout.tsx` via two mutually exclusive `<Stack.Protected>` groups (`!!session` → `(tabs)`, `create`, `chat/[id]`; `!session` → `sign-in`, `sign-up`). Add new authenticated screens inside the first group.
-- Avatar tab (`(tabs)/avatar.tsx`) is a hub that links to pushed sub pages `profile`, `settings` and `terms` (plus `edit-profile`, `update-details`). They share `components/settings-ui.tsx` (`SubPage`, `Group`, `Row`, `Pill`) and use `expo-symbols` for row icons so no icon-font rebuild is needed. The avatar color is a device-local preference in `store/profile-prefs-store.ts`.
+- Avatar tab (`(tabs)/avatar.tsx`) is a hub that links to pushed sub pages `profile`, `settings` and `terms` (plus `edit-profile`, `update-details`). They share `components/settings-ui.tsx` (`SubPage`, `Group`, `Row`, `Pill`) and use `expo-symbols` for row icons so no icon-font rebuild is needed. The profile photo is stored in R2 and served from `assets.sisodev.com`; see `docs/avatar.md`.
 - `src/lib/auth-api.ts` holds the HTTP client (`authFetch`); `lib/notes-api.ts` builds on it. Base URL comes from `EXPO_PUBLIC_API_URL`, defaulting to the deployed Worker. It always sends `X-Auth-Mode: bearer`, even on web.
 - Notes: `(tabs)/notes.tsx` lists them, `app/note/[id].tsx` edits one. Rich text is a Markdown subset (`lib/rich-text.ts`) with no editor library.
 - Tabs use `expo-router/native-tabs` (`components/app-tabs.tsx`); several components have `.web.tsx` variants (tabs, animated icon, `use-color-scheme`) — keep both in sync when changing one.

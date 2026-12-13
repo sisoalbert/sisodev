@@ -37,18 +37,6 @@ export async function setStorageItemAsync(key: string, value: string | null) {
   }
 }
 
-export async function getStorageItemAsync(key: string): Promise<string | null> {
-  try {
-    if (Platform.OS === 'web') {
-      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-    }
-    return await SecureStore.getItemAsync(key);
-  } catch (error) {
-    console.error('Storage read failed:', error);
-    return null;
-  }
-}
-
 export function useStorageState(key: string): UseStateHook<string> {
   const [state, setState] = useAsyncState<string>();
 

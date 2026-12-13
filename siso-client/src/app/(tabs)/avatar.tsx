@@ -86,7 +86,12 @@ export default function AvatarScreen() {
             { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
             pressed && styles.pressed,
           ]}>
-          <AvatarBadge username={user?.username} email={user?.email} size={76} />
+          <AvatarBadge
+            username={user?.username}
+            email={user?.email}
+            imageUrl={user?.avatarUrl}
+            size={76}
+          />
           <View style={styles.accountText}>
             <View style={styles.accountNameRow}>
               <ThemedText numberOfLines={1} style={styles.accountName}>

@@ -1,3 +1,4 @@
+import { avatarUrl } from "./avatars.ts";
 import { generateSessionToken, sha256Hex } from "./crypto.ts";
 
 export const SESSION_COOKIE_NAME = "siso_session";
@@ -9,6 +10,8 @@ export type AuthUser = {
   id: string;
   email: string;
   username: string | null;
+  /** Public URL of the profile photo on the assets domain, or null. */
+  avatarUrl: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
@@ -61,13 +64,15 @@ type SessionWithUserRow = {
   user_id: string;
   user_email: string;
   user_username: string | null;
+  user_avatar_key: string | null;
   user_email_verified: number;
   user_created_at: string;
 };
 
 export async function validateSession(
   db: D1Database,
-  rawToken: string
+  rawToken: string,
+  assetsBaseUrl: string
 ): Promise<{ session: ActiveSession; user: AuthUser } | null> {
   if (!rawToken) {
     return null;
@@ -84,6 +89,7 @@ export async function validateSession(
          u.id AS user_id,
          u.email AS user_email,
          u.username AS user_username,
+         u.avatar_key AS user_avatar_key,
          u.email_verified AS user_email_verified,
          u.created_at AS user_created_at
        FROM sessions s
@@ -131,6 +137,7 @@ export async function validateSession(
       id: row.user_id,
       email: row.user_email,
       username: row.user_username,
+      avatarUrl: avatarUrl(assetsBaseUrl, row.user_avatar_key),
       emailVerified: row.user_email_verified === 1,
       createdAt: row.user_created_at,
     },

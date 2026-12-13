@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { corsMiddleware, securityHeadersMiddleware } from "./middleware/security.ts";
+import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { notesRoutes } from "./routes/notes.ts";
 import type { AppEnv } from "./types.ts";
@@ -26,6 +27,8 @@ app.get("/health", async (c) => {
 
 app.route("/api/v1/auth", authRoutes);
 app.route("/api/v1/notes", notesRoutes);
+app.route("/api/v1/avatar", avatarRoutes);
+app.route("/avatars", avatarAssetRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 

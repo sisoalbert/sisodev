@@ -5,6 +5,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from "../lib/crypto.ts";
+import { avatarUrl } from "../lib/avatars.ts";
 import { sendEmail } from "../lib/email.ts";
 import { passwordResetEmail, verificationEmail } from "../lib/email-templates.ts";
 import { consumeEmailToken, createEmailToken } from "../lib/email-tokens.ts";
@@ -80,6 +81,7 @@ type UserRow = {
   email: string;
   password_hash: string;
   username: string | null;
+  avatar_key: string | null;
   email_verified: number;
   created_at: string;
 };
@@ -140,6 +142,7 @@ authRoutes.post("/register", async (c) => {
     id: userId,
     email: validated.email,
     username: null,
+    avatarUrl: null,
     emailVerified: false,
     createdAt: nowIso,
   };
@@ -192,7 +195,7 @@ authRoutes.post("/login", async (c) => {
   }
 
   const userRow = await c.env.DB.prepare(
-    "SELECT id, email, password_hash, username, email_verified, created_at FROM users WHERE email = ?1"
+    "SELECT id, email, password_hash, username, avatar_key, email_verified, created_at FROM users WHERE email = ?1"
   )
     .bind(validated.email)
     .first<UserRow>();
@@ -228,6 +231,7 @@ authRoutes.post("/login", async (c) => {
     id: userRow.id,
     email: userRow.email,
     username: userRow.username,
+    avatarUrl: avatarUrl(c.env.ASSETS_BASE_URL, userRow.avatar_key),
     emailVerified: userRow.email_verified === 1,
     createdAt: userRow.created_at,
   };
@@ -348,6 +352,10 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Invalid password" }, 401);
   }
 
+  const avatarRow = await c.env.DB.prepare("SELECT avatar_key FROM users WHERE id = ?1")
+    .bind(user.id)
+    .first<{ avatar_key: string | null }>();
+
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM notes WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
@@ -358,6 +366,10 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
       loginLimitKey
     ),
   ]);
+
+  if (avatarRow?.avatar_key) {
+    await c.env.AVATARS.delete(avatarRow.avatar_key);
+  }
 
   if (c.get("authTransport") === "cookie") {
     c.header("Set-Cookie", buildClearSessionCookie(c.env.COOKIE_SECURE === "true"));

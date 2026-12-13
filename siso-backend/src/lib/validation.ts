@@ -1,5 +1,6 @@
 export const MAX_BODY_BYTES = 4096;
 export const MAX_NOTE_BODY_BYTES = 256 * 1024;
+export const MAX_AVATAR_BYTES = 256 * 1024;
 export const MAX_NOTE_TITLE_LENGTH = 120;
 export const MAX_NOTE_CONTENT_LENGTH = 50_000;
 export const MIN_PASSWORD_LENGTH = 8;
@@ -12,17 +13,17 @@ export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-export type BoundedJsonResult =
-  | { ok: true; data: unknown }
+export type BoundedBytesResult =
+  | { ok: true; bytes: Uint8Array }
   | { ok: false; status: 400 | 413; error: string };
 
 /**
- * Safely reads a JSON body up to `maxBytes` (default MAX_BODY_BYTES) without buffering unbounded input.
+ * Safely reads a raw body up to `maxBytes` without buffering unbounded input.
  */
-export async function readBoundedJson(
+export async function readBoundedBytes(
   request: Request,
-  maxBytes: number = MAX_BODY_BYTES
-): Promise<BoundedJsonResult> {
+  maxBytes: number
+): Promise<BoundedBytesResult> {
   const contentLengthHeader = request.headers.get("content-length");
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader);
@@ -63,7 +64,29 @@ export async function readBoundedJson(
     offset += chunk.byteLength;
   }
 
-  const rawText = new TextDecoder().decode(merged);
+  if (merged.byteLength === 0) {
+    return { ok: false, status: 400, error: "Request body is required" };
+  }
+  return { ok: true, bytes: merged };
+}
+
+export type BoundedJsonResult =
+  | { ok: true; data: unknown }
+  | { ok: false; status: 400 | 413; error: string };
+
+/**
+ * Safely reads a JSON body up to `maxBytes` (default MAX_BODY_BYTES) without buffering unbounded input.
+ */
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<BoundedJsonResult> {
+  const result = await readBoundedBytes(request, maxBytes);
+  if (!result.ok) {
+    return result;
+  }
+
+  const rawText = new TextDecoder().decode(result.bytes);
   if (!rawText.trim()) {
     return { ok: false, status: 400, error: "Request body is required" };
   }

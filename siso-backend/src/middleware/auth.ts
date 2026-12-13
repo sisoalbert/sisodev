@@ -47,7 +47,7 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const result = await validateSession(c.env.DB, extracted.token);
+  const result = await validateSession(c.env.DB, extracted.token, c.env.ASSETS_BASE_URL);
   if (!result) {
     return c.json({ error: "Unauthorized" }, 401);
   }
