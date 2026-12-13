@@ -15,6 +15,12 @@ export const RATE_LIMITS = {
   loginIp: { limit: 20, windowSeconds: 15 * 60 },
   loginEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
   deleteEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
+  forgotPasswordIp: { limit: 10, windowSeconds: 15 * 60 },
+  forgotPasswordEmail: { limit: 3, windowSeconds: 60 * 60 },
+  resetPasswordIp: { limit: 20, windowSeconds: 15 * 60 },
+  resetPasswordEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
+  resendVerificationUser: { limit: 3, windowSeconds: 15 * 60 },
+  verifyEmailUserFailures: { limit: 10, windowSeconds: 15 * 60 },
 } as const;
 
 /**

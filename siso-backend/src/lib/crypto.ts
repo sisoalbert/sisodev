@@ -150,6 +150,30 @@ export function generateSessionToken(): string {
 }
 
 /**
+ * Constant-time comparison for two strings (e.g. hex digests).
+ */
+export function constantTimeEqualStrings(a: string, b: string): boolean {
+  return constantTimeEqual(textEncoder.encode(a), textEncoder.encode(b));
+}
+
+const NUMERIC_CODE_DIGITS = 6;
+const NUMERIC_CODE_SPACE = 10 ** NUMERIC_CODE_DIGITS;
+// Largest multiple of the code space that fits in a Uint32; draws above it are rejected
+// so every code is equally likely (no modulo bias).
+const NUMERIC_CODE_MAX_DRAW = Math.floor(0x1_0000_0000 / NUMERIC_CODE_SPACE) * NUMERIC_CODE_SPACE;
+
+/**
+ * Generates a uniformly random zero-padded 6-digit code for emailed one-time codes.
+ */
+export function generateNumericCode(): string {
+  const draw = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(draw);
+  } while (draw[0] >= NUMERIC_CODE_MAX_DRAW);
+  return String(draw[0] % NUMERIC_CODE_SPACE).padStart(NUMERIC_CODE_DIGITS, "0");
+}
+
+/**
  * Computes a lowercase hex SHA-256 digest for hashing session tokens and rate-limit keys.
  */
 export async function sha256Hex(value: string): Promise<string> {

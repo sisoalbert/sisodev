@@ -6,6 +6,7 @@ Cloudflare Workers API for Siso built on the **Cloudflare Free Stack**:
 - **Database**: Cloudflare D1 (SQLite)
 - **Password Security**: Web Crypto API (`PBKDF2-SHA256`, 100,000 iterations, 16-byte random salt, constant-time comparison)
 - **Sessions**: 256-bit opaque tokens stored as SHA-256 hashes in D1, supporting both Web (`HttpOnly` cookies + CSRF `Origin` checks) and Expo native clients (`Authorization: Bearer <token>`)
+- **Email**: [Resend](https://resend.com) for verification and password-reset codes (see `docs/email-auth.md`). Needs the `RESEND_API_KEY` secret: copy `.dev.vars.example` to `.dev.vars` locally, and run `cf workers secrets update RESEND_API_KEY` for production
 - **Abuse Protection**: D1-backed atomic fixed-window rate limiting (`RateLimiter` interface ready for a future Durable Objects upgrade)
 - **Tooling**: Cloudflare CLI (`cf`) with typed `cloudflare.config.ts` and Workers Logs & Traces observability
 
@@ -47,6 +48,10 @@ bun typecheck        # Typecheck client and backend workspaces
 | `DELETE` | `/api/v1/auth/me` | Authenticated (+ `{ password }`) | Permanently delete the current user & all sessions |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke the current session |
 | `POST` | `/api/v1/auth/logout-all` | Authenticated | Revoke all active sessions for the user |
+| `POST` | `/api/v1/auth/verify-email` | Authenticated | Verify email with `{ code }` from the sign-up email |
+| `POST` | `/api/v1/auth/resend-verification` | Authenticated (rate-limited) | Email a new verification code |
+| `POST` | `/api/v1/auth/forgot-password` | Public (IP + email rate-limited) | Email a password reset code (same response whether or not the account exists) |
+| `POST` | `/api/v1/auth/reset-password` | Public (IP + email rate-limited) | Reset with `{ email, code, newPassword }`; revokes all sessions |
 
 ### Web vs. Expo Native auth transport
 

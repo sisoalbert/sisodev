@@ -13,12 +13,13 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            RESEND_API_KEY: "re_test_key",
           },
         },
       }),
     ],
     test: {
-      setupFiles: ["./test/apply-migrations.ts"],
+      setupFiles: ["./test/apply-migrations.ts", "./test/mock-resend.ts"],
     },
   };
 });

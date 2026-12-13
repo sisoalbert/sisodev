@@ -36,7 +36,10 @@ sequenceDiagram
 | Input validation & 4 KB bounded JSON parser | `siso-backend/src/lib/validation.ts` |
 | Auth extraction middleware (`requireAuth`) | `siso-backend/src/middleware/auth.ts` |
 | Security headers, CORS, `no-store` & CSRF checks | `siso-backend/src/middleware/security.ts` |
-| Database schema migration | `siso-backend/migrations/0001_init_auth.sql` |
+| Resend email sender (`sendEmail`) | `siso-backend/src/lib/email.ts` |
+| Verification / reset email templates | `siso-backend/src/lib/email-templates.ts` |
+| One-time email codes (create / consume) | `siso-backend/src/lib/email-tokens.ts` |
+| Database schema migrations | `siso-backend/migrations/0001_init_auth.sql`, `0002_email_tokens.sql` |
 
 ---
 
@@ -46,6 +49,7 @@ Defined in `siso-backend/migrations/0001_init_auth.sql`:
 
 - **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash`, `email_verified` (`0` or `1`), `created_at`, and `updated_at`.
 - **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, and `user_agent`. Indexed on `user_id` and `expires_at`.
+- **`email_tokens`** (`0002_email_tokens.sql`): One active one-time code per `(user_id, purpose)` where `purpose` is `verify_email` or `reset_password`. Stores `code_hash` (SHA-256 of `purpose:userId:code`, never the code), `attempts`, `expires_at`, and `created_at`. Cascades on user delete.
 - **`rate_limits`**: Stores `key` (primary key, hashed IP or email), `count`, and `reset_at` (Unix timestamp in seconds). Indexed on `reset_at`.
 
 ---
@@ -108,6 +112,12 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | Login | Per IP | **20 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
 | Login failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2; incremented only on failure; reset on successful login |
 | Delete account failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2 on `DELETE /me`; incremented on wrong password |
+| Forgot password | Per IP | **10 requests / 15 min** | Consumed on every attempt |
+| Forgot password | Per email | **3 requests / hour** | Consumed whether or not the account exists, so the limit reveals nothing |
+| Reset password | Per IP | **20 requests / 15 min** | Consumed on every attempt |
+| Reset password failures | Per email | **5 failed attempts / 15 min** | Incremented on wrong code, expired code, or unknown email |
+| Resend verification | Per user | **3 requests / 15 min** | Consumed on every request |
+| Verify email failures | Per user | **10 failed attempts / 15 min** | Incremented on wrong or expired code |
 
 ### HTTP Security Headers & CORS
 - Every response includes:
@@ -131,6 +141,10 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user & all sessions, clears cookie |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
+| `POST` | `/api/v1/auth/verify-email` | Required | `200 OK` | Body `{ code }`. Consumes the emailed code, sets `email_verified`, returns `{ user }` (`400` on wrong/expired code) |
+| `POST` | `/api/v1/auth/resend-verification` | Required | `204 No Content` | Issues and emails a fresh verification code (`409` if already verified, `502` if the email provider fails) |
+| `POST` | `/api/v1/auth/forgot-password` | Public | `202 Accepted` | Body `{ email }`. Always returns the same message; emails a reset code only if the account exists |
+| `POST` | `/api/v1/auth/reset-password` | Public | `204 No Content` | Body `{ email, code, newPassword }`. Sets the new password, marks email verified, revokes all sessions (`400` on invalid/expired code) |
 
 ### Common Error Statuses
 - `400 Bad Request` — Invalid JSON, invalid email format, password too short (`< 8`) or too long (`> 128`)
@@ -139,6 +153,43 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 - `409 Conflict` — Email already registered
 - `413 Payload Too Large` — Request body exceeds 4 KB
 - `429 Too Many Requests` — Rate limit exceeded (includes `Retry-After` seconds header)
+
+---
+
+## Email Verification & Password Reset (Resend)
+
+Transactional email is sent through the [Resend](https://resend.com) HTTP API (`POST https://api.resend.com/emails`) from `src/lib/email.ts`. Both flows use a **6-digit one-time code** rather than a link, so they work identically in the native app and on web without deep links.
+
+### Sign-up verification
+
+1. `POST /register` creates the user and session, then emails a verification code (valid **30 minutes**). If Resend is down the registration still succeeds and the failure is logged; the user can call `POST /resend-verification`.
+2. The client calls `POST /verify-email` with the code. A correct code is consumed (single use) and `users.email_verified` becomes `1`.
+3. Verification is not currently required to use the app; `emailVerified` is exposed on the user object for gating features later.
+
+### Forgot / reset password
+
+1. `POST /forgot-password { email }` always responds `202` with the same body. The user lookup, code creation, and email send happen in `ctx.waitUntil` *after* the response, so neither the body nor the response time reveals whether the account exists.
+2. The code is valid for **15 minutes**. `POST /reset-password { email, code, newPassword }` validates it, hashes the new password (PBKDF2, 100k iterations), updates the user, marks the email verified (the code proves mailbox control), **deletes every session** for the user, and clears the login lockout counter. The client then signs in again.
+3. Unknown email, wrong code, and expired code all return the same `400 Invalid or expired code`.
+
+### One-time code security
+
+- Codes are generated uniformly at random (rejection sampling, no modulo bias) and only a SHA-256 hash is stored.
+- Issuing a new code replaces the previous one for the same `(user, purpose)`.
+- Each code allows **5 wrong guesses**; the attempt counter is incremented *before* comparison so parallel guesses are still counted. After that the code is deleted and a new one must be requested.
+- The final `DELETE ... RETURNING` is the commit point, so a code can be consumed by only one request.
+- Deleting an account also deletes its outstanding codes.
+
+### Configuration
+
+| Name | Kind | Purpose |
+| :--- | :--- | :--- |
+| `RESEND_API_KEY` | `bindings.secret()` | Resend API key |
+| `EMAIL_FROM` | `bindings.text()` | Sender. Dev: `Siso <onboarding@resend.dev>` (delivers only to the Resend account owner). Prod: `Siso <noreply@updates.sisodev.com>`, which requires the domain to be verified in Resend |
+
+- **Local**: copy `siso-backend/.dev.vars.example` to `.dev.vars` and set `RESEND_API_KEY`. With the key left empty and `COOKIE_SECURE != "true"`, emails are printed to the `cf dev` console instead of sent.
+- **Production**: set the secret with `cf workers secrets update RESEND_API_KEY`, apply the migration with `bun --cwd siso-backend db:migrate:remote`, and verify the sending domain in Resend before deploying. In production a missing key is an error (and codes are never logged).
+- **Tests**: `test/mock-resend.ts` replaces `fetch` for `api.resend.com`, records outgoing emails, and can force provider failures. No real emails are sent from the test suite.
 
 ---
 
@@ -221,4 +272,26 @@ curl -i -X DELETE https://siso-backend.sisodev-com.workers.dev/api/v1/auth/me \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <SESSION_TOKEN>" \
   -d '{"password":"StrongPassword123!"}'
+```
+
+### Verify Email, Forgot Password, Reset Password
+
+```bash
+# Verify (Bearer mode)
+curl -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/verify-email \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"code":"123456"}'
+
+# Resend the verification code
+curl -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/resend-verification \
+  -H "Authorization: Bearer <token>"
+
+# Request a password reset code
+curl -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/forgot-password \
+  -H "Content-Type: application/json" -d '{"email":"alice@example.com"}'
+
+# Reset the password with the emailed code
+curl -X POST https://siso-backend.sisodev-com.workers.dev/api/v1/auth/reset-password \
+  -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","code":"123456","newPassword":"NewStrongPassword123!"}'
 ```

@@ -18,6 +18,8 @@ import {
   logoutAllSessions,
   logoutSession,
   registerWithEmail,
+  resendVerificationEmail,
+  verifyEmailWithCode,
 } from '@/lib/auth-api';
 
 const SESSION_STORAGE_KEY = 'siso_session';
@@ -36,6 +38,8 @@ type AuthContextValue = {
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
   deleteAccount: (password: string) => Promise<void>;
+  verifyEmail: (code: string) => Promise<void>;
+  resendVerification: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -140,6 +144,24 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [session, setSession]
   );
 
+  const verifyEmail = useCallback(
+    async (code: string) => {
+      if (!session) {
+        throw new AuthApiError('You must be signed in to verify your email.', 401);
+      }
+      const updatedUser = await verifyEmailWithCode(session, code);
+      setVerified({ token: session, user: updatedUser });
+    },
+    [session]
+  );
+
+  const resendVerification = useCallback(async () => {
+    if (!session) {
+      throw new AuthApiError('You must be signed in to verify your email.', 401);
+    }
+    await resendVerificationEmail(session);
+  }, [session]);
+
   const user = session && verified?.token === session ? verified.user : null;
   const isLoading = isStorageLoading || needsVerification;
 
@@ -153,8 +175,21 @@ export function SessionProvider({ children }: PropsWithChildren) {
       signOut,
       signOutAll,
       deleteAccount,
+      verifyEmail,
+      resendVerification,
     }),
-    [session, user, isLoading, signIn, signUp, signOut, signOutAll, deleteAccount]
+    [
+      session,
+      user,
+      isLoading,
+      signIn,
+      signUp,
+      signOut,
+      signOutAll,
+      deleteAccount,
+      verifyEmail,
+      resendVerification,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

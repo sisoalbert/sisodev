@@ -28,6 +28,13 @@ export default defineConfig(({ mode }) => {
             : "http://localhost:8081,http://localhost:19006"
         ),
         COOKIE_SECURE: bindings.text(isProd ? "true" : "false"),
+        // Resend sender. The domain must be verified in Resend; onboarding@resend.dev only
+        // delivers to the Resend account owner and is meant for local testing.
+        EMAIL_FROM: bindings.text(
+          isProd ? "Siso <noreply@updates.sisodev.com>" : "Siso <onboarding@resend.dev>"
+        ),
+        // Resend API key. Local: .dev.vars. Production: `cf workers secrets update RESEND_API_KEY`.
+        RESEND_API_KEY: bindings.secret(),
       },
     },
   };

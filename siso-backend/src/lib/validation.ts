@@ -113,6 +113,85 @@ export function validateCredentials(
   return { ok: true, email, password };
 }
 
+const CODE_REGEX = /^\d{6}$/;
+
+function validateNewPassword(password: string): string | null {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters`;
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return `Password must be at most ${MAX_PASSWORD_LENGTH} characters`;
+  }
+  return null;
+}
+
+export type EmailOnlyValidationResult =
+  | { ok: true; email: string }
+  | { ok: false; error: string };
+
+export function validateEmailOnly(body: unknown): EmailOnlyValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.email !== "string") {
+    return { ok: false, error: "A valid email address is required" };
+  }
+
+  const email = normalizeEmail(record.email);
+  if (!email || email.length > MAX_EMAIL_LENGTH || !EMAIL_REGEX.test(email)) {
+    return { ok: false, error: "A valid email address is required" };
+  }
+
+  return { ok: true, email };
+}
+
+export type CodeOnlyValidationResult =
+  | { ok: true; code: string }
+  | { ok: false; error: string };
+
+export function validateCodeOnly(body: unknown): CodeOnlyValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const code = (body as Record<string, unknown>).code;
+  if (typeof code !== "string" || !CODE_REGEX.test(code.trim())) {
+    return { ok: false, error: "Enter the 6-digit code from your email" };
+  }
+
+  return { ok: true, code: code.trim() };
+}
+
+export type ResetPasswordValidationResult =
+  | { ok: true; email: string; code: string; newPassword: string }
+  | { ok: false; error: string };
+
+export function validateResetPassword(body: unknown): ResetPasswordValidationResult {
+  const emailResult = validateEmailOnly(body);
+  if (!emailResult.ok) {
+    return emailResult;
+  }
+
+  const codeResult = validateCodeOnly(body);
+  if (!codeResult.ok) {
+    return codeResult;
+  }
+
+  const newPassword = (body as Record<string, unknown>).newPassword;
+  if (typeof newPassword !== "string") {
+    return { ok: false, error: "A new password is required" };
+  }
+
+  const passwordError = validateNewPassword(newPassword);
+  if (passwordError) {
+    return { ok: false, error: passwordError };
+  }
+
+  return { ok: true, email: emailResult.email, code: codeResult.code, newPassword };
+}
+
 export type PasswordOnlyValidationResult =
   | { ok: true; password: string }
   | { ok: false; error: string };

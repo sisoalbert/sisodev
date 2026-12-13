@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -126,6 +127,17 @@ export default function AvatarScreen() {
             Signed in as
           </ThemedText>
           <ThemedText style={styles.accountEmail}>{user?.email ?? 'Authenticated user'}</ThemedText>
+          {user && !user.emailVerified ? (
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Verify your email"
+              onPress={() => router.push('/verify-email')}
+              hitSlop={8}>
+              <ThemedText type="small" style={styles.verifyLink}>
+                Email not verified. Verify now
+              </ThemedText>
+            </Pressable>
+          ) : null}
         </View>
 
         <View style={styles.accountActions}>
@@ -260,6 +272,10 @@ export default function AvatarScreen() {
 }
 
 const styles = StyleSheet.create({
+  verifyLink: {
+    textDecorationLine: 'underline',
+    fontWeight: '600',
+  },
   scrollView: {
     flex: 1,
   },

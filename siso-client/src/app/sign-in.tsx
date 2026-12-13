@@ -1,4 +1,4 @@
-import { Link, router } from 'expo-router';
+import { Link, router, useLocalSearchParams } from 'expo-router';
 import { type ComponentRef, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -24,6 +24,7 @@ export default function SignInScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { signIn } = useSession();
+  const { notice } = useLocalSearchParams<{ notice?: string }>();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -83,6 +84,18 @@ export default function SignInScreen() {
             Enter your email and password to continue.
           </ThemedText>
         </View>
+
+        {!error && notice === 'password-reset' ? (
+          <View
+            style={[
+              styles.errorBox,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.text },
+            ]}>
+            <ThemedText type="small" style={styles.errorText}>
+              Password updated. Sign in with your new password.
+            </ThemedText>
+          </View>
+        ) : null}
 
         {error ? (
           <View
@@ -175,6 +188,16 @@ export default function SignInScreen() {
               </ThemedText>
             )}
           </Pressable>
+        </View>
+
+        <View style={styles.footer}>
+          <Link href="/forgot-password" asChild>
+            <Pressable accessibilityRole="link" hitSlop={8}>
+              <ThemedText type="smallBold" style={styles.footerLink}>
+                Forgot password?
+              </ThemedText>
+            </Pressable>
+          </Link>
         </View>
 
         <View style={styles.footer}>

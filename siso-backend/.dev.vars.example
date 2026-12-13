@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local `cf dev`. Leave RESEND_API_KEY empty to print emails to the console instead of sending.
+RESEND_API_KEY=

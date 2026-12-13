@@ -136,3 +136,62 @@ export async function deleteAccountWithPassword(
     throw new AuthApiError(await parseErrorMessage(response), response.status);
   }
 }
+
+export async function verifyEmailWithCode(sessionToken: string, code: string): Promise<AuthUser> {
+  const response = await authFetch('/api/v1/auth/verify-email', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ code: code.trim() }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+
+  const data = (await response.json()) as { user: AuthUser };
+  return data.user;
+}
+
+export async function resendVerificationEmail(sessionToken: string): Promise<void> {
+  const response = await authFetch('/api/v1/auth/resend-verification', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${sessionToken}`,
+    },
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const response = await authFetch('/api/v1/auth/forgot-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim() }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+}
+
+export async function resetPasswordWithCode(
+  email: string,
+  code: string,
+  newPassword: string
+): Promise<void> {
+  const response = await authFetch('/api/v1/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim(), code: code.trim(), newPassword }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+}

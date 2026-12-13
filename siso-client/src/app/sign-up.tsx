@@ -62,7 +62,7 @@ export default function SignUpScreen() {
     setIsSubmitting(true);
     try {
       await signUp(trimmedEmail, password);
-      router.replace('/');
+      router.replace('/verify-email');
     } catch (err) {
       if (err instanceof AuthApiError) {
         setError(err.message);
