@@ -50,9 +50,9 @@ describe("usernames", () => {
     ]);
   });
 
-  it("starts with no username and requires authentication to change it", async () => {
+  it("starts with a username taken from the email and requires authentication to change it", async () => {
     const token = await register("user-a@example.com");
-    expect((await me(token)).username).toBeNull();
+    expect((await me(token)).username).toBe("user_a");
     expect((await patchMe(null, { username: "abc" })).status).toBe(401);
   });
 
@@ -82,17 +82,19 @@ describe("usernames", () => {
     expect((await patchMe(a, { username: "taken_name" })).status).toBe(200);
     expect((await patchMe(b, { username: "Taken_Name" })).status).toBe(409);
     expect((await patchMe(a, { username: "taken_name" })).status).toBe(200);
-    expect((await me(b)).username).toBeNull();
+    expect((await me(b)).username).toBe("user_d");
   });
 
-  it("lets a user clear their username and frees it for others", async () => {
+  it("never lets a user clear their username, and frees the old one when they change it", async () => {
     const a = await register("user-e@example.com");
     const b = await register("user-f@example.com");
     await patchMe(a, { username: "freed_up" });
-    expect((await patchMe(a, { username: null })).status).toBe(200);
-    expect((await me(a)).username).toBeNull();
-    expect((await patchMe(a, { username: "freed_up" })).status).toBe(200);
-    expect((await patchMe(a, { username: "" })).status).toBe(200);
+    expect((await patchMe(a, { username: null })).status).toBe(400);
+    expect((await patchMe(a, { username: "" })).status).toBe(400);
+    expect((await patchMe(a, { username: "   " })).status).toBe(400);
+    expect((await me(a)).username).toBe("freed_up");
+
+    expect((await patchMe(a, { username: "renamed_a" })).status).toBe(200);
     expect((await patchMe(b, { username: "freed_up" })).status).toBe(200);
   });
 
@@ -103,7 +105,7 @@ describe("usernames", () => {
     }
     expect((await patchMe(token, { username: 5 })).status).toBe(400);
     expect((await patchMe(token, {})).status).toBe(400);
-    expect((await me(token)).username).toBeNull();
+    expect((await me(token)).username).toBe("user_g");
   });
 
   it("rate limits profile updates", async () => {
@@ -113,5 +115,53 @@ describe("usernames", () => {
       last = (await patchMe(token, { username: `name_${i}` })).status;
     }
     expect(last).toBe(429);
+  });
+
+  describe("auto-assigned usernames", () => {
+    it("uses the part of the email before the @", async () => {
+      const token = await register("testing@sisodev.com");
+      expect((await me(token)).username).toBe("testing");
+    });
+
+    it("sanitizes dots, plus tags and capitals", async () => {
+      const token = await register("Jane.Doe+News@example.com");
+      expect((await me(token)).username).toBe("jane_doe_news");
+    });
+
+    it("adds a numeric suffix when the name is taken", async () => {
+      await register("alex@one.example.com");
+      const second = await register("alex@two.example.com");
+      expect((await me(second)).username).toMatch(/^alex\d{3}$/);
+    });
+
+    it("handles short, long and reserved stems with valid usernames", async () => {
+      const cases: Record<string, RegExp> = {
+        "ab@example.com": /^user\d{3}$/,
+        "a.b.c@example.com": /^a_b_c$/,
+        "admin@example.com": /^admin\d{3}$/,
+        "this.is.a.really.long.email.name@example.com": /^this_is_a_really_lon$/,
+      };
+      for (const [email, pattern] of Object.entries(cases)) {
+        const username = (await me(await register(email))).username as string;
+        expect(username, email).toMatch(pattern);
+        expect(username.length).toBeGreaterThanOrEqual(3);
+        expect(username.length).toBeLessThanOrEqual(20);
+      }
+    });
+
+    it("gives accounts created before this feature a username on /me and login", async () => {
+      const token = await register("legacy@example.com");
+      await env.DB.prepare("UPDATE users SET username = NULL").run();
+
+      expect((await me(token)).username).toBe("legacy");
+
+      await env.DB.prepare("UPDATE users SET username = NULL").run();
+      const res = await SELF.fetch(`${AUTH}/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Auth-Mode": "bearer" },
+        body: JSON.stringify({ email: "legacy@example.com", password: PASSWORD }),
+      });
+      expect(((await res.json()) as { user: { username: string } }).user.username).toBe("legacy");
+    });
   });
 });

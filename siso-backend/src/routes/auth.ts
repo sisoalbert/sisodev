@@ -6,6 +6,7 @@ import {
   verifyPassword,
 } from "../lib/crypto.ts";
 import { avatarUrl } from "../lib/avatars.ts";
+import { assignUsername, isUniqueConstraintError } from "../lib/usernames.ts";
 import { sendEmail } from "../lib/email.ts";
 import { passwordResetEmail, verificationEmail } from "../lib/email-templates.ts";
 import { consumeEmailToken, createEmailToken } from "../lib/email-tokens.ts";
@@ -68,14 +69,6 @@ function isBearerMode(request: Request): boolean {
   return request.headers.get("X-Auth-Mode")?.trim().toLowerCase() === "bearer";
 }
 
-function isUniqueConstraintError(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  const message = error.message.toLowerCase();
-  return message.includes("unique constraint") || message.includes("sqlite_constraint_unique");
-}
-
 type UserRow = {
   id: string;
   email: string;
@@ -133,6 +126,8 @@ authRoutes.post("/register", async (c) => {
     throw error;
   }
 
+  const username = await assignUsername(c.env.DB, userId, validated.email);
+
   const session = await createSession(c.env.DB, userId, {
     ipAddress: ip === "unknown" ? null : ip,
     userAgent: c.req.header("User-Agent") ?? null,
@@ -141,7 +136,7 @@ authRoutes.post("/register", async (c) => {
   const user: AuthUser = {
     id: userId,
     email: validated.email,
-    username: null,
+    username,
     avatarUrl: null,
     emailVerified: false,
     createdAt: nowIso,
@@ -230,7 +225,8 @@ authRoutes.post("/login", async (c) => {
   const user: AuthUser = {
     id: userRow.id,
     email: userRow.email,
-    username: userRow.username,
+    // Accounts created before usernames were auto-assigned get theirs on first sign-in.
+    username: userRow.username ?? (await assignUsername(c.env.DB, userRow.id, userRow.email)),
     avatarUrl: avatarUrl(c.env.ASSETS_BASE_URL, userRow.avatar_key),
     emailVerified: userRow.email_verified === 1,
     createdAt: userRow.created_at,
@@ -266,8 +262,14 @@ authRoutes.post("/logout-all", requireAuth, requireCsrfForCookieAuth, async (c) 
   return c.body(null, 204);
 });
 
-authRoutes.get("/me", requireAuth, (c) => {
-  return c.json({ user: c.get("user") }, 200);
+authRoutes.get("/me", requireAuth, async (c) => {
+  const user = c.get("user");
+  if (user.username) {
+    return c.json({ user }, 200);
+  }
+  // Legacy accounts without a username get one derived from their email.
+  const username = await assignUsername(c.env.DB, user.id, user.email);
+  return c.json({ user: { ...user, username } }, 200);
 });
 
 authRoutes.patch("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {

@@ -291,7 +291,7 @@ export function validateNoteInput(body: unknown): NoteInputValidationResult {
 export const MIN_USERNAME_LENGTH = 3;
 export const MAX_USERNAME_LENGTH = 20;
 const USERNAME_REGEX = /^[a-z0-9_]+$/;
-const RESERVED_USERNAMES = new Set([
+export const RESERVED_USERNAMES = new Set([
   "admin",
   "administrator",
   "root",
@@ -308,12 +308,12 @@ const RESERVED_USERNAMES = new Set([
 ]);
 
 export type ProfileValidationResult =
-  | { ok: true; username: string | null }
+  | { ok: true; username: string }
   | { ok: false; error: string };
 
 /**
- * Validates `PATCH /auth/me`. `username` is trimmed and lowercased; an empty string or `null`
- * clears the username.
+ * Validates `PATCH /auth/me`. `username` is trimmed and lowercased. Every account always has a
+ * username (it is auto-assigned from the email), so it can be changed but never cleared.
  */
 export function validateProfileUpdate(body: unknown): ProfileValidationResult {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -325,7 +325,7 @@ export function validateProfileUpdate(body: unknown): ProfileValidationResult {
     return { ok: false, error: "Provide a username to update" };
   }
   if (raw === null) {
-    return { ok: true, username: null };
+    return { ok: false, error: "Username can't be empty" };
   }
   if (typeof raw !== "string") {
     return { ok: false, error: "Username must be a string" };
@@ -333,7 +333,7 @@ export function validateProfileUpdate(body: unknown): ProfileValidationResult {
 
   const username = raw.trim().toLowerCase();
   if (username === "") {
-    return { ok: true, username: null };
+    return { ok: false, error: "Username can't be empty" };
   }
   if (username.length < MIN_USERNAME_LENGTH || username.length > MAX_USERNAME_LENGTH) {
     return {
