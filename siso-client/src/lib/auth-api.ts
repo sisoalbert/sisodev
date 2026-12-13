@@ -5,6 +5,7 @@ export const API_BASE_URL = (
 export type AuthUser = {
   id: string;
   email: string;
+  username: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
@@ -25,7 +26,7 @@ export class AuthApiError extends Error {
   }
 }
 
-async function parseErrorMessage(response: Response): Promise<string> {
+export async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: unknown };
     if (typeof body.error === 'string' && body.error.trim().length > 0) {
@@ -37,7 +38,7 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Request failed (${response.status})`;
 }
 
-async function authFetch(path: string, init: RequestInit): Promise<Response> {
+export async function authFetch(path: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(`${API_BASE_URL}${path}`, init);
   } catch {
@@ -194,4 +195,25 @@ export async function resetPasswordWithCode(
   if (!response.ok) {
     throw new AuthApiError(await parseErrorMessage(response), response.status);
   }
+}
+
+export async function updateProfile(
+  sessionToken: string,
+  input: { username: string | null }
+): Promise<AuthUser> {
+  const response = await authFetch('/api/v1/auth/me', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+
+  const data = (await response.json()) as { user: AuthUser };
+  return data.user;
 }

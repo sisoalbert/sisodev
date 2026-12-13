@@ -45,6 +45,7 @@ bun typecheck        # Typecheck client and backend workspaces
 | `POST` | `/api/v1/auth/register` | Public (IP rate-limited) | Register with `{ email, password }` |
 | `POST` | `/api/v1/auth/login` | Public (IP + email rate-limited) | Sign in with `{ email, password }` |
 | `GET` | `/api/v1/auth/me` | Authenticated | Get the authenticated user profile |
+| `PATCH` | `/api/v1/auth/me` | Authenticated | Set or clear the unique `username` (`{ username }`) |
 | `DELETE` | `/api/v1/auth/me` | Authenticated (+ `{ password }`) | Permanently delete the current user & all sessions |
 | `POST` | `/api/v1/auth/logout` | Authenticated | Revoke the current session |
 | `POST` | `/api/v1/auth/logout-all` | Authenticated | Revoke all active sessions for the user |
@@ -52,6 +53,11 @@ bun typecheck        # Typecheck client and backend workspaces
 | `POST` | `/api/v1/auth/resend-verification` | Authenticated (rate-limited) | Email a new verification code |
 | `POST` | `/api/v1/auth/forgot-password` | Public (IP + email rate-limited) | Email a password reset code (same response whether or not the account exists) |
 | `POST` | `/api/v1/auth/reset-password` | Public (IP + email rate-limited) | Reset with `{ email, code, newPassword }`; revokes all sessions |
+| `GET` | `/api/v1/notes` | Authenticated | List your notes (title + preview), most recently edited first |
+| `POST` | `/api/v1/notes` | Authenticated | Create a note with optional `{ title, content }` |
+| `GET` | `/api/v1/notes/:id` | Authenticated | Get one note with its full content |
+| `PATCH` | `/api/v1/notes/:id` | Authenticated | Update `title` and/or `content` |
+| `DELETE` | `/api/v1/notes/:id` | Authenticated | Delete a note |
 
 ### Web vs. Expo Native auth transport
 

@@ -19,6 +19,7 @@ import {
   logoutSession,
   registerWithEmail,
   resendVerificationEmail,
+  updateProfile as updateProfileRequest,
   verifyEmailWithCode,
 } from '@/lib/auth-api';
 
@@ -40,6 +41,8 @@ type AuthContextValue = {
   deleteAccount: (password: string) => Promise<void>;
   verifyEmail: (code: string) => Promise<void>;
   resendVerification: () => Promise<void>;
+  /** Sets (or clears, with `null`) the username and refreshes the cached user. */
+  updateUsername: (username: string | null) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -162,6 +165,17 @@ export function SessionProvider({ children }: PropsWithChildren) {
     await resendVerificationEmail(session);
   }, [session]);
 
+  const updateUsername = useCallback(
+    async (username: string | null) => {
+      if (!session) {
+        throw new AuthApiError('You must be signed in to edit your profile.', 401);
+      }
+      const updatedUser = await updateProfileRequest(session, { username });
+      setVerified({ token: session, user: updatedUser });
+    },
+    [session]
+  );
+
   const user = session && verified?.token === session ? verified.user : null;
   const isLoading = isStorageLoading || needsVerification;
 
@@ -177,6 +191,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       deleteAccount,
       verifyEmail,
       resendVerification,
+      updateUsername,
     }),
     [
       session,
@@ -189,6 +204,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       deleteAccount,
       verifyEmail,
       resendVerification,
+      updateUsername,
     ]
   );
 

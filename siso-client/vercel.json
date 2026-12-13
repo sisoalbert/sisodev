@@ -1,5 +1,5 @@
 {
-  "buildCommand": "expo export -p web",
+  "buildCommand": "expo export -p web && node scripts/patch-web-html.mjs dist",
   "outputDirectory": "dist",
   "devCommand": "expo",
   "cleanUrls": true,

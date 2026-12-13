@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1.5,
     paddingHorizontal: Spacing.three,
-    fontSize: 15,
+    fontSize: 16,
   },
   submitButton: {
     height: 54,

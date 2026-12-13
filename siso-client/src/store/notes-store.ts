@@ -1,0 +1,72 @@
+import { create } from 'zustand';
+
+import {
+  createNote,
+  deleteNote,
+  listNotes,
+  type Note,
+  type NoteInput,
+  type NoteSummary,
+} from '@/lib/notes-api';
+
+type Status = 'idle' | 'loading' | 'ready' | 'error';
+
+type NotesState = {
+  notes: NoteSummary[];
+  status: Status;
+  error: string | null;
+  load: (token: string) => Promise<void>;
+  create: (token: string, input?: NoteInput) => Promise<Note>;
+  remove: (token: string, id: string) => Promise<void>;
+  /** Mirrors a saved note into the list (title, preview, order) without refetching. */
+  applySaved: (note: Note) => void;
+  reset: () => void;
+};
+
+function summarize(note: Note): NoteSummary {
+  return {
+    id: note.id,
+    title: note.title,
+    preview: note.content.slice(0, 200),
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong';
+}
+
+export const useNotesStore = create<NotesState>((set) => ({
+  notes: [],
+  status: 'idle',
+  error: null,
+
+  load: async (token) => {
+    set((state) => ({ status: state.notes.length > 0 ? state.status : 'loading', error: null }));
+    try {
+      const notes = await listNotes(token);
+      set({ notes, status: 'ready', error: null });
+    } catch (error) {
+      set({ status: 'error', error: errorMessage(error) });
+    }
+  },
+
+  create: async (token, input) => {
+    const note = await createNote(token, input);
+    set((state) => ({ notes: [summarize(note), ...state.notes], status: 'ready' }));
+    return note;
+  },
+
+  remove: async (token, id) => {
+    await deleteNote(token, id);
+    set((state) => ({ notes: state.notes.filter((note) => note.id !== id) }));
+  },
+
+  applySaved: (note) =>
+    set((state) => ({
+      notes: [summarize(note), ...state.notes.filter((item) => item.id !== note.id)],
+    })),
+
+  reset: () => set({ notes: [], status: 'idle', error: null }),
+}));

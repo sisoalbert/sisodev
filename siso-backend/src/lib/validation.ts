@@ -1,4 +1,7 @@
 export const MAX_BODY_BYTES = 4096;
+export const MAX_NOTE_BODY_BYTES = 256 * 1024;
+export const MAX_NOTE_TITLE_LENGTH = 120;
+export const MAX_NOTE_CONTENT_LENGTH = 50_000;
 export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_PASSWORD_LENGTH = 128;
 export const MAX_EMAIL_LENGTH = 254;
@@ -14,13 +17,16 @@ export type BoundedJsonResult =
   | { ok: false; status: 400 | 413; error: string };
 
 /**
- * Safely reads a JSON body up to MAX_BODY_BYTES without buffering unbounded input.
+ * Safely reads a JSON body up to `maxBytes` (default MAX_BODY_BYTES) without buffering unbounded input.
  */
-export async function readBoundedJson(request: Request): Promise<BoundedJsonResult> {
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<BoundedJsonResult> {
   const contentLengthHeader = request.headers.get("content-length");
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader);
-    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
       return { ok: false, status: 413, error: "Request payload too large" };
     }
   }
@@ -40,7 +46,7 @@ export async function readBoundedJson(request: Request): Promise<BoundedJsonResu
         break;
       }
       totalBytes += value.byteLength;
-      if (totalBytes > MAX_BODY_BYTES) {
+      if (totalBytes > maxBytes) {
         await reader.cancel();
         return { ok: false, status: 413, error: "Request payload too large" };
       }
@@ -214,4 +220,110 @@ export function validatePasswordConfirmation(body: unknown): PasswordOnlyValidat
   }
 
   return { ok: true, password: record.password };
+}
+
+export type NoteInputValidationResult =
+  | { ok: true; title?: string; content?: string }
+  | { ok: false; error: string };
+
+/** Validates a create/update note body. Both fields are optional; the caller decides what is required. */
+export function validateNoteInput(body: unknown): NoteInputValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  const result: { ok: true; title?: string; content?: string } = { ok: true };
+
+  if (record.title !== undefined) {
+    if (typeof record.title !== "string") {
+      return { ok: false, error: "Title must be a string" };
+    }
+    const title = record.title.trim();
+    if (title.length === 0) {
+      return { ok: false, error: "Title cannot be empty" };
+    }
+    if (title.length > MAX_NOTE_TITLE_LENGTH) {
+      return { ok: false, error: `Title must be at most ${MAX_NOTE_TITLE_LENGTH} characters` };
+    }
+    result.title = title;
+  }
+
+  if (record.content !== undefined) {
+    if (typeof record.content !== "string") {
+      return { ok: false, error: "Content must be a string" };
+    }
+    if (record.content.length > MAX_NOTE_CONTENT_LENGTH) {
+      return {
+        ok: false,
+        error: `Content must be at most ${MAX_NOTE_CONTENT_LENGTH} characters`,
+      };
+    }
+    result.content = record.content;
+  }
+
+  return result;
+}
+
+export const MIN_USERNAME_LENGTH = 3;
+export const MAX_USERNAME_LENGTH = 20;
+const USERNAME_REGEX = /^[a-z0-9_]+$/;
+const RESERVED_USERNAMES = new Set([
+  "admin",
+  "administrator",
+  "root",
+  "support",
+  "help",
+  "system",
+  "siso",
+  "sisodev",
+  "staff",
+  "moderator",
+  "security",
+  "null",
+  "undefined",
+]);
+
+export type ProfileValidationResult =
+  | { ok: true; username: string | null }
+  | { ok: false; error: string };
+
+/**
+ * Validates `PATCH /auth/me`. `username` is trimmed and lowercased; an empty string or `null`
+ * clears the username.
+ */
+export function validateProfileUpdate(body: unknown): ProfileValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const raw = (body as Record<string, unknown>).username;
+  if (raw === undefined) {
+    return { ok: false, error: "Provide a username to update" };
+  }
+  if (raw === null) {
+    return { ok: true, username: null };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Username must be a string" };
+  }
+
+  const username = raw.trim().toLowerCase();
+  if (username === "") {
+    return { ok: true, username: null };
+  }
+  if (username.length < MIN_USERNAME_LENGTH || username.length > MAX_USERNAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Username must be ${MIN_USERNAME_LENGTH}-${MAX_USERNAME_LENGTH} characters`,
+    };
+  }
+  if (!USERNAME_REGEX.test(username)) {
+    return { ok: false, error: "Username can only contain letters, numbers and underscores" };
+  }
+  if (RESERVED_USERNAMES.has(username)) {
+    return { ok: false, error: "That username is not available" };
+  }
+
+  return { ok: true, username };
 }

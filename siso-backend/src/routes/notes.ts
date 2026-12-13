@@ -1,0 +1,164 @@
+import { Hono } from "hono";
+import {
+  MAX_NOTE_BODY_BYTES,
+  readBoundedJson,
+  validateNoteInput,
+} from "../lib/validation.ts";
+import { requireAuth } from "../middleware/auth.ts";
+import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
+import type { AppEnv } from "../types.ts";
+
+export const MAX_NOTES_PER_USER = 200;
+const DEFAULT_TITLE = "Untitled";
+const PREVIEW_LENGTH = 200;
+
+type NoteRow = {
+  id: string;
+  title: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type NoteSummaryRow = Omit<NoteRow, "content"> & { preview: string };
+
+function toNote(row: NoteRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toSummary(row: NoteSummaryRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    preview: row.preview,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const notesRoutes = new Hono<AppEnv>();
+
+notesRoutes.use("*", noStoreMiddleware);
+notesRoutes.use("*", requireAuth);
+
+notesRoutes.get("/", async (c) => {
+  const user = c.get("user");
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, title, substr(content, 1, ?2) AS preview, created_at, updated_at
+       FROM notes WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT ?3`
+  )
+    .bind(user.id, PREVIEW_LENGTH, MAX_NOTES_PER_USER)
+    .all<NoteSummaryRow>();
+
+  return c.json({ notes: results.map(toSummary) }, 200);
+});
+
+notesRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+
+  const parsed = await readBoundedJson(c.req.raw, MAX_NOTE_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateNoteInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS count FROM notes WHERE user_id = ?1")
+    .bind(user.id)
+    .first<{ count: number }>();
+  if ((countRow?.count ?? 0) >= MAX_NOTES_PER_USER) {
+    return c.json({ error: `You can have at most ${MAX_NOTES_PER_USER} notes` }, 409);
+  }
+
+  const now = new Date().toISOString();
+  const row: NoteRow = {
+    id: crypto.randomUUID(),
+    title: validated.title ?? DEFAULT_TITLE,
+    content: validated.content ?? "",
+    created_at: now,
+    updated_at: now,
+  };
+
+  await c.env.DB.prepare(
+    `INSERT INTO notes (id, user_id, title, content, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+  )
+    .bind(row.id, user.id, row.title, row.content, row.created_at, row.updated_at)
+    .run();
+
+  return c.json({ note: toNote(row) }, 201);
+});
+
+notesRoutes.get("/:id", async (c) => {
+  const user = c.get("user");
+  const row = await c.env.DB.prepare(
+    "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ?1 AND user_id = ?2"
+  )
+    .bind(c.req.param("id"), user.id)
+    .first<NoteRow>();
+
+  if (!row) {
+    return c.json({ error: "Note not found" }, 404);
+  }
+  return c.json({ note: toNote(row) }, 200);
+});
+
+notesRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+
+  const parsed = await readBoundedJson(c.req.raw, MAX_NOTE_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateNoteInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+  if (validated.title === undefined && validated.content === undefined) {
+    return c.json({ error: "Provide a title or content to update" }, 400);
+  }
+
+  const row = await c.env.DB.prepare(
+    `UPDATE notes
+        SET title = COALESCE(?3, title),
+            content = COALESCE(?4, content),
+            updated_at = ?5
+      WHERE id = ?1 AND user_id = ?2
+      RETURNING id, title, content, created_at, updated_at`
+  )
+    .bind(
+      c.req.param("id"),
+      user.id,
+      validated.title ?? null,
+      validated.content ?? null,
+      new Date().toISOString()
+    )
+    .first<NoteRow>();
+
+  if (!row) {
+    return c.json({ error: "Note not found" }, 404);
+  }
+  return c.json({ note: toNote(row) }, 200);
+});
+
+notesRoutes.delete("/:id", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const result = await c.env.DB.prepare("DELETE FROM notes WHERE id = ?1 AND user_id = ?2")
+    .bind(c.req.param("id"), user.id)
+    .run();
+
+  if (result.meta.changes === 0) {
+    return c.json({ error: "Note not found" }, 404);
+  }
+  return c.body(null, 204);
+});

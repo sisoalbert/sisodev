@@ -1,17 +1,20 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
+import { AvatarBadge } from '@/components/avatar-badge';
+import { Icon } from '@/components/icon';
+import { SegmentedControl } from '@/components/segmented-control';
+import { Group, Pill, Row, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { type ThemePreference, useThemePreference } from '@/context/theme-preference';
+import { UPDATE_STATUS_LABEL, useAppUpdates } from '@/hooks/use-app-updates';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
-import { AuthApiError } from '@/lib/auth-api';
 
-const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
+const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
@@ -21,48 +24,22 @@ export default function AvatarScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { preference, setPreference, colorScheme } = useThemePreference();
-  const { user, signOut, signOutAll, deleteAccount } = useSession();
+  const { user, signOut } = useSession();
+  const updates = useAppUpdates();
   const [signingOut, setSigningOut] = useState(false);
-  const [showDeleteForm, setShowDeleteForm] = useState(false);
-  const [deletePassword, setDeletePassword] = useState('');
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
 
-  const handleSignOut = async (allDevices: boolean) => {
-    if (signingOut || deleting) return;
+  const handleSignOut = async () => {
+    if (signingOut) return;
     setSigningOut(true);
     try {
-      if (allDevices) {
-        await signOutAll();
-      } else {
-        await signOut();
-      }
+      await signOut();
     } finally {
       setSigningOut(false);
     }
   };
 
-  const handleDeleteAccount = async () => {
-    if (deleting || signingOut) return;
-    if (deletePassword.length === 0) {
-      setDeleteError('Enter your current password to confirm.');
-      return;
-    }
-
-    setDeleteError(null);
-    setDeleting(true);
-    try {
-      await deleteAccount(deletePassword);
-    } catch (error) {
-      if (error instanceof AuthApiError) {
-        setDeleteError(error.message);
-      } else {
-        setDeleteError('Unable to delete account. Please try again.');
-      }
-    } finally {
-      setDeleting(false);
-    }
-  };
+  const displayName = user?.username ? `@${user.username}` : 'Set a username';
+  const isDark = colorScheme === 'dark';
 
   return (
     <ScrollView
@@ -72,210 +49,151 @@ export default function AvatarScreen() {
         styles.contentContainer,
         contentWidth !== undefined && { width: contentWidth },
       ]}>
-      <ThemedView style={styles.header}>
-        <ThemedText type="title">Avatar</ThemedText>
-        <ThemedText themeColor="textSecondary">
-          Your profile and avatar settings.
-        </ThemedText>
-      </ThemedView>
-
-      <View style={styles.section}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
-          Theme
-        </ThemedText>
-        <View
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Theme"
-          style={[styles.segmentedControl, { backgroundColor: theme.backgroundElement }]}>
-          {THEME_OPTIONS.map((option) => {
-            const isSelected = preference === option.value;
-            return (
-              <Pressable
-                key={option.value}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: isSelected }}
-                onPress={() => setPreference(option.value)}
-                style={({ pressed }) => [
-                  styles.segment,
-                  isSelected && [
-                    styles.segmentActive,
-                    {
-                      backgroundColor:
-                        colorScheme === 'dark' ? theme.backgroundSelected : theme.background,
-                    },
-                  ],
-                  pressed && !isSelected && styles.segmentPressed,
-                ]}>
-                <ThemedText
-                  type="small"
-                  themeColor={isSelected ? 'text' : 'textSecondary'}
-                  style={isSelected ? styles.segmentLabelActive : undefined}>
-                  {option.label}
-                </ThemedText>
-              </Pressable>
-            );
-          })}
+      <View style={styles.header}>
+        <View style={styles.headerText}>
+          <ThemedText accessibilityRole="header" style={styles.title}>
+            Avatar
+          </ThemedText>
+          <ThemedText themeColor="textSecondary" style={styles.subtitle}>
+            Your profile, app settings, and legal preferences.
+          </ThemedText>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          onPress={() => setPreference(isDark ? 'light' : 'dark')}
+          style={({ pressed }) => [
+            styles.modeChip,
+            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+            pressed && styles.pressed,
+          ]}>
+          <ThemedText type="small">{isDark ? 'Dark Mode' : 'Light Mode'}</ThemedText>
+        </Pressable>
       </View>
 
       <View style={styles.section}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
-          Account
-        </ThemedText>
-        <View style={[styles.accountCard, { backgroundColor: theme.backgroundElement }]}>
-          <ThemedText type="small" themeColor="textSecondary">
-            Signed in as
-          </ThemedText>
-          <ThemedText style={styles.accountEmail}>{user?.email ?? 'Authenticated user'}</ThemedText>
-          {user && !user.emailVerified ? (
+        <SectionLabel
+          action={
             <Pressable
               accessibilityRole="link"
-              accessibilityLabel="Verify your email"
-              onPress={() => router.push('/verify-email')}
-              hitSlop={8}>
-              <ThemedText type="small" style={styles.verifyLink}>
-                Email not verified. Verify now
+              accessibilityLabel="View profile"
+              onPress={() => router.push('/profile')}
+              hitSlop={8}
+              style={({ pressed }) => [styles.viewProfile, pressed && styles.pressed]}>
+              <ThemedText type="small" style={styles.viewProfileLabel}>
+                View Profile
               </ThemedText>
+              <Icon name="chevron-right" size={16} color={theme.text} />
             </Pressable>
-          ) : null}
-        </View>
+          }>
+          Account
+        </SectionLabel>
 
-        <View style={styles.accountActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Sign out"
-            disabled={signingOut}
-            onPress={() => handleSignOut(false)}
-            style={({ pressed }) => [
-              styles.accountButton,
-              { borderColor: theme.text },
-              (pressed || signingOut) && styles.segmentPressed,
-            ]}>
-            {signingOut ? (
-              <ActivityIndicator color={theme.text} />
-            ) : (
-              <ThemedText style={styles.accountButtonLabel}>Sign out</ThemedText>
-            )}
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Sign out of all devices"
-            disabled={signingOut || deleting}
-            onPress={() => handleSignOut(true)}
-            style={({ pressed }) => [
-              styles.accountSecondaryButton,
-              (pressed || signingOut || deleting) && styles.segmentPressed,
-            ]}>
-            <ThemedText type="small" themeColor="textSecondary">
-              Sign out of all devices
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open profile"
+          onPress={() => router.push('/profile')}
+          style={({ pressed }) => [
+            styles.accountCard,
+            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+            pressed && styles.pressed,
+          ]}>
+          <AvatarBadge username={user?.username} email={user?.email} size={76} />
+          <View style={styles.accountText}>
+            <View style={styles.accountNameRow}>
+              <ThemedText numberOfLines={1} style={styles.accountName}>
+                {displayName}
+              </ThemedText>
+              {user ? (
+                <Pill
+                  label={user.emailVerified ? 'VERIFIED' : 'UNVERIFIED'}
+                  color={user.emailVerified ? TINTS.green : TINTS.amber}
+                />
+              ) : null}
+            </View>
+            <ThemedText numberOfLines={1} themeColor="textSecondary" style={styles.accountEmail}>
+              {user?.email ?? 'Authenticated user'}
             </ThemedText>
-          </Pressable>
-        </View>
+          </View>
+          <View style={[styles.chevronCircle, { backgroundColor: theme.backgroundSelected }]}>
+            <Icon name="chevron-right" size={18} color={theme.text} />
+          </View>
+        </Pressable>
       </View>
 
       <View style={styles.section}>
-        <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
-          Danger zone
-        </ThemedText>
+        <SectionLabel>Theme</SectionLabel>
+        <SegmentedControl
+          label="Theme"
+          options={THEME_OPTIONS}
+          value={preference}
+          onChange={setPreference}
+        />
+      </View>
 
-        {!showDeleteForm ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Delete account"
-            disabled={signingOut || deleting}
-            onPress={() => {
-              setDeleteError(null);
-              setDeletePassword('');
-              setShowDeleteForm(true);
+      <View style={styles.section}>
+        <SectionLabel>Workspace &amp; Legal</SectionLabel>
+        <Group>
+          <Row
+            icon={{ ios: 'person.crop.circle', android: 'person', web: 'person' }}
+            tint={TINTS.blue}
+            title="Profile & Avatar"
+            subtitle="Edit handle and avatar color"
+            onPress={() => router.push('/profile')}
+          />
+          <Row
+            icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}
+            tint={TINTS.amber}
+            title="Settings"
+            subtitle="Security, app updates & account"
+            onPress={() => router.push('/settings')}
+          />
+          <Row
+            icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
+            tint={TINTS.violet}
+            title="Terms & Conditions"
+            subtitle="Usage policy, data privacy & licensing"
+            trailing={
+              <View style={styles.rowTrailing}>
+                <Pill label="T&C" color={TINTS.slate} />
+                <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+              </View>
+            }
+            onPress={() => router.push('/terms')}
+          />
+        </Group>
+      </View>
+
+      <View style={styles.section}>
+        <SectionLabel>App</SectionLabel>
+        <Group>
+          <Row
+            icon={{ ios: 'arrow.triangle.2.circlepath', android: 'system_update', web: 'system_update' }}
+            tint={TINTS.green}
+            title="App updates"
+            subtitle={`${updates.appVersion ? `Version ${updates.appVersion} · ` : ''}${UPDATE_STATUS_LABEL[updates.status]}`}
+            onPress={() => router.push('/update-details')}
+          />
+          <Row
+            icon={{
+              ios: 'rectangle.portrait.and.arrow.right',
+              android: 'logout',
+              web: 'logout',
             }}
-            style={({ pressed }) => [
-              styles.dangerButton,
-              (pressed || signingOut || deleting) && styles.segmentPressed,
-            ]}>
-            <ThemedText style={styles.dangerButtonLabel}>Delete account</ThemedText>
-          </Pressable>
-        ) : (
-          <View style={[styles.deleteCard, { backgroundColor: theme.backgroundElement }]}>
-            <ThemedText type="small" themeColor="textSecondary">
-              This permanently deletes your account and signs you out on all devices. Enter your
-              current password to confirm.
-            </ThemedText>
-
-            {deleteError ? (
-              <ThemedText type="small" accessibilityRole="alert" style={styles.dangerErrorText}>
-                {deleteError}
-              </ThemedText>
-            ) : null}
-
-            <TextInput
-              value={deletePassword}
-              onChangeText={(value) => {
-                setDeletePassword(value);
-                if (deleteError) setDeleteError(null);
-              }}
-              placeholder="Current password"
-              placeholderTextColor={theme.textSecondary}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="current-password"
-              textContentType="password"
-              returnKeyType="done"
-              editable={!deleting}
-              onSubmitEditing={handleDeleteAccount}
-              accessibilityLabel="Current password"
-              style={[styles.deleteInput, { borderColor: theme.text, color: theme.text }]}
-            />
-
-            <View style={styles.deleteActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cancel account deletion"
-                disabled={deleting}
-                onPress={() => {
-                  setShowDeleteForm(false);
-                  setDeletePassword('');
-                  setDeleteError(null);
-                }}
-                style={({ pressed }) => [
-                  styles.cancelDeleteButton,
-                  { borderColor: theme.text },
-                  (pressed || deleting) && styles.segmentPressed,
-                ]}>
-                <ThemedText type="small">Cancel</ThemedText>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Confirm delete account"
-                disabled={deleting}
-                onPress={handleDeleteAccount}
-                style={({ pressed }) => [
-                  styles.confirmDeleteButton,
-                  (pressed || deleting) && styles.segmentPressed,
-                ]}>
-                {deleting ? (
-                  <ActivityIndicator color="#ffffff" />
-                ) : (
-                  <ThemedText type="smallBold" style={styles.confirmDeleteLabel}>
-                    Confirm delete
-                  </ThemedText>
-                )}
-              </Pressable>
-            </View>
-          </View>
-        )}
+            title="Sign out"
+            subtitle="Sign out on this device"
+            destructive
+            disabled={signingOut}
+            trailing={signingOut ? <ActivityIndicator color={theme.text} /> : null}
+            onPress={handleSignOut}
+          />
+        </Group>
       </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  verifyLink: {
-    textDecorationLine: 'underline',
-    fontWeight: '600',
-  },
   scrollView: {
     flex: 1,
   },
@@ -284,120 +202,88 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
     padding: Spacing.four,
+    paddingBottom: 108,
     gap: Spacing.four,
   },
-  header: {
-    gap: Spacing.two,
-  },
-  section: {
-    gap: Spacing.two,
-  },
-  sectionLabel: {
-    paddingLeft: Spacing.one,
-  },
-  segmentedControl: {
-    flexDirection: 'row',
-    padding: Spacing.one,
-    borderRadius: 14,
-    gap: Spacing.one,
-  },
-  segment: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: Spacing.two,
-    borderRadius: 10,
-  },
-  segmentActive: {
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.08)',
-  },
-  segmentPressed: {
+  pressed: {
     opacity: 0.7,
   },
-  segmentLabelActive: {
+  header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: Spacing.three,
+  },
+  headerText: {
+    flex: 1,
+    gap: Spacing.two,
+  },
+  title: {
+    fontSize: 48,
+    lineHeight: 54,
+    fontWeight: '700',
+  },
+  subtitle: {
+    fontSize: 17,
+    lineHeight: 24,
+  },
+  modeChip: {
+    marginTop: Spacing.two,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  section: {
+    gap: Spacing.two + 2,
+  },
+  viewProfile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  viewProfileLabel: {
+    fontSize: 15,
     fontWeight: '600',
   },
   accountCard: {
-    borderRadius: 14,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    padding: Spacing.three,
+    borderRadius: 28,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  accountText: {
+    flex: 1,
     gap: 4,
   },
-  accountEmail: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  accountActions: {
-    gap: Spacing.two,
-    marginTop: Spacing.one,
-  },
-  accountButton: {
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  accountButtonLabel: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  accountSecondaryButton: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: Spacing.two,
-  },
-  dangerButton: {
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: '#DC2626',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dangerButtonLabel: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#DC2626',
-  },
-  deleteCard: {
-    borderRadius: 14,
-    padding: Spacing.three,
-    gap: Spacing.three,
-  },
-  dangerErrorText: {
-    color: '#DC2626',
-    fontWeight: '500',
-  },
-  deleteInput: {
-    height: 46,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    paddingHorizontal: Spacing.three,
-    fontSize: 15,
-  },
-  deleteActions: {
+  accountNameRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    columnGap: Spacing.two,
+    rowGap: 4,
+  },
+  accountName: {
+    flexShrink: 1,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: '700',
+  },
+  accountEmail: {
+    fontSize: 16,
+  },
+  chevronCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: Spacing.two,
-  },
-  cancelDeleteButton: {
-    flex: 1,
-    height: 44,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  confirmDeleteButton: {
-    flex: 1,
-    height: 44,
-    borderRadius: 10,
-    backgroundColor: '#DC2626',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  confirmDeleteLabel: {
-    color: '#ffffff',
   },
 });

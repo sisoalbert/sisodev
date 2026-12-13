@@ -139,7 +139,8 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | `GET` | `/health` | Public | `200 OK` | Checks Worker and D1 (`SELECT 1`) connectivity |
 | `POST` | `/api/v1/auth/register` | Public | `201 Created` | Creates user, hashes password, starts session (`409` on duplicate email) |
 | `POST` | `/api/v1/auth/login` | Public | `200 OK` | Verifies email/password, starts session (`401` on invalid credentials) |
-| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, emailVerified, createdAt } }` |
+| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, username, emailVerified, createdAt } }` (`username` is `null` until set) |
+| `PATCH` | `/api/v1/auth/me` | Required | `200 OK` | Body `{ username }`. Sets, or clears with `null`/`""`, the username and returns `{ user }`. `400` invalid, `409` taken, `429` after 20 updates/hour |
 | `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user & all sessions, clears cookie |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
@@ -147,6 +148,13 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | `POST` | `/api/v1/auth/resend-verification` | Required | `204 No Content` | Issues and emails a fresh verification code (`409` if already verified, `502` if the email provider fails) |
 | `POST` | `/api/v1/auth/forgot-password` | Public | `202 Accepted` | Body `{ email }`. Always returns the same message; emails a reset code only if the account exists |
 | `POST` | `/api/v1/auth/reset-password` | Public | `204 No Content` | Body `{ email, code, newPassword }`. Sets the new password, marks email verified, revokes all sessions (`400` on invalid/expired code) |
+
+### Usernames
+
+- Optional and unique. Stored **lowercase**; input is trimmed and lowercased, so `Siso_Dev` and `siso_dev` are the same name.
+- 3-20 characters, only `a-z`, `0-9` and `_`. A few names (`admin`, `root`, `support`, ...) are reserved.
+- Uniqueness is enforced by a partial unique index (`idx_users_username`, migration `0004_usernames.sql`), so many users can have no username. A taken name returns `409` and clearing a username frees it.
+- Changing it is rate limited per user (`updateProfileUser`, 20/hour).
 
 ### Common Error Statuses
 - `400 Bad Request` — Invalid JSON, invalid email format, password too short (`< 8`) or too long (`> 128`)

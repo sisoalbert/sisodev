@@ -23,6 +23,7 @@ import {
   validateCredentials,
   validateEmailOnly,
   validatePasswordConfirmation,
+  validateProfileUpdate,
   validateResetPassword,
 } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
@@ -78,6 +79,7 @@ type UserRow = {
   id: string;
   email: string;
   password_hash: string;
+  username: string | null;
   email_verified: number;
   created_at: string;
 };
@@ -137,6 +139,7 @@ authRoutes.post("/register", async (c) => {
   const user: AuthUser = {
     id: userId,
     email: validated.email,
+    username: null,
     emailVerified: false,
     createdAt: nowIso,
   };
@@ -189,7 +192,7 @@ authRoutes.post("/login", async (c) => {
   }
 
   const userRow = await c.env.DB.prepare(
-    "SELECT id, email, password_hash, email_verified, created_at FROM users WHERE email = ?1"
+    "SELECT id, email, password_hash, username, email_verified, created_at FROM users WHERE email = ?1"
   )
     .bind(validated.email)
     .first<UserRow>();
@@ -224,6 +227,7 @@ authRoutes.post("/login", async (c) => {
   const user: AuthUser = {
     id: userRow.id,
     email: userRow.email,
+    username: userRow.username,
     emailVerified: userRow.email_verified === 1,
     createdAt: userRow.created_at,
   };
@@ -260,6 +264,44 @@ authRoutes.post("/logout-all", requireAuth, requireCsrfForCookieAuth, async (c) 
 
 authRoutes.get("/me", requireAuth, (c) => {
   return c.json({ user: c.get("user") }, 200);
+});
+
+authRoutes.patch("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateProfileUpdate(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const limit = await rateLimiter.consume(
+    `profile:user:${user.id}`,
+    RATE_LIMITS.updateProfileUser.limit,
+    RATE_LIMITS.updateProfileUser.windowSeconds
+  );
+  if (!limit.allowed) {
+    c.header("Retry-After", String(limit.retryAfterSeconds));
+    return c.json({ error: "Too many profile updates. Please try again later." }, 429);
+  }
+
+  try {
+    await c.env.DB.prepare("UPDATE users SET username = ?1, updated_at = ?2 WHERE id = ?3")
+      .bind(validated.username, new Date().toISOString(), user.id)
+      .run();
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return c.json({ error: "That username is already taken" }, 409);
+    }
+    throw error;
+  }
+
+  return c.json({ user: { ...user, username: validated.username } }, 200);
 });
 
 authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
@@ -307,6 +349,7 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
   }
 
   await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM notes WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(user.id),

@@ -38,7 +38,9 @@ sequenceDiagram
 | Sign-in screen (`/sign-in`) | `siso-client/src/app/sign-in.tsx` |
 | Sign-up screen (`/sign-up`) | `siso-client/src/app/sign-up.tsx` |
 | Email verification, forgot & reset password screens | `siso-client/src/app/verify-email.tsx`, `forgot-password.tsx`, `reset-password.tsx` |
-| Account info & sign-out controls | `siso-client/src/app/(tabs)/avatar.tsx` |
+| Account info, edit-profile link, app updates & sign-out controls | `siso-client/src/app/(tabs)/avatar.tsx` |
+| Edit profile (username) | `siso-client/src/app/edit-profile.tsx` |
+| Over-the-air update status, check & install | `siso-client/src/hooks/use-app-updates.ts`, `siso-client/src/app/update-details.tsx` |
 | Auth context (`SessionProvider`, `useSession`) | `siso-client/src/context/session.tsx` |
 | Persistent token hook (`useStorageState`) | `siso-client/src/hooks/use-storage-state.ts` |
 | Backend HTTP client (`auth-api.ts`) | `siso-client/src/lib/auth-api.ts` |
@@ -127,6 +129,7 @@ All client auth requests use `siso-backend`'s **Native / Bearer** mode:
 | `logoutAllSessions(token)` | `POST /api/v1/auth/logout-all` | `Authorization: Bearer <token>` |
 | `deleteAccountWithPassword(token, password)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
 | `verifyEmailWithCode(token, code)` | `POST /api/v1/auth/verify-email` | `Authorization: Bearer <token>` |
+| `updateProfile(token, { username })` | `PATCH /api/v1/auth/me` | `Authorization: Bearer <token>` |
 | `resendVerificationEmail(token)` | `POST /api/v1/auth/resend-verification` | `Authorization: Bearer <token>` |
 | `requestPasswordReset(email)` | `POST /api/v1/auth/forgot-password` | none |
 | `resetPasswordWithCode(email, code, newPassword)` | `POST /api/v1/auth/reset-password` | none |
@@ -171,6 +174,8 @@ Entering `/sign-in` with `notice=password-reset` shows the "Password updated" ba
   - Email, password, and confirm-password inputs matching `siso-backend` validation rules (valid email, password 8–128 characters, confirmation match), show/hide toggle, error alert banner, and `<Link href="/sign-in" replace>`.
 - **`/verify-email` (`siso-client/src/app/verify-email.tsx`)** — signed-in only. Shown right after sign-up; enter the 6-digit code emailed by the backend, resend it, or skip. `useSession().verifyEmail(code)` updates the cached `user.emailVerified`. The Avatar tab links back here while the email is unverified.
 - **`/forgot-password` and `/reset-password`** (`forgot-password.tsx`, `reset-password.tsx`) — signed-out only. The user requests a code, then enters the code plus a new password. On success the client returns to `/sign-in` with a "Password updated" notice (all sessions were revoked server-side). Sign-in links to forgot-password.
+- **`/edit-profile` (`siso-client/src/app/edit-profile.tsx`)** — signed-in only. Opened from the Avatar tab's "Edit profile" button. Edits the username (trimmed, lowercased, 3-20 of `a-z 0-9 _`; empty removes it). `useSession().updateUsername()` calls `PATCH /auth/me` and refreshes the cached user; a taken name shows the server's `409` message. The Avatar tab shows `@username` above the email once set.
+- **`/update-details` (`siso-client/src/app/update-details.tsx`)** — signed-in only. Shows the OTA update state from `useAppUpdates()`: status, app/runtime version, channel, running update ID and publish date, and any available update, with "Check for updates" and "Download and restart". The Avatar tab has an "App updates" section with a quick check/install button and a link here. See [`ota-updates.md`](./ota-updates.md).
 - Shared form pieces for these screens live in `siso-client/src/components/auth-screen.tsx`.
 - **Account section (`siso-client/src/app/(tabs)/avatar.tsx`)**
   - Displays the authenticated `user.email` (with a "Verify now" link when unverified), provides **Sign out** and **Sign out of all devices** (`POST /api/v1/auth/logout-all`), and includes a **Danger zone** flow for **Delete account** (`DELETE /api/v1/auth/me`) with current-password confirmation.

@@ -1,6 +1,7 @@
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
@@ -10,6 +11,7 @@ import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotesStore } from '@/store/notes-store';
 
 export const unstable_settings = {
   anchor: '(tabs)',
@@ -18,6 +20,14 @@ export const unstable_settings = {
 function RootNavigator() {
   const { session, isLoading } = useSession();
   const theme = useTheme();
+  const resetNotes = useNotesStore((state) => state.reset);
+
+  // Never show one account's cached notes to the next person who signs in.
+  useEffect(() => {
+    if (!session) {
+      resetNotes();
+    }
+  }, [session, resetNotes]);
 
   if (isLoading) {
     return (
@@ -33,7 +43,13 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="create" />
         <Stack.Screen name="chat/[id]" />
+        <Stack.Screen name="note/[id]" />
         <Stack.Screen name="verify-email" />
+        <Stack.Screen name="edit-profile" />
+        <Stack.Screen name="profile" />
+        <Stack.Screen name="settings" />
+        <Stack.Screen name="terms" />
+        <Stack.Screen name="update-details" />
       </Stack.Protected>
 
       <Stack.Protected guard={!session}>

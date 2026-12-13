@@ -21,6 +21,7 @@ export const RATE_LIMITS = {
   resetPasswordEmailFailures: { limit: 5, windowSeconds: 15 * 60 },
   resendVerificationUser: { limit: 3, windowSeconds: 15 * 60 },
   verifyEmailUserFailures: { limit: 10, windowSeconds: 15 * 60 },
+  updateProfileUser: { limit: 20, windowSeconds: 60 * 60 },
 } as const;
 
 /**

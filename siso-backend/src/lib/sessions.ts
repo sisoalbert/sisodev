@@ -8,6 +8,7 @@ const SESSION_TOUCH_THROTTLE_MS = 60 * 60 * 1000; // 1 hour
 export type AuthUser = {
   id: string;
   email: string;
+  username: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
@@ -59,6 +60,7 @@ type SessionWithUserRow = {
   session_last_seen_at: string;
   user_id: string;
   user_email: string;
+  user_username: string | null;
   user_email_verified: number;
   user_created_at: string;
 };
@@ -81,6 +83,7 @@ export async function validateSession(
          s.last_seen_at AS session_last_seen_at,
          u.id AS user_id,
          u.email AS user_email,
+         u.username AS user_username,
          u.email_verified AS user_email_verified,
          u.created_at AS user_created_at
        FROM sessions s
@@ -127,6 +130,7 @@ export async function validateSession(
     user: {
       id: row.user_id,
       email: row.user_email,
+      username: row.user_username,
       emailVerified: row.user_email_verified === 1,
       createdAt: row.user_created_at,
     },

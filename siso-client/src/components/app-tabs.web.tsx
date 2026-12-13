@@ -14,7 +14,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 
 import classes from './app-tabs.module.css';
 
-type TabIconName = 'message' | 'automations' | 'avatar';
+type TabIconName = 'message' | 'notes' | 'automations' | 'avatar';
 
 function TabIcon({
   name,
@@ -62,6 +62,22 @@ function TabIcon({
         </svg>
       );
 
+    case 'notes':
+      return (
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M5.25 4.75A1.5 1.5 0 0 1 6.75 3.25H18a.75.75 0 0 1 .75.75v13.5a.75.75 0 0 1-.75.75H6.75a1.5 1.5 0 0 0-1.5 1.5V4.75Zm0 14.5a1.5 1.5 0 0 0 1.5 1.5H18"
+            fill={focused ? color : 'none'}
+            fillOpacity={focused ? 0.22 : 0}
+            stroke={color}
+            strokeWidth="1.75"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+          <path d="M9 8h6M9 11.5h4" stroke={color} strokeWidth="1.75" strokeLinecap="round" />
+        </svg>
+      );
+
     case 'automations':
       return (
         <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -86,6 +102,9 @@ export default function AppTabs() {
         <CustomTabList>
           <TabTrigger name="index" href="/" asChild>
             <TabButton icon="message">Message</TabButton>
+          </TabTrigger>
+          <TabTrigger name="notes" href="/notes" asChild>
+            <TabButton icon="notes">Notes</TabButton>
           </TabTrigger>
           <TabTrigger name="automations" href="/automations" asChild>
             <TabButton icon="automations">Automations</TabButton>

@@ -38,6 +38,14 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
+      <NativeTabs.Trigger name="notes">
+        <NativeTabs.Trigger.Label>Notes</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf={{ default: 'book', selected: 'book.fill' }}
+          md="menu_book"
+        />
+      </NativeTabs.Trigger>
+
       <NativeTabs.Trigger name="automations">
         <NativeTabs.Trigger.Label>Automations</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon

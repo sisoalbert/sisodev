@@ -7,3 +7,51 @@
   --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
 }
+
+/* ---------- Web root: no horizontal shift, scroll or zoom ---------- */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  color-scheme: light dark;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+}
+
+body {
+  margin: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Long words/URLs wrap instead of widening the page. */
+#root {
+  overflow-wrap: anywhere;
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+/*
+ * iOS Safari zooms into any focused field whose font-size is below 16px. The
+ * viewport (patched in by scripts/patch-web-html.mjs) blocks that zoom, and every
+ * TextInput style is >= 16px as a second line of defence. Don't force a size
+ * here: it would also shrink larger inputs such as the note title.
+ */
