@@ -1,5 +1,6 @@
 # Unnecessary files and directories for web deployment
 node_modules
+dist
 .expo
 .expo-shared
 android

@@ -8,6 +8,7 @@ siso-backend
 
 # Dependencies and native/build artifacts
 node_modules
+dist
 .expo
 .expo-shared
 android

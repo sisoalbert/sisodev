@@ -67,7 +67,7 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 
 ## Deployment
 
-- Web: client deploys to Vercel (`siso-client/vercel.json`, `expo export -p web`). The root `.vercelignore` excludes `siso-backend`. If a Vercel build fails with `WebSocketServer is not a constructor` right after dependency upgrades, it is a stale restored build cache: redeploy with `vercel --prod --force`.
+- Web: client deploys to Vercel (`siso-client/vercel.json`, `expo export -p web`). The root `.vercelignore` excludes `siso-backend` (and `dist`). `siso-client/vercel.json` clears cached `node_modules`/`bun.lock` before `bun install` so stale regional Vercel caches cannot break `@expo/cli`'s `ws` resolution (`WebSocketServer is not a constructor`) after dependency upgrades; use `vercel --prod --force` if a completely uncached build is ever needed.
 - Backend: apply migrations first (`bun --cwd siso-backend db:migrate:remote`), then `bun backend:deploy` (`cf deploy`); deploy the web client after the backend when a change needs new API behavior. Production CORS origins are `https://www.sisodev.com`, `https://sisodev.com` and `http://localhost:8081` (set in `cloudflare.config.ts`).
 - Mobile builds: EAS (`siso-client/eas.json`: development / preview / production profiles).
 
