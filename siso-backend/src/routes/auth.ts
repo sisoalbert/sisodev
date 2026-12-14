@@ -358,7 +358,16 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     .bind(user.id)
     .first<{ avatar_key: string | null }>();
 
+  const { results: userConversations } = await c.env.DB.prepare(
+    "SELECT id, user_a_id, user_b_id FROM conversations WHERE user_a_id = ?1 OR user_b_id = ?1"
+  )
+    .bind(user.id)
+    .all<{ id: string; user_a_id: string; user_b_id: string }>();
+
   await c.env.DB.batch([
+    c.env.DB.prepare(
+      "DELETE FROM conversations WHERE user_a_id = ?1 OR user_b_id = ?1"
+    ).bind(user.id),
     c.env.DB.prepare("DELETE FROM notes WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
@@ -368,6 +377,22 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
       loginLimitKey
     ),
   ]);
+
+  if (userConversations.length > 0) {
+    await Promise.allSettled(
+      userConversations.flatMap((conv) => {
+        const peerId = conv.user_a_id === user.id ? conv.user_b_id : conv.user_a_id;
+        return [
+          c.env.CHAT_ROOMS.getByName(conv.id).purgeRoom(),
+          c.env.USER_INBOXES.getByName(peerId).notify({
+            type: "conversation.deleted",
+            conversationId: conv.id,
+          }),
+        ];
+      })
+    );
+  }
+  await Promise.allSettled([c.env.USER_INBOXES.getByName(user.id).purgeInbox()]);
 
   if (avatarRow?.avatar_key) {
     await c.env.AVATARS.delete(avatarRow.avatar_key);

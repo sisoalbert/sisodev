@@ -1,0 +1,50 @@
+# One-to-one realtime chat
+
+Users find each other by username prefix or exact email address and chat in real time across iOS, Android, and Web.
+
+## Architecture
+
+- **D1 (`siso-db`)** — global user directory (`users`) and 1:1 conversation index (`conversations`, migration `0006_chats.sql`). Stores canonical pairs (`CHECK (user_a_id < user_b_id)`, `UNIQUE (user_a_id, user_b_id)`), last-message previews, read watermarks (`user_a_read_seq` / `user_b_read_seq`), and unread counts (`user_a_unread_count` / `user_b_unread_count`).
+- **`ChatRoom` Durable Object (SQLite, WebSocket Hibernation)** — one instance per conversation (`CHAT_ROOMS.getByName(conversationId)`). Owns the authoritative `messages` table (`seq` autoincrement, idempotent `UNIQUE(sender_id, client_id)`), per-participant `read_seq`, in-room live fan-out, and per-user burst rate limiting (30 messages / 10s).
+- **`UserInbox` Durable Object (SQLite, WebSocket Hibernation)** — one instance per user (`USER_INBOXES.getByName(userId)`). Pushes live inbox updates (`conversation.updated`, `conversation.read`, `conversation.deleted`) across tabs and devices, and issues/consumes single-use 30-second WebSocket authentication tickets so handshakes never leak long-lived session tokens or consume D1 writes.
+- Both Durable Object classes configure `setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))` so 25-second client keepalive pings never wake idle DOs.
+
+## User discovery & privacy
+
+- `GET /api/v1/users/search?q=<query>` (rate-limited: 60 req/min per user):
+  - Queries containing `@` after index 0 perform an **exact** normalized email lookup (`WHERE email = ?`).
+  - Plain text or `@handle` queries perform an index-backed username prefix scan (`username >= prefix AND username < nextLexPrefix(prefix)`, min 2 chars, limit 20).
+  - Never returns other users' `email` addresses (only `{ id, username, avatarUrl }`), and always excludes the caller.
+
+## Endpoints & WebSockets
+
+- `GET /api/v1/chats` — list the signed-in user's conversations joined with live peer username and avatar.
+- `POST /api/v1/chats/direct` — idempotently open/create a 1:1 conversation with `{ peerUserId }` and initialize its `ChatRoom` DO.
+- `GET /api/v1/chats/:id` — single conversation summary (`404` for non-participants).
+- `GET /api/v1/chats/:id/messages?beforeSeq=<n>&afterSeq=<n>&limit=<n>` — cursor pagination (`beforeSeq`) and reconnect catch-up (`afterSeq`).
+- `POST /api/v1/chats/:id/messages` — REST send fallback (`{ text, clientId? }`).
+- `POST /api/v1/chats/:id/read` — REST mark-read fallback (`{ readSeq }`).
+- `POST /api/v1/chats/ws-ticket` — mint a single-use 30-second scoped ticket (`{ scope: "inbox" }` or `{ scope: "room", conversationId }`).
+- `GET /api/v1/chats/ws?ticket=...` — upgrade to `UserInbox` DO (validates `Origin` when present).
+- `GET /api/v1/chats/:id/ws?ticket=...` — upgrade to `ChatRoom` DO (validates `Origin`, ticket scope, and D1 membership).
+
+## Account deletion
+
+`DELETE /api/v1/auth/me` deletes the user's D1 `conversations` rows, purges every corresponding `ChatRoom` DO (`purgeRoom()`), notifies each peer's `UserInbox` (`conversation.deleted`), and purges the deleted user's `UserInbox` DO (`purgeInbox()`).
+
+## Client flow (`siso-client`)
+
+- `src/lib/chat-api.ts` — typed REST + WebSocket ticket helpers.
+- `src/lib/chat-socket.ts` — `ReconnectingChatSocket` with fresh ticket minting on each connect, 25s `"ping"`/`"pong"` heartbeats, exponential backoff, and foreground/online reconnect triggers.
+- `src/store/chat-store.ts` — Zustand store for conversations, threads, optimistic `pending`/`failed` bubbles, `clientId` reconciliation, `beforeSeq` pagination, and `afterSeq` reconnect sync (reset on sign-out in `_layout.tsx`).
+- `src/hooks/use-chat-inbox.ts` — mounted in `RootNavigator` to keep inbox previews, unread counts, and read receipts live on all tabs.
+- `src/app/(tabs)/index.tsx` — live **Messages** tab with conversation filtering and inline directory search.
+- `src/app/new-chat.tsx` — dedicated **New chat** user search screen.
+- `src/app/chat/[id].tsx` — 1:1 realtime chat built on `@kesha-antonov/react-native-chat` with single/double-check read ticks, unread separator, pagination, and offline REST fallback.
+
+## Deploying
+
+1. Apply D1 migration remotely first: `bun --cwd siso-backend db:migrate:remote`
+2. Deploy backend Worker + Durable Objects: `bun backend:deploy`
+3. Deploy web client: `vercel --prod` (or `--force` after dependency upgrades)
+4. Publish mobile OTA update (no native modules were added): `cd siso-client && bunx eas-cli update --branch production --environment production --message "Add realtime 1:1 chats" --non-interactive`

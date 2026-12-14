@@ -1,0 +1,793 @@
+import { DurableObject } from "cloudflare:workers";
+import {
+  type ChatMessage,
+  type RoomServerEvent,
+  truncatePreview,
+  updateConversationReadWatermark,
+  updateConversationSummaryAfterMessage,
+} from "../lib/chats.ts";
+import {
+  MAX_CHAT_BODY_BYTES,
+  validateChatMessageInput,
+  validateMarkReadInput,
+} from "../lib/validation.ts";
+import type { AppBindings } from "../types.ts";
+
+const DEFAULT_PAGE_LIMIT = 50;
+const MAX_PAGE_LIMIT = 100;
+const SEND_RATE_LIMIT_COUNT = 30;
+const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
+
+type RoomSocketAttachment = {
+  userId: string;
+  conversationId: string;
+};
+
+type RoomMetaRow = {
+  conversation_id: string;
+  user_a_id: string;
+  user_b_id: string;
+};
+
+type ParticipantRow = {
+  user_id: string;
+  read_seq: number;
+  read_at: string | null;
+};
+
+type MessageRow = {
+  seq: number;
+  id: string;
+  client_id: string | null;
+  sender_id: string;
+  text: string;
+  created_at: string;
+};
+
+export type MessagePageResult = {
+  messages: ChatMessage[];
+  hasMore: boolean;
+  myReadSeq: number;
+  peerReadSeq: number;
+};
+
+export type SendMessageResult =
+  | {
+      ok: true;
+      duplicate: boolean;
+      message: ChatMessage;
+      myReadSeq: number;
+      peerReadSeq: number;
+    }
+  | {
+      ok: false;
+      status: 400 | 403 | 429;
+      code: string;
+      error: string;
+    };
+
+export type MarkReadResult =
+  | {
+      ok: true;
+      readSeq: number;
+      unreadCount: number;
+    }
+  | {
+      ok: false;
+      status: 400 | 403;
+      error: string;
+    };
+
+function mapMessageRow(row: MessageRow): ChatMessage {
+  return {
+    id: row.id,
+    seq: row.seq,
+    clientId: row.client_id,
+    senderId: row.sender_id,
+    text: row.text,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Per-conversation Durable Object (one instance per 1:1 chat, addressed by `conversationId`).
+ *
+ * Responsibilities:
+ * - Authoritative SQLite message log with monotonic `seq` ordering and `(sender_id, client_id)`
+ *   idempotency.
+ * - Authoritative per-participant `read_seq` watermarks for instant read receipts and exact
+ *   unread counts.
+ * - Hibernatable WebSocket fan-out to all connected devices in the room.
+ * - Syncs conversation summaries to D1 and pushes live updates to both participants' `UserInbox` DOs.
+ */
+export class ChatRoom extends DurableObject<AppBindings> {
+  // Short-window in-memory burst limiter per participant (safe to reset across hibernation).
+  private readonly sendTimestamps = new Map<string, number[]>();
+
+  constructor(ctx: DurableObjectState, env: AppBindings) {
+    super(ctx, env);
+
+    // Handle keepalive pings at the edge without waking the Durable Object.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          conversation_id TEXT NOT NULL,
+          user_a_id TEXT NOT NULL,
+          user_b_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS participants (
+          user_id TEXT PRIMARY KEY,
+          read_seq INTEGER NOT NULL DEFAULT 0,
+          read_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL UNIQUE,
+          client_id TEXT,
+          sender_id TEXT NOT NULL,
+          text TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_client
+          ON messages(sender_id, client_id) WHERE client_id IS NOT NULL;
+      `);
+    });
+  }
+
+  private getMeta(): RoomMetaRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<RoomMetaRow>("SELECT conversation_id, user_a_id, user_b_id FROM room_meta WHERE id = 1")
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private ensureMetaSync(conversationId: string, userAId: string, userBId: string): RoomMetaRow {
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO room_meta (id, conversation_id, user_a_id, user_b_id) VALUES (1, ?, ?, ?)",
+      conversationId,
+      userAId,
+      userBId
+    );
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO participants (user_id, read_seq) VALUES (?, 0)",
+      userAId
+    );
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO participants (user_id, read_seq) VALUES (?, 0)",
+      userBId
+    );
+    return { conversation_id: conversationId, user_a_id: userAId, user_b_id: userBId };
+  }
+
+  private getReadWatermarks(userId: string): { myReadSeq: number; peerReadSeq: number } {
+    const rows = this.ctx.storage.sql
+      .exec<ParticipantRow>("SELECT user_id, read_seq, read_at FROM participants")
+      .toArray();
+    let myReadSeq = 0;
+    let peerReadSeq = 0;
+    for (const row of rows) {
+      if (row.user_id === userId) {
+        myReadSeq = row.read_seq;
+      } else {
+        peerReadSeq = row.read_seq;
+      }
+    }
+    return { myReadSeq, peerReadSeq };
+  }
+
+  private countUnreadForUser(userId: string, readSeq: number): number {
+    const rows = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM messages WHERE sender_id != ? AND seq > ?",
+        userId,
+        readSeq
+      )
+      .toArray();
+    return rows[0]?.count ?? 0;
+  }
+
+  private checkBurstRateLimit(userId: string): boolean {
+    const now = Date.now();
+    const cutoff = now - SEND_RATE_LIMIT_WINDOW_MS;
+    const history = (this.sendTimestamps.get(userId) ?? []).filter((ts) => ts > cutoff);
+    if (history.length >= SEND_RATE_LIMIT_COUNT) {
+      this.sendTimestamps.set(userId, history);
+      return false;
+    }
+    history.push(now);
+    this.sendTimestamps.set(userId, history);
+    return true;
+  }
+
+  private broadcast(event: RoomServerEvent): void {
+    const payload = JSON.stringify(event);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(payload);
+      } catch {
+        try {
+          ws.close(1011, "Delivery failed");
+        } catch {
+          // Ignore already-closed sockets
+        }
+      }
+    }
+  }
+
+  private sendToSocket(ws: WebSocket, event: RoomServerEvent): void {
+    try {
+      ws.send(JSON.stringify(event));
+    } catch {
+      try {
+        ws.close(1011, "Delivery failed");
+      } catch {
+        // Ignore already-closed sockets
+      }
+    }
+  }
+
+  async initRoom(conversationId: string, userAId: string, userBId: string): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      this.ensureMetaSync(conversationId, userAId, userBId);
+    });
+  }
+
+  async getMessages(input: {
+    userId: string;
+    conversationId?: string;
+    userAId?: string;
+    userBId?: string;
+    beforeSeq?: number;
+    afterSeq?: number;
+    limit?: number;
+  }): Promise<MessagePageResult> {
+    const limit = Math.min(
+      Math.max(1, Math.trunc(input.limit ?? DEFAULT_PAGE_LIMIT)),
+      MAX_PAGE_LIMIT
+    );
+
+    if (!this.getMeta() && input.conversationId && input.userAId && input.userBId) {
+      this.ctx.storage.transactionSync(() => {
+        this.ensureMetaSync(input.conversationId!, input.userAId!, input.userBId!);
+      });
+    }
+
+    const { myReadSeq, peerReadSeq } = this.getReadWatermarks(input.userId);
+
+    if (input.afterSeq !== undefined) {
+      // Catch-up in ascending order so long offline gaps page forward cleanly without holes,
+      // then return newest-first to match the standard page order.
+      const rows = this.ctx.storage.sql
+        .exec<MessageRow>(
+          `SELECT seq, id, client_id, sender_id, text, created_at
+           FROM messages
+           WHERE seq > ?
+           ORDER BY seq ASC
+           LIMIT ?`,
+          input.afterSeq,
+          limit + 1
+        )
+        .toArray();
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      slice.reverse();
+      return {
+        messages: slice.map(mapMessageRow),
+        hasMore,
+        myReadSeq,
+        peerReadSeq,
+      };
+    }
+
+    const rows =
+      input.beforeSeq !== undefined
+        ? this.ctx.storage.sql
+            .exec<MessageRow>(
+              `SELECT seq, id, client_id, sender_id, text, created_at
+               FROM messages
+               WHERE seq < ?
+               ORDER BY seq DESC
+               LIMIT ?`,
+              input.beforeSeq,
+              limit + 1
+            )
+            .toArray()
+        : this.ctx.storage.sql
+            .exec<MessageRow>(
+              `SELECT seq, id, client_id, sender_id, text, created_at
+               FROM messages
+               ORDER BY seq DESC
+               LIMIT ?`,
+              limit + 1
+            )
+            .toArray();
+
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+
+    return {
+      messages: slice.map(mapMessageRow),
+      hasMore,
+      myReadSeq,
+      peerReadSeq,
+    };
+  }
+
+  async sendMessage(input: {
+    senderId: string;
+    text: string;
+    clientId?: string | null;
+    conversationId?: string;
+    userAId?: string;
+    userBId?: string;
+  }): Promise<SendMessageResult> {
+    const validated = validateChatMessageInput({
+      text: input.text,
+      clientId: input.clientId ?? undefined,
+    });
+    if (!validated.ok) {
+      return { ok: false, status: 400, code: "invalid_message", error: validated.error };
+    }
+
+    let meta = this.getMeta();
+    if (!meta && input.conversationId && input.userAId && input.userBId) {
+      meta = this.ctx.storage.transactionSync(() =>
+        this.ensureMetaSync(input.conversationId!, input.userAId!, input.userBId!)
+      );
+    }
+    if (!meta || (input.senderId !== meta.user_a_id && input.senderId !== meta.user_b_id)) {
+      return { ok: false, status: 403, code: "forbidden", error: "Not a participant in this chat" };
+    }
+
+    if (!this.checkBurstRateLimit(input.senderId)) {
+      return {
+        ok: false,
+        status: 429,
+        code: "rate_limited",
+        error: "You are sending messages too quickly. Please wait a moment.",
+      };
+    }
+
+    const activeMeta = meta;
+    const nowIso = new Date().toISOString();
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      if (validated.clientId) {
+        const existing = this.ctx.storage.sql
+          .exec<MessageRow>(
+            `SELECT seq, id, client_id, sender_id, text, created_at
+             FROM messages
+             WHERE sender_id = ? AND client_id = ?`,
+            input.senderId,
+            validated.clientId
+          )
+          .toArray()[0];
+
+        if (existing) {
+          const { myReadSeq, peerReadSeq } = this.getReadWatermarks(input.senderId);
+          return {
+            duplicate: true as const,
+            message: mapMessageRow(existing),
+            myReadSeq,
+            peerReadSeq,
+          };
+        }
+      }
+
+      const id = crypto.randomUUID();
+      const inserted = this.ctx.storage.sql
+        .exec<{ seq: number }>(
+          `INSERT INTO messages (id, client_id, sender_id, text, created_at)
+           VALUES (?, ?, ?, ?, ?)
+           RETURNING seq`,
+          id,
+          validated.clientId,
+          input.senderId,
+          validated.text,
+          nowIso
+        )
+        .one();
+
+      // Sending a message advances the sender's own read watermark to at least this seq.
+      this.ctx.storage.sql.exec(
+        `UPDATE participants
+         SET read_seq = MAX(read_seq, ?), read_at = ?
+         WHERE user_id = ?`,
+        inserted.seq,
+        nowIso,
+        input.senderId
+      );
+
+      const userARow = this.ctx.storage.sql
+        .exec<ParticipantRow>(
+          "SELECT user_id, read_seq, read_at FROM participants WHERE user_id = ?",
+          activeMeta.user_a_id
+        )
+        .toArray()[0];
+      const userBRow = this.ctx.storage.sql
+        .exec<ParticipantRow>(
+          "SELECT user_id, read_seq, read_at FROM participants WHERE user_id = ?",
+          activeMeta.user_b_id
+        )
+        .toArray()[0];
+
+      const userAReadSeq = userARow?.read_seq ?? 0;
+      const userBReadSeq = userBRow?.read_seq ?? 0;
+      const userAUnreadCount = this.countUnreadForUser(activeMeta.user_a_id, userAReadSeq);
+      const userBUnreadCount = this.countUnreadForUser(activeMeta.user_b_id, userBReadSeq);
+
+      const message: ChatMessage = {
+        id,
+        seq: inserted.seq,
+        clientId: validated.clientId,
+        senderId: input.senderId,
+        text: validated.text,
+        createdAt: nowIso,
+      };
+
+      const isUserA = input.senderId === activeMeta.user_a_id;
+      return {
+        duplicate: false as const,
+        message,
+        myReadSeq: isUserA ? userAReadSeq : userBReadSeq,
+        peerReadSeq: isUserA ? userBReadSeq : userAReadSeq,
+        userAReadSeq,
+        userBReadSeq,
+        userAUnreadCount,
+        userBUnreadCount,
+      };
+    });
+
+    if (outcome.duplicate) {
+      return {
+        ok: true,
+        duplicate: true,
+        message: outcome.message,
+        myReadSeq: outcome.myReadSeq,
+        peerReadSeq: outcome.peerReadSeq,
+      };
+    }
+
+    // 1. Live room broadcast to all connected devices of both participants.
+    this.broadcast({ type: "message.created", message: outcome.message });
+
+    // 2. Persist conversation summary to D1 and notify both users' inbox DOs.
+    const lastMessageSummary = {
+      id: outcome.message.id,
+      seq: outcome.message.seq,
+      text: truncatePreview(outcome.message.text),
+      senderId: outcome.message.senderId,
+      createdAt: outcome.message.createdAt,
+    };
+
+    try {
+      await updateConversationSummaryAfterMessage(this.env.DB, {
+        conversationId: activeMeta.conversation_id,
+        message: lastMessageSummary,
+        userAReadSeq: outcome.userAReadSeq,
+        userBReadSeq: outcome.userBReadSeq,
+        userAUnreadCount: outcome.userAUnreadCount,
+        userBUnreadCount: outcome.userBUnreadCount,
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_d1_summary_update_failed",
+          conversationId: activeMeta.conversation_id,
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+
+    await Promise.allSettled([
+      this.env.USER_INBOXES.getByName(activeMeta.user_a_id).notify({
+        type: "conversation.updated",
+        conversationId: activeMeta.conversation_id,
+        lastMessage: lastMessageSummary,
+        unreadCount: outcome.userAUnreadCount,
+        myReadSeq: outcome.userAReadSeq,
+        peerReadSeq: outcome.userBReadSeq,
+        updatedAt: outcome.message.createdAt,
+      }),
+      this.env.USER_INBOXES.getByName(activeMeta.user_b_id).notify({
+        type: "conversation.updated",
+        conversationId: activeMeta.conversation_id,
+        lastMessage: lastMessageSummary,
+        unreadCount: outcome.userBUnreadCount,
+        myReadSeq: outcome.userBReadSeq,
+        peerReadSeq: outcome.userAReadSeq,
+        updatedAt: outcome.message.createdAt,
+      }),
+    ]);
+
+    return {
+      ok: true,
+      duplicate: false,
+      message: outcome.message,
+      myReadSeq: outcome.myReadSeq,
+      peerReadSeq: outcome.peerReadSeq,
+    };
+  }
+
+  async markRead(input: {
+    userId: string;
+    readSeq: number;
+    conversationId?: string;
+    userAId?: string;
+    userBId?: string;
+  }): Promise<MarkReadResult> {
+    const validated = validateMarkReadInput({ readSeq: input.readSeq });
+    if (!validated.ok) {
+      return { ok: false, status: 400, error: validated.error };
+    }
+
+    let meta = this.getMeta();
+    if (!meta && input.conversationId && input.userAId && input.userBId) {
+      meta = this.ctx.storage.transactionSync(() =>
+        this.ensureMetaSync(input.conversationId!, input.userAId!, input.userBId!)
+      );
+    }
+    if (!meta || (input.userId !== meta.user_a_id && input.userId !== meta.user_b_id)) {
+      return { ok: false, status: 403, error: "Not a participant in this chat" };
+    }
+
+    const activeMeta = meta;
+    const readAt = new Date().toISOString();
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const maxSeqRow = this.ctx.storage.sql
+        .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")
+        .one();
+      const clampedTarget = Math.min(validated.readSeq, maxSeqRow.max_seq);
+
+      const currentRow = this.ctx.storage.sql
+        .exec<ParticipantRow>(
+          "SELECT user_id, read_seq, read_at FROM participants WHERE user_id = ?",
+          input.userId
+        )
+        .toArray()[0];
+
+      const previousReadSeq = currentRow?.read_seq ?? 0;
+      const nextReadSeq = Math.max(previousReadSeq, clampedTarget);
+
+      if (nextReadSeq > previousReadSeq) {
+        this.ctx.storage.sql.exec(
+          "UPDATE participants SET read_seq = ?, read_at = ? WHERE user_id = ?",
+          nextReadSeq,
+          readAt,
+          input.userId
+        );
+      }
+
+      const unreadCount = this.countUnreadForUser(input.userId, nextReadSeq);
+      return {
+        changed: nextReadSeq > previousReadSeq,
+        readSeq: nextReadSeq,
+        unreadCount,
+      };
+    });
+
+    if (outcome.changed) {
+      this.broadcast({
+        type: "read.updated",
+        userId: input.userId,
+        readSeq: outcome.readSeq,
+        readAt,
+      });
+
+      const isUserA = input.userId === activeMeta.user_a_id;
+      const peerId = isUserA ? activeMeta.user_b_id : activeMeta.user_a_id;
+
+      try {
+        await updateConversationReadWatermark(this.env.DB, {
+          conversationId: activeMeta.conversation_id,
+          isUserA,
+          readSeq: outcome.readSeq,
+          unreadCount: outcome.unreadCount,
+        });
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: "chat_d1_read_update_failed",
+            conversationId: activeMeta.conversation_id,
+            message: error instanceof Error ? error.message : "unknown_error",
+          })
+        );
+      }
+
+      await Promise.allSettled([
+        this.env.USER_INBOXES.getByName(input.userId).notify({
+          type: "conversation.read",
+          conversationId: activeMeta.conversation_id,
+          userId: input.userId,
+          readSeq: outcome.readSeq,
+          unreadCount: outcome.unreadCount,
+        }),
+        this.env.USER_INBOXES.getByName(peerId).notify({
+          type: "conversation.read",
+          conversationId: activeMeta.conversation_id,
+          userId: input.userId,
+          readSeq: outcome.readSeq,
+        }),
+      ]);
+    }
+
+    return {
+      ok: true,
+      readSeq: outcome.readSeq,
+      unreadCount: outcome.unreadCount,
+    };
+  }
+
+  async purgeRoom(): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(1000, "Conversation deleted");
+      } catch {
+        // Ignore already-closed sockets
+      }
+    }
+    this.sendTimestamps.clear();
+    await this.ctx.storage.deleteAll();
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    const userId = request.headers.get("X-Chat-User-Id");
+    const conversationId = request.headers.get("X-Chat-Conversation-Id");
+    const userAId = request.headers.get("X-Chat-User-A");
+    const userBId = request.headers.get("X-Chat-User-B");
+
+    if (!userId || !conversationId || !userAId || !userBId) {
+      return new Response("Missing authenticated room context", { status: 401 });
+    }
+
+    const { myReadSeq, peerReadSeq, lastSeq } = this.ctx.storage.transactionSync(() => {
+      this.ensureMetaSync(conversationId, userAId, userBId);
+      const watermarks = this.getReadWatermarks(userId);
+      const maxSeqRow = this.ctx.storage.sql
+        .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")
+        .one();
+      return {
+        myReadSeq: watermarks.myReadSeq,
+        peerReadSeq: watermarks.peerReadSeq,
+        lastSeq: maxSeqRow.max_seq,
+      };
+    });
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server, [`user:${userId}`]);
+    const attachment: RoomSocketAttachment = { userId, conversationId };
+    server.serializeAttachment(attachment);
+
+    this.sendToSocket(server, {
+      type: "room.ready",
+      myReadSeq,
+      peerReadSeq,
+      lastSeq,
+    });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const attachment = ws.deserializeAttachment() as RoomSocketAttachment | null;
+    if (!attachment?.userId) {
+      ws.close(1008, "Unauthenticated socket");
+      return;
+    }
+
+    if (typeof raw !== "string") {
+      this.sendToSocket(ws, {
+        type: "error",
+        code: "invalid_payload",
+        message: "Text JSON frames are required",
+      });
+      return;
+    }
+
+    if (new TextEncoder().encode(raw).byteLength > MAX_CHAT_BODY_BYTES) {
+      this.sendToSocket(ws, {
+        type: "error",
+        code: "payload_too_large",
+        message: "Message payload is too large",
+      });
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      this.sendToSocket(ws, {
+        type: "error",
+        code: "invalid_json",
+        message: "Invalid JSON payload",
+      });
+      return;
+    }
+
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      this.sendToSocket(ws, {
+        type: "error",
+        code: "invalid_payload",
+        message: "Payload must be a JSON object",
+      });
+      return;
+    }
+
+    const record = parsed as Record<string, unknown>;
+    const eventType = record.type;
+
+    if (eventType === "message.send") {
+      const clientId = typeof record.clientId === "string" ? record.clientId : undefined;
+      const result = await this.sendMessage({
+        senderId: attachment.userId,
+        text: typeof record.text === "string" ? record.text : "",
+        clientId,
+      });
+
+      if (!result.ok) {
+        this.sendToSocket(ws, {
+          type: "error",
+          code: result.code,
+          message: result.error,
+          clientId,
+        });
+      } else if (result.duplicate) {
+        // Retry hit idempotency cache: echo the persisted message back to this socket so
+        // the sender's pending bubble resolves cleanly without re-broadcasting.
+        this.sendToSocket(ws, {
+          type: "message.created",
+          message: result.message,
+        });
+      }
+      return;
+    }
+
+    if (eventType === "read.mark") {
+      const result = await this.markRead({
+        userId: attachment.userId,
+        readSeq: typeof record.readSeq === "number" ? record.readSeq : -1,
+      });
+      if (!result.ok) {
+        this.sendToSocket(ws, {
+          type: "error",
+          code: "invalid_read",
+          message: result.error,
+        });
+      }
+      return;
+    }
+
+    this.sendToSocket(ws, {
+      type: "error",
+      code: "unknown_event",
+      message: "Unsupported event type",
+    });
+  }
+
+  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Ignore already-closed sockets
+    }
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "Socket error");
+    } catch {
+      // Ignore already-closed sockets
+    }
+  }
+}

@@ -1,0 +1,382 @@
+import { Hono } from "hono";
+import {
+  canonicalPair,
+  getConversationMembership,
+  listConversationsForUser,
+  loadConversationSummaryForUser,
+} from "../lib/chats.ts";
+import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
+import {
+  MAX_CHAT_BODY_BYTES,
+  readBoundedJson,
+  validateChatMessageInput,
+  validateDirectChatInput,
+  validateMarkReadInput,
+  validateWsTicketInput,
+} from "../lib/validation.ts";
+import { requireAuth } from "../middleware/auth.ts";
+import {
+  noStoreMiddleware,
+  parseAllowedOrigins,
+  requireCsrfForCookieAuth,
+} from "../middleware/security.ts";
+import type { AppEnv } from "../types.ts";
+
+function parsePositiveIntParam(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function parseTicket(raw: string | undefined): { userId: string; secret: string } | null {
+  if (!raw) {
+    return null;
+  }
+  const dotIndex = raw.indexOf(".");
+  if (dotIndex <= 0 || dotIndex === raw.length - 1) {
+    return null;
+  }
+  const userId = raw.slice(0, dotIndex).trim();
+  const secret = raw.slice(dotIndex + 1).trim();
+  if (!userId || !secret) {
+    return null;
+  }
+  return { userId, secret };
+}
+
+function checkWebSocketOrigin(request: Request, allowedOriginsRaw: string | undefined): boolean {
+  const origin = request.headers.get("Origin");
+  if (!origin) {
+    // Native mobile clients (iOS/Android) omit Origin; ticket auth still guards the socket.
+    return true;
+  }
+  return parseAllowedOrigins(allowedOriginsRaw).has(origin);
+}
+
+export const chatsRoutes = new Hono<AppEnv>();
+
+chatsRoutes.use("*", noStoreMiddleware);
+
+// WebSocket upgrades authenticate via short-lived single-use tickets rather than Authorization
+// headers because browser WebSocket APIs cannot send custom headers.
+chatsRoutes.get("/ws", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.json({ error: "Expected WebSocket upgrade" }, 426);
+  }
+  if (!checkWebSocketOrigin(c.req.raw, c.env.ALLOWED_ORIGINS)) {
+    return c.json({ error: "Invalid request origin" }, 403);
+  }
+
+  const parsed = parseTicket(c.req.query("ticket"));
+  if (!parsed) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const inboxStub = c.env.USER_INBOXES.getByName(parsed.userId);
+  const valid = await inboxStub.consumeTicket(parsed.secret, "inbox");
+  if (!valid) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const upgradeRequest = new Request(c.req.url, {
+    method: "GET",
+    headers: {
+      Upgrade: "websocket",
+      "X-Chat-User-Id": parsed.userId,
+    },
+  });
+  return inboxStub.fetch(upgradeRequest);
+});
+
+chatsRoutes.get("/:id/ws", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.json({ error: "Expected WebSocket upgrade" }, 426);
+  }
+  if (!checkWebSocketOrigin(c.req.raw, c.env.ALLOWED_ORIGINS)) {
+    return c.json({ error: "Invalid request origin" }, 403);
+  }
+
+  const conversationId = c.req.param("id");
+  const parsed = parseTicket(c.req.query("ticket"));
+  if (!parsed) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const inboxStub = c.env.USER_INBOXES.getByName(parsed.userId);
+  const valid = await inboxStub.consumeTicket(parsed.secret, `room:${conversationId}`);
+  if (!valid) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, parsed.userId);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const roomStub = c.env.CHAT_ROOMS.getByName(conversationId);
+  const upgradeRequest = new Request(c.req.url, {
+    method: "GET",
+    headers: {
+      Upgrade: "websocket",
+      "X-Chat-User-Id": parsed.userId,
+      "X-Chat-Conversation-Id": membership.id,
+      "X-Chat-User-A": membership.userAId,
+      "X-Chat-User-B": membership.userBId,
+    },
+  });
+  return roomStub.fetch(upgradeRequest);
+});
+
+// Authenticated REST endpoints.
+chatsRoutes.get("/", requireAuth, async (c) => {
+  const user = c.get("user");
+  const conversations = await listConversationsForUser(
+    c.env.DB,
+    user.id,
+    c.env.ASSETS_BASE_URL
+  );
+  return c.json({ conversations }, 200);
+});
+
+chatsRoutes.post("/ws-ticket", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateWsTicketInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  let scopeKey = "inbox";
+  if (validated.scope === "room") {
+    const membership = await getConversationMembership(c.env.DB, validated.conversationId, user.id);
+    if (!membership) {
+      return c.json({ error: "Conversation not found" }, 404);
+    }
+    scopeKey = `room:${membership.id}`;
+  }
+
+  const ticket = await c.env.USER_INBOXES.getByName(user.id).issueTicket(user.id, scopeKey);
+  return c.json(ticket, 200);
+});
+
+chatsRoutes.post("/direct", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const limitStatus = await rateLimiter.consume(
+    `direct-chat:user:${user.id}`,
+    RATE_LIMITS.openDirectChat.limit,
+    RATE_LIMITS.openDirectChat.windowSeconds
+  );
+  if (!limitStatus.allowed) {
+    c.header("Retry-After", String(limitStatus.retryAfterSeconds));
+    return c.json({ error: "Too many requests. Please try again later." }, 429);
+  }
+
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateDirectChatInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  if (validated.peerUserId === user.id) {
+    return c.json({ error: "You cannot start a chat with yourself" }, 400);
+  }
+
+  const peer = await c.env.DB.prepare("SELECT id FROM users WHERE id = ?1")
+    .bind(validated.peerUserId)
+    .first<{ id: string }>();
+  if (!peer) {
+    return c.json({ error: "User not found" }, 404);
+  }
+
+  const [userAId, userBId] = canonicalPair(user.id, peer.id);
+  const nowIso = new Date().toISOString();
+  const candidateId = crypto.randomUUID();
+
+  const insertResult = await c.env.DB.prepare(
+    `INSERT INTO conversations (id, user_a_id, user_b_id, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?4)
+     ON CONFLICT(user_a_id, user_b_id) DO NOTHING`
+  )
+    .bind(candidateId, userAId, userBId, nowIso)
+    .run();
+
+  const row = await c.env.DB.prepare(
+    "SELECT id FROM conversations WHERE user_a_id = ?1 AND user_b_id = ?2"
+  )
+    .bind(userAId, userBId)
+    .first<{ id: string }>();
+
+  if (!row) {
+    return c.json({ error: "Could not open conversation" }, 500);
+  }
+
+  await c.env.CHAT_ROOMS.getByName(row.id).initRoom(row.id, userAId, userBId);
+
+  const summary = await loadConversationSummaryForUser(
+    c.env.DB,
+    row.id,
+    user.id,
+    c.env.ASSETS_BASE_URL
+  );
+  if (!summary) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const created = insertResult.meta.changes > 0;
+  return c.json({ conversation: summary }, created ? 201 : 200);
+});
+
+chatsRoutes.get("/:id", requireAuth, async (c) => {
+  const user = c.get("user");
+  const summary = await loadConversationSummaryForUser(
+    c.env.DB,
+    c.req.param("id"),
+    user.id,
+    c.env.ASSETS_BASE_URL
+  );
+  if (!summary) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+  return c.json({ conversation: summary }, 200);
+});
+
+chatsRoutes.get("/:id/messages", requireAuth, async (c) => {
+  const user = c.get("user");
+  const conversationId = c.req.param("id");
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const rawBefore = c.req.query("beforeSeq");
+  const rawAfter = c.req.query("afterSeq");
+  const rawLimit = c.req.query("limit");
+
+  const beforeSeq = parsePositiveIntParam(rawBefore);
+  const afterSeq = parsePositiveIntParam(rawAfter);
+  const limit = parsePositiveIntParam(rawLimit);
+
+  if (rawBefore !== undefined && beforeSeq === undefined) {
+    return c.json({ error: "beforeSeq must be a non-negative integer" }, 400);
+  }
+  if (rawAfter !== undefined && afterSeq === undefined) {
+    return c.json({ error: "afterSeq must be a non-negative integer" }, 400);
+  }
+  if (rawLimit !== undefined && (limit === undefined || limit < 1)) {
+    return c.json({ error: "limit must be a positive integer" }, 400);
+  }
+  if (beforeSeq !== undefined && afterSeq !== undefined) {
+    return c.json({ error: "Specify either beforeSeq or afterSeq, not both" }, 400);
+  }
+
+  const page = await c.env.CHAT_ROOMS.getByName(conversationId).getMessages({
+    userId: user.id,
+    conversationId: membership.id,
+    userAId: membership.userAId,
+    userBId: membership.userBId,
+    beforeSeq,
+    afterSeq,
+    limit,
+  });
+
+  return c.json(page, 200);
+});
+
+chatsRoutes.post("/:id/messages", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const conversationId = c.req.param("id");
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const parsed = await readBoundedJson(c.req.raw, MAX_CHAT_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateChatMessageInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const result = await c.env.CHAT_ROOMS.getByName(conversationId).sendMessage({
+    senderId: user.id,
+    text: validated.text,
+    clientId: validated.clientId,
+    conversationId: membership.id,
+    userAId: membership.userAId,
+    userBId: membership.userBId,
+  });
+
+  if (!result.ok) {
+    return c.json({ error: result.error }, result.status);
+  }
+
+  return c.json(
+    {
+      message: result.message,
+      myReadSeq: result.myReadSeq,
+      peerReadSeq: result.peerReadSeq,
+    },
+    result.duplicate ? 200 : 201
+  );
+});
+
+chatsRoutes.post("/:id/read", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const conversationId = c.req.param("id");
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateMarkReadInput(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const result = await c.env.CHAT_ROOMS.getByName(conversationId).markRead({
+    userId: user.id,
+    readSeq: validated.readSeq,
+    conversationId: membership.id,
+    userAId: membership.userAId,
+    userBId: membership.userBId,
+  });
+
+  if (!result.ok) {
+    return c.json({ error: result.error }, result.status);
+  }
+
+  return c.json(
+    {
+      readSeq: result.readSeq,
+      unreadCount: result.unreadCount,
+    },
+    200
+  );
+});

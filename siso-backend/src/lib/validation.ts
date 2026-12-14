@@ -350,3 +350,110 @@ export function validateProfileUpdate(body: unknown): ProfileValidationResult {
 
   return { ok: true, username };
 }
+
+export const MAX_CHAT_MESSAGE_LENGTH = 4000;
+export const MAX_CHAT_BODY_BYTES = 16 * 1024;
+export const MAX_CLIENT_ID_LENGTH = 100;
+
+export type DirectChatValidationResult =
+  | { ok: true; peerUserId: string }
+  | { ok: false; error: string };
+
+export function validateDirectChatInput(body: unknown): DirectChatValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const peerUserId = (body as Record<string, unknown>).peerUserId;
+  if (typeof peerUserId !== "string" || peerUserId.trim().length === 0 || peerUserId.length > 100) {
+    return { ok: false, error: "A valid peerUserId is required" };
+  }
+
+  return { ok: true, peerUserId: peerUserId.trim() };
+}
+
+export type ChatMessageValidationResult =
+  | { ok: true; text: string; clientId: string | null }
+  | { ok: false; error: string };
+
+export function validateChatMessageInput(body: unknown): ChatMessageValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.text !== "string") {
+    return { ok: false, error: "Message text is required" };
+  }
+
+  const text = record.text.trim();
+  if (text.length === 0) {
+    return { ok: false, error: "Message cannot be empty" };
+  }
+  if (text.length > MAX_CHAT_MESSAGE_LENGTH) {
+    return {
+      ok: false,
+      error: `Message must be at most ${MAX_CHAT_MESSAGE_LENGTH} characters`,
+    };
+  }
+
+  let clientId: string | null = null;
+  if (record.clientId !== undefined && record.clientId !== null) {
+    if (typeof record.clientId !== "string") {
+      return { ok: false, error: "clientId must be a string" };
+    }
+    const trimmed = record.clientId.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_CLIENT_ID_LENGTH) {
+      return { ok: false, error: "Invalid clientId" };
+    }
+    clientId = trimmed;
+  }
+
+  return { ok: true, text, clientId };
+}
+
+export type MarkReadValidationResult =
+  | { ok: true; readSeq: number }
+  | { ok: false; error: string };
+
+export function validateMarkReadInput(body: unknown): MarkReadValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const readSeq = (body as Record<string, unknown>).readSeq;
+  if (typeof readSeq !== "number" || !Number.isInteger(readSeq) || readSeq < 0) {
+    return { ok: false, error: "readSeq must be a non-negative integer" };
+  }
+
+  return { ok: true, readSeq };
+}
+
+export type WsTicketValidationResult =
+  | { ok: true; scope: "inbox" }
+  | { ok: true; scope: "room"; conversationId: string }
+  | { ok: false; error: string };
+
+export function validateWsTicketInput(body: unknown): WsTicketValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (record.scope === "inbox") {
+    return { ok: true, scope: "inbox" };
+  }
+
+  if (record.scope === "room") {
+    if (
+      typeof record.conversationId !== "string" ||
+      record.conversationId.trim().length === 0 ||
+      record.conversationId.length > 100
+    ) {
+      return { ok: false, error: "A valid conversationId is required for room scope" };
+    }
+    return { ok: true, scope: "room", conversationId: record.conversationId.trim() };
+  }
+
+  return { ok: false, error: "scope must be 'inbox' or 'room'" };
+}

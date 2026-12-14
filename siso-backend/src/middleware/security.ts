@@ -16,6 +16,10 @@ export function parseAllowedOrigins(raw: string | undefined): Set<string> {
 export const securityHeadersMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 
+  if (c.res.status === 101) {
+    return;
+  }
+
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -44,6 +48,10 @@ export const corsMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   await next();
 
+  if (c.res.status === 101) {
+    return;
+  }
+
   if (isAllowed) {
     c.header("Access-Control-Allow-Origin", origin);
     c.header("Access-Control-Allow-Credentials", "true");
@@ -53,6 +61,9 @@ export const corsMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 export const noStoreMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
+  if (c.res.status === 101) {
+    return;
+  }
   c.header("Cache-Control", "no-store");
   c.header("Pragma", "no-cache");
 };

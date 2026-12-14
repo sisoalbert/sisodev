@@ -9,8 +9,10 @@ import { iconsGlyphMap } from '@/components/icon';
 import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
+import { useChatInbox } from '@/hooks/use-chat-inbox';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useChatStore } from '@/store/chat-store';
 import { useNotesStore } from '@/store/notes-store';
 
 export const unstable_settings = {
@@ -21,13 +23,17 @@ function RootNavigator() {
   const { session, isLoading } = useSession();
   const theme = useTheme();
   const resetNotes = useNotesStore((state) => state.reset);
+  const resetChats = useChatStore((state) => state.reset);
 
-  // Never show one account's cached notes to the next person who signs in.
+  useChatInbox();
+
+  // Never show one account's cached notes or chats to the next person who signs in.
   useEffect(() => {
     if (!session) {
       resetNotes();
+      resetChats();
     }
-  }, [session, resetNotes]);
+  }, [session, resetNotes, resetChats]);
 
   if (isLoading) {
     return (
@@ -41,7 +47,7 @@ function RootNavigator() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected guard={!!session}>
         <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="create" />
+        <Stack.Screen name="new-chat" />
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="verify-email" />

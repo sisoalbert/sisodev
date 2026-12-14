@@ -23,6 +23,8 @@ export const RATE_LIMITS = {
   verifyEmailUserFailures: { limit: 10, windowSeconds: 15 * 60 },
   updateProfileUser: { limit: 20, windowSeconds: 60 * 60 },
   updateAvatarUser: { limit: 20, windowSeconds: 60 * 60 },
+  userSearch: { limit: 60, windowSeconds: 60 },
+  openDirectChat: { limit: 30, windowSeconds: 60 },
 } as const;
 
 /**
