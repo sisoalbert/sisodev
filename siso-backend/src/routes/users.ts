@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { avatarUrl } from "../lib/avatars.ts";
 import { nextLexPrefix, type PeerUser } from "../lib/chats.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
@@ -28,6 +28,23 @@ function toPeerUser(row: UserSearchRow, assetsBaseUrl: string): PeerUser {
 
 export const usersRoutes = new Hono<AppEnv>();
 
+/** Only queries that reach the database spend quota; empty/invalid ones return immediately. */
+async function consumeSearchQuota(
+  c: Context<AppEnv>,
+  userId: string
+): Promise<Response | null> {
+  const status = await new D1RateLimiter(c.env.DB).consume(
+    `user-search:user:${userId}`,
+    RATE_LIMITS.userSearch.limit,
+    RATE_LIMITS.userSearch.windowSeconds
+  );
+  if (status.allowed) {
+    return null;
+  }
+  c.header("Retry-After", String(status.retryAfterSeconds));
+  return c.json({ error: "Too many search requests. Please wait a moment." }, 429);
+}
+
 usersRoutes.use("*", noStoreMiddleware);
 usersRoutes.use("*", requireAuth);
 
@@ -38,16 +55,6 @@ usersRoutes.use("*", requireAuth);
  */
 usersRoutes.get("/search", async (c) => {
   const currentUser = c.get("user");
-  const rateLimiter = new D1RateLimiter(c.env.DB);
-  const limitStatus = await rateLimiter.consume(
-    `user-search:user:${currentUser.id}`,
-    RATE_LIMITS.userSearch.limit,
-    RATE_LIMITS.userSearch.windowSeconds
-  );
-  if (!limitStatus.allowed) {
-    c.header("Retry-After", String(limitStatus.retryAfterSeconds));
-    return c.json({ error: "Too many search requests. Please wait a moment." }, 429);
-  }
 
   const rawQuery = (c.req.query("q") ?? "").trim().toLowerCase();
   if (!rawQuery) {
@@ -60,6 +67,11 @@ usersRoutes.get("/search", async (c) => {
   if (isEmailLookup) {
     if (rawQuery.length > MAX_EMAIL_LENGTH || !EXACT_EMAIL_REGEX.test(rawQuery)) {
       return c.json({ users: [] }, 200);
+    }
+
+    const limited = await consumeSearchQuota(c, currentUser.id);
+    if (limited) {
+      return limited;
     }
 
     const row = await c.env.DB.prepare(
@@ -84,6 +96,11 @@ usersRoutes.get("/search", async (c) => {
     !USERNAME_QUERY_REGEX.test(prefix)
   ) {
     return c.json({ users: [] }, 200);
+  }
+
+  const limited = await consumeSearchQuota(c, currentUser.id);
+  if (limited) {
+    return limited;
   }
 
   const upperBound = nextLexPrefix(prefix);

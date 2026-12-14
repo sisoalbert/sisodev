@@ -1,10 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   type ChatMessage,
+  type ConversationSnapshot,
+  type InboxConversationState,
+  type InboxServerEvent,
+  inboxStateForUser,
   type RoomServerEvent,
+  syncConversationSnapshot,
   truncatePreview,
-  updateConversationReadWatermark,
-  updateConversationSummaryAfterMessage,
 } from "../lib/chats.ts";
 import {
   MAX_CHAT_BODY_BYTES,
@@ -133,6 +136,12 @@ export class ChatRoom extends DurableObject<AppBindings> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_client
           ON messages(sender_id, client_id) WHERE client_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS sync_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          version INTEGER NOT NULL DEFAULT 0,
+          synced_version INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO sync_state (id, version, synced_version) VALUES (1, 0, 0);
       `);
     });
   }
@@ -187,6 +196,99 @@ export class ChatRoom extends DurableObject<AppBindings> {
       )
       .toArray();
     return rows[0]?.count ?? 0;
+  }
+
+  /**
+   * Builds the authoritative conversation state. With `bump`, first increments the monotonic
+   * snapshot version (call inside the same `transactionSync` as the mutation it describes).
+   */
+  private buildSnapshotSync(meta: RoomMetaRow, bump: boolean): ConversationSnapshot {
+    const sql = this.ctx.storage.sql;
+    if (bump) {
+      sql.exec("UPDATE sync_state SET version = version + 1 WHERE id = 1");
+    }
+    const { version } = sql
+      .exec<{ version: number }>("SELECT version FROM sync_state WHERE id = 1")
+      .one();
+    const last = sql
+      .exec<MessageRow>(
+        `SELECT seq, id, client_id, sender_id, text, created_at
+         FROM messages ORDER BY seq DESC LIMIT 1`
+      )
+      .toArray()[0];
+    const readSeqOf = (userId: string): number =>
+      sql
+        .exec<{ read_seq: number }>("SELECT read_seq FROM participants WHERE user_id = ?", userId)
+        .toArray()[0]?.read_seq ?? 0;
+
+    const userAReadSeq = readSeqOf(meta.user_a_id);
+    const userBReadSeq = readSeqOf(meta.user_b_id);
+    return {
+      version,
+      lastMessage: last
+        ? {
+            id: last.id,
+            seq: last.seq,
+            text: truncatePreview(last.text),
+            senderId: last.sender_id,
+            createdAt: last.created_at,
+          }
+        : null,
+      userAReadSeq,
+      userBReadSeq,
+      userAUnreadCount: this.countUnreadForUser(meta.user_a_id, userAReadSeq),
+      userBUnreadCount: this.countUnreadForUser(meta.user_b_id, userBReadSeq),
+    };
+  }
+
+  /** Pushes a snapshot to D1 (version-guarded) and records success so failures can be healed. */
+  private async syncD1(meta: RoomMetaRow, snapshot: ConversationSnapshot): Promise<void> {
+    try {
+      await syncConversationSnapshot(this.env.DB, meta.conversation_id, snapshot);
+      this.ctx.storage.sql.exec(
+        "UPDATE sync_state SET synced_version = MAX(synced_version, ?) WHERE id = 1",
+        snapshot.version
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_d1_sync_failed",
+          conversationId: meta.conversation_id,
+          version: snapshot.version,
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+  }
+
+  /** Retries the D1 summary write if an earlier one failed (D1 is only an index of this room). */
+  private async healD1IfDirty(meta: RoomMetaRow | null): Promise<void> {
+    if (!meta) {
+      return;
+    }
+    const state = this.ctx.storage.sql
+      .exec<{ version: number; synced_version: number }>(
+        "SELECT version, synced_version FROM sync_state WHERE id = 1"
+      )
+      .one();
+    if (state.version > state.synced_version) {
+      await this.syncD1(meta, this.buildSnapshotSync(meta, false));
+    }
+  }
+
+  private async notifyInboxes(
+    meta: RoomMetaRow,
+    snapshot: ConversationSnapshot,
+    build: (state: InboxConversationState) => InboxServerEvent
+  ): Promise<void> {
+    await Promise.allSettled([
+      this.env.USER_INBOXES.getByName(meta.user_a_id).notify(
+        build(inboxStateForUser(meta.conversation_id, snapshot, true))
+      ),
+      this.env.USER_INBOXES.getByName(meta.user_b_id).notify(
+        build(inboxStateForUser(meta.conversation_id, snapshot, false))
+      ),
+    ]);
   }
 
   private checkBurstRateLimit(userId: string): boolean {
@@ -254,6 +356,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
         this.ensureMetaSync(input.conversationId!, input.userAId!, input.userBId!);
       });
     }
+
+    await this.healD1IfDirty(this.getMeta());
 
     const { myReadSeq, peerReadSeq } = this.getReadWatermarks(input.userId);
 
@@ -401,24 +505,6 @@ export class ChatRoom extends DurableObject<AppBindings> {
         input.senderId
       );
 
-      const userARow = this.ctx.storage.sql
-        .exec<ParticipantRow>(
-          "SELECT user_id, read_seq, read_at FROM participants WHERE user_id = ?",
-          activeMeta.user_a_id
-        )
-        .toArray()[0];
-      const userBRow = this.ctx.storage.sql
-        .exec<ParticipantRow>(
-          "SELECT user_id, read_seq, read_at FROM participants WHERE user_id = ?",
-          activeMeta.user_b_id
-        )
-        .toArray()[0];
-
-      const userAReadSeq = userARow?.read_seq ?? 0;
-      const userBReadSeq = userBRow?.read_seq ?? 0;
-      const userAUnreadCount = this.countUnreadForUser(activeMeta.user_a_id, userAReadSeq);
-      const userBUnreadCount = this.countUnreadForUser(activeMeta.user_b_id, userBReadSeq);
-
       const message: ChatMessage = {
         id,
         seq: inserted.seq,
@@ -428,16 +514,14 @@ export class ChatRoom extends DurableObject<AppBindings> {
         createdAt: nowIso,
       };
 
+      const snapshot = this.buildSnapshotSync(activeMeta, true);
       const isUserA = input.senderId === activeMeta.user_a_id;
       return {
         duplicate: false as const,
         message,
-        myReadSeq: isUserA ? userAReadSeq : userBReadSeq,
-        peerReadSeq: isUserA ? userBReadSeq : userAReadSeq,
-        userAReadSeq,
-        userBReadSeq,
-        userAUnreadCount,
-        userBUnreadCount,
+        snapshot,
+        myReadSeq: isUserA ? snapshot.userAReadSeq : snapshot.userBReadSeq,
+        peerReadSeq: isUserA ? snapshot.userBReadSeq : snapshot.userAReadSeq,
       };
     });
 
@@ -454,54 +538,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
     // 1. Live room broadcast to all connected devices of both participants.
     this.broadcast({ type: "message.created", message: outcome.message });
 
-    // 2. Persist conversation summary to D1 and notify both users' inbox DOs.
-    const lastMessageSummary = {
-      id: outcome.message.id,
-      seq: outcome.message.seq,
-      text: truncatePreview(outcome.message.text),
-      senderId: outcome.message.senderId,
-      createdAt: outcome.message.createdAt,
-    };
-
-    try {
-      await updateConversationSummaryAfterMessage(this.env.DB, {
-        conversationId: activeMeta.conversation_id,
-        message: lastMessageSummary,
-        userAReadSeq: outcome.userAReadSeq,
-        userBReadSeq: outcome.userBReadSeq,
-        userAUnreadCount: outcome.userAUnreadCount,
-        userBUnreadCount: outcome.userBUnreadCount,
-      });
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: "chat_d1_summary_update_failed",
-          conversationId: activeMeta.conversation_id,
-          message: error instanceof Error ? error.message : "unknown_error",
-        })
-      );
-    }
-
-    await Promise.allSettled([
-      this.env.USER_INBOXES.getByName(activeMeta.user_a_id).notify({
-        type: "conversation.updated",
-        conversationId: activeMeta.conversation_id,
-        lastMessage: lastMessageSummary,
-        unreadCount: outcome.userAUnreadCount,
-        myReadSeq: outcome.userAReadSeq,
-        peerReadSeq: outcome.userBReadSeq,
-        updatedAt: outcome.message.createdAt,
-      }),
-      this.env.USER_INBOXES.getByName(activeMeta.user_b_id).notify({
-        type: "conversation.updated",
-        conversationId: activeMeta.conversation_id,
-        lastMessage: lastMessageSummary,
-        unreadCount: outcome.userBUnreadCount,
-        myReadSeq: outcome.userBReadSeq,
-        peerReadSeq: outcome.userAReadSeq,
-        updatedAt: outcome.message.createdAt,
-      }),
-    ]);
+    // 2. Persist the versioned conversation summary to D1 and notify both users' inboxes.
+    await this.syncD1(activeMeta, outcome.snapshot);
+    await this.notifyInboxes(activeMeta, outcome.snapshot, (state) => ({
+      type: "conversation.updated",
+      updatedAt: outcome.message.createdAt,
+      ...state,
+    }));
 
     return {
       ok: true,
@@ -563,10 +606,12 @@ export class ChatRoom extends DurableObject<AppBindings> {
       }
 
       const unreadCount = this.countUnreadForUser(input.userId, nextReadSeq);
+      const changed = nextReadSeq > previousReadSeq;
       return {
-        changed: nextReadSeq > previousReadSeq,
+        changed,
         readSeq: nextReadSeq,
         unreadCount,
+        snapshot: changed ? this.buildSnapshotSync(activeMeta, true) : null,
       };
     });
 
@@ -578,41 +623,16 @@ export class ChatRoom extends DurableObject<AppBindings> {
         readAt,
       });
 
-      const isUserA = input.userId === activeMeta.user_a_id;
-      const peerId = isUserA ? activeMeta.user_b_id : activeMeta.user_a_id;
-
-      try {
-        await updateConversationReadWatermark(this.env.DB, {
-          conversationId: activeMeta.conversation_id,
-          isUserA,
-          readSeq: outcome.readSeq,
-          unreadCount: outcome.unreadCount,
-        });
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: "chat_d1_read_update_failed",
-            conversationId: activeMeta.conversation_id,
-            message: error instanceof Error ? error.message : "unknown_error",
-          })
-        );
-      }
-
-      await Promise.allSettled([
-        this.env.USER_INBOXES.getByName(input.userId).notify({
-          type: "conversation.read",
-          conversationId: activeMeta.conversation_id,
-          userId: input.userId,
-          readSeq: outcome.readSeq,
-          unreadCount: outcome.unreadCount,
-        }),
-        this.env.USER_INBOXES.getByName(peerId).notify({
-          type: "conversation.read",
-          conversationId: activeMeta.conversation_id,
-          userId: input.userId,
-          readSeq: outcome.readSeq,
-        }),
-      ]);
+      const snapshot = outcome.snapshot!;
+      await this.syncD1(activeMeta, snapshot);
+      await this.notifyInboxes(activeMeta, snapshot, (state) => ({
+        type: "conversation.read",
+        userId: input.userId,
+        readSeq: outcome.readSeq,
+        ...state,
+      }));
+    } else {
+      await this.healD1IfDirty(activeMeta);
     }
 
     return {
@@ -648,8 +668,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
       return new Response("Missing authenticated room context", { status: 401 });
     }
 
+    // Ensure room metadata exists and heal any dirty D1 state BEFORE capturing `lastSeq` and
+    // accepting the socket, so no message can arrive during the async D1 write between `lastSeq`
+    // and `acceptWebSocket`.
+    const meta = this.ctx.storage.transactionSync(() =>
+      this.ensureMetaSync(conversationId, userAId, userBId)
+    );
+    await this.healD1IfDirty(meta);
+
     const { myReadSeq, peerReadSeq, lastSeq } = this.ctx.storage.transactionSync(() => {
-      this.ensureMetaSync(conversationId, userAId, userBId);
       const watermarks = this.getReadWatermarks(userId);
       const maxSeqRow = this.ctx.storage.sql
         .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")

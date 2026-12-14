@@ -1,8 +1,18 @@
-import { SELF, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  SELF,
+  evictDurableObject,
+  listDurableObjectIds,
+  runInDurableObject,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatRoom } from "../src/durable-objects/chat-room.ts";
-import type { ChatMessage, ConversationSummary, PeerUser } from "../src/lib/chats.ts";
+import {
+  type ChatMessage,
+  type ConversationSummary,
+  type PeerUser,
+  syncConversationSnapshot,
+} from "../src/lib/chats.ts";
 
 const AUTH = "http://localhost/api/v1/auth";
 const USERS = "http://localhost/api/v1/users";
@@ -276,6 +286,15 @@ describe("1:1 realtime chats", () => {
       });
       expect(blockedRes.status).toBe(403);
 
+      // React Native sends the Worker's own origin as Origin on every native handshake.
+      const nativeTicket = await mintTicket(alice.token, { scope: "inbox" });
+      const nativeSocket = await connectSocket(
+        `${CHATS}/ws?ticket=${encodeURIComponent(nativeTicket)}`,
+        "http://localhost"
+      );
+      expect(await nativeSocket.nextJson()).toEqual({ type: "inbox.ready" });
+      nativeSocket.close();
+
       // Wrong scope is rejected (inbox ticket cannot open room)
       const wrongScopeRes = await SELF.fetch(
         `${CHATS}/${conversation.id}/ws?ticket=${encodeURIComponent(blockedTicket)}`,
@@ -360,6 +379,7 @@ describe("1:1 realtime chats", () => {
         conversationId: conversation.id,
         unreadCount: 1,
         lastMessage: { text: "Hello Bob!", seq: 1 },
+        version: 1,
       });
 
       // Idempotent retry with same clientId echoes existing message without creating seq 2
@@ -398,6 +418,10 @@ describe("1:1 realtime chats", () => {
         userId: bob.id,
         readSeq: 1,
         unreadCount: 0,
+        myReadSeq: 1,
+        peerReadSeq: 1,
+        lastMessage: { text: "Hello Bob!", seq: 1 },
+        version: 2,
       });
 
       // Verify D1 conversation summary reflects read receipt and cleared unread count
@@ -561,6 +585,134 @@ describe("1:1 realtime chats", () => {
       });
 
       room.close();
+    });
+
+    it("rejects malformed or unknown-user ticket ids before reaching any Durable Object", async () => {
+      const beforeIds = (await listDurableObjectIds(env.USER_INBOXES)).map((id) => id.toString());
+      const tickets = [
+        "nodot",
+        ".secret",
+        "not-a-uuid.secret",
+        `${crypto.randomUUID()}.secret`,
+      ];
+      for (const ticket of tickets) {
+        const inbox = await SELF.fetch(`${CHATS}/ws?ticket=${encodeURIComponent(ticket)}`, {
+          headers: { Upgrade: "websocket", "CF-Connecting-IP": "198.51.100.201" },
+        });
+        expect(inbox.status).toBe(401);
+        const room = await SELF.fetch(
+          `${CHATS}/${crypto.randomUUID()}/ws?ticket=${encodeURIComponent(ticket)}`,
+          { headers: { Upgrade: "websocket", "CF-Connecting-IP": "198.51.100.202" } }
+        );
+        expect(room.status).toBe(401);
+      }
+
+      const afterIds = (await listDurableObjectIds(env.USER_INBOXES)).map((id) => id.toString());
+      expect(afterIds).toEqual(beforeIds);
+    });
+
+    it("rate-limits repeated failed WebSocket upgrades by IP even for known user ids", async () => {
+      const alice = await register("ws-rl-alice@example.com", "ws_rl_alice");
+      const attackerIp = "203.0.113.77";
+
+      for (let i = 0; i < 30; i += 1) {
+        const res = await SELF.fetch(
+          `${CHATS}/ws?ticket=${encodeURIComponent(`${alice.id}.wrong-${i}`)}`,
+          { headers: { Upgrade: "websocket", "CF-Connecting-IP": attackerIp } }
+        );
+        expect(res.status).toBe(401);
+      }
+
+      const blocked = await SELF.fetch(
+        `${CHATS}/ws?ticket=${encodeURIComponent(`${alice.id}.wrong-31`)}`,
+        { headers: { Upgrade: "websocket", "CF-Connecting-IP": attackerIp } }
+      );
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get("Retry-After")).toBeTruthy();
+    });
+
+    it("syncs D1 with a monotonic version, ignores stale writes, and heals failed syncs", async () => {
+      const alice = await register("sync-alice@example.com", "sync_alice");
+      const bob = await register("sync-bob@example.com", "sync_bob");
+      const { conversation } = (
+        await (await api(`${CHATS}/direct`, alice.token, "POST", { peerUserId: bob.id })).json()
+      ) as { conversation: ConversationSummary };
+
+      for (const text of ["one", "two"]) {
+        await api(`${CHATS}/${conversation.id}/messages`, alice.token, "POST", { text });
+      }
+      await api(`${CHATS}/${conversation.id}/read`, bob.token, "POST", { readSeq: 2 });
+
+      const summaryFor = async (token: string) =>
+        (
+          (await (await api(`${CHATS}/${conversation.id}`, token)).json()) as {
+            conversation: ConversationSummary;
+          }
+        ).conversation;
+
+      // Two sends + one read = version 3 for both participants.
+      expect(await summaryFor(bob.token)).toMatchObject({
+        syncVersion: 3,
+        unreadCount: 0,
+        myReadSeq: 2,
+        lastMessage: { seq: 2, text: "two" },
+      });
+      expect(await summaryFor(alice.token)).toMatchObject({ syncVersion: 3, peerReadSeq: 2 });
+
+      // An older snapshot (e.g. a slow, reordered D1 write) must not overwrite newer state.
+      const applied = await syncConversationSnapshot(env.DB, conversation.id, {
+        version: 1,
+        lastMessage: null,
+        userAReadSeq: 0,
+        userBReadSeq: 0,
+        userAUnreadCount: 99,
+        userBUnreadCount: 99,
+      });
+      expect(applied).toBe(false);
+      expect((await summaryFor(bob.token)).unreadCount).toBe(0);
+
+      // Simulate a swallowed D1 failure: stale D1 row and a dirty room.
+      await env.DB.prepare(
+        `UPDATE conversations
+         SET sync_version = 0, user_a_unread_count = 42, user_b_unread_count = 42,
+             user_a_read_seq = 0, user_b_read_seq = 0
+         WHERE id = ?1`
+      )
+        .bind(conversation.id)
+        .run();
+      await runInDurableObject(
+        env.CHAT_ROOMS.getByName(conversation.id),
+        async (_instance: ChatRoom, state) => {
+          state.storage.sql.exec("UPDATE sync_state SET synced_version = 0 WHERE id = 1");
+        }
+      );
+
+      // Any room access repairs the D1 index from the authoritative room state.
+      await api(`${CHATS}/${conversation.id}/messages?limit=1`, bob.token);
+      expect(await summaryFor(bob.token)).toMatchObject({
+        syncVersion: 3,
+        unreadCount: 0,
+        myReadSeq: 2,
+      });
+    });
+  });
+
+  describe("search rate limiting", () => {
+    it("only charges quota for queries that reach the database", async () => {
+      const alice = await register("rl-alice@example.com", "rl_alice");
+
+      for (let i = 0; i < 70; i += 1) {
+        const res = await api(`${USERS}/search?q=`, alice.token);
+        expect(res.status).toBe(200);
+      }
+
+      for (let i = 0; i < 60; i += 1) {
+        const res = await api(`${USERS}/search?q=zz`, alice.token);
+        expect(res.status).toBe(200);
+      }
+      const limited = await api(`${USERS}/search?q=zz`, alice.token);
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("Retry-After")).toBeTruthy();
     });
   });
 });

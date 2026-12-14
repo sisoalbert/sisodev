@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { AuthApiError } from '@/lib/auth-api';
 import {
   type ChatMessage,
   type ConversationSummary,
@@ -119,6 +120,8 @@ function mergeMessages(
   });
 }
 
+const MAX_CATCH_UP_PAGES = 5;
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong';
 }
@@ -127,12 +130,14 @@ type ChatState = {
   conversations: ConversationSummary[];
   conversationsStatus: 'idle' | 'loading' | 'ready' | 'error';
   conversationsError: string | null;
+  deletedConversationIds: Record<string, true>;
   threads: Record<string, ThreadState>;
 
   loadConversations: (token: string) => Promise<void>;
   ensureConversation: (token: string, conversationId: string) => Promise<ConversationSummary | null>;
+  markConversationDeleted: (conversationId: string) => void;
   openDirectChat: (token: string, peerUserId: string) => Promise<ConversationSummary>;
-  loadMessages: (token: string, conversationId: string) => Promise<void>;
+  loadMessages: (token: string, conversationId: string) => Promise<boolean>;
   loadEarlierMessages: (token: string, conversationId: string) => Promise<void>;
   syncMissedMessages: (token: string, conversationId: string) => Promise<void>;
 
@@ -143,6 +148,7 @@ type ChatState = {
     currentUserId: string
   ) => void;
   markOptimisticFailed: (conversationId: string, clientId: string) => void;
+  retryOptimistic: (conversationId: string, clientId: string) => void;
   applyRoomReady: (conversationId: string, myReadSeq: number, peerReadSeq: number) => void;
   applyReadUpdate: (
     conversationId: string,
@@ -158,6 +164,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
   conversationsStatus: 'idle',
   conversationsError: null,
+  deletedConversationIds: {},
   threads: {},
 
   loadConversations: async (token) => {
@@ -167,11 +174,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
       conversationsError: null,
     }));
     try {
-      const conversations = await listConversations(token);
-      set({
-        conversations: sortConversations(conversations),
-        conversationsStatus: 'ready',
-        conversationsError: null,
+      const remote = await listConversations(token);
+      set((state) => {
+        // D1 can lag the live inbox events by a moment: never regress a newer local snapshot.
+        const local = new Map(state.conversations.map((conv) => [conv.id, conv]));
+        const merged = remote.map((conv) => {
+          const existing = local.get(conv.id);
+          return existing && existing.syncVersion > conv.syncVersion ? existing : conv;
+        });
+        return {
+          conversations: sortConversations(merged),
+          conversationsStatus: 'ready',
+          conversationsError: null,
+        };
       });
     } catch (error) {
       set({
@@ -188,21 +203,50 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     try {
       const conversation = await getConversation(token, conversationId);
-      set((state) => ({
-        conversations: upsertConversation(state.conversations, conversation),
-      }));
+      set((state) => {
+        const nextDeleted = { ...state.deletedConversationIds };
+        delete nextDeleted[conversation.id];
+        return {
+          conversations: upsertConversation(state.conversations, conversation),
+          deletedConversationIds: nextDeleted,
+        };
+      });
       return conversation;
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 404) {
+        get().markConversationDeleted(conversationId);
+        return null;
+      }
+      throw error;
     }
+  },
+
+  markConversationDeleted: (conversationId) => {
+    set((state) => {
+      const nextThreads = { ...state.threads };
+      delete nextThreads[conversationId];
+      return {
+        conversations: state.conversations.filter((conv) => conv.id !== conversationId),
+        deletedConversationIds: {
+          ...state.deletedConversationIds,
+          [conversationId]: true,
+        },
+        threads: nextThreads,
+      };
+    });
   },
 
   openDirectChat: async (token, peerUserId) => {
     const conversation = await openDirectChatRequest(token, peerUserId);
-    set((state) => ({
-      conversations: upsertConversation(state.conversations, conversation),
-      conversationsStatus: 'ready',
-    }));
+    set((state) => {
+      const nextDeleted = { ...state.deletedConversationIds };
+      delete nextDeleted[conversation.id];
+      return {
+        conversations: upsertConversation(state.conversations, conversation),
+        conversationsStatus: 'ready',
+        deletedConversationIds: nextDeleted,
+      };
+    });
     return conversation;
   },
 
@@ -223,21 +267,55 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const page = await listMessages(token, conversationId, { limit: 50 });
       set((state) => {
         const latest = state.threads[conversationId] ?? EMPTY_THREAD;
+        const incoming = page.messages.map(toMessageItem);
+
+        let localMaxSeq = 0;
+        let hadSentMessages = false;
+        for (const msg of latest.messages) {
+          if (msg.status === 'sent' && msg.seq !== null) {
+            hadSentMessages = true;
+            if (msg.seq > localMaxSeq) {
+              localMaxSeq = msg.seq;
+            }
+          }
+        }
+
+        let pageMinSeq = Number.POSITIVE_INFINITY;
+        for (const msg of incoming) {
+          if (msg.seq !== null && msg.seq < pageMinSeq) {
+            pageMinSeq = msg.seq;
+          }
+        }
+
+        // If the newest page does not overlap cached history, drop stale cached sent messages
+        // so revisiting a busy chat after >50 new messages never leaves an unfillable hole.
+        const hasMiddleGap =
+          page.hasMore &&
+          hadSentMessages &&
+          Number.isFinite(pageMinSeq) &&
+          pageMinSeq > localMaxSeq + 1;
+        const baseMessages = hasMiddleGap
+          ? latest.messages.filter((item) => item.status !== 'sent')
+          : latest.messages;
+        const nextHasMore =
+          hasMiddleGap || !hadSentMessages ? page.hasMore : latest.hasMore;
+
         return {
           threads: {
             ...state.threads,
             [conversationId]: {
               ...latest,
-              messages: mergeMessages(latest.messages, page.messages.map(toMessageItem)),
+              messages: mergeMessages(baseMessages, incoming),
               status: 'ready',
               error: null,
-              hasMore: page.hasMore,
+              hasMore: nextHasMore,
               myReadSeq: Math.max(latest.myReadSeq, page.myReadSeq),
               peerReadSeq: Math.max(latest.peerReadSeq, page.peerReadSeq),
             },
           },
         };
       });
+      return true;
     } catch (error) {
       set((state) => {
         const latest = state.threads[conversationId] ?? EMPTY_THREAD;
@@ -252,6 +330,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           },
         };
       });
+      return false;
     }
   },
 
@@ -336,7 +415,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     let cursor = maxSeq;
-    for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+    for (let pageIndex = 0; pageIndex < MAX_CATCH_UP_PAGES; pageIndex += 1) {
       try {
         const page = await listMessages(token, conversationId, {
           afterSeq: cursor,
@@ -358,16 +437,41 @@ export const useChatStore = create<ChatState>((set, get) => ({
           };
         });
         if (!page.hasMore || page.messages.length === 0) {
-          break;
+          return;
         }
         const highest = page.messages.reduce((max, item) => Math.max(max, item.seq), cursor);
         if (highest <= cursor) {
-          break;
+          return;
         }
         cursor = highest;
       } catch {
-        break;
+        return;
       }
+    }
+
+    // The gap is too large to page through: drop the stale cached history and start again from
+    // the newest page so the thread never has a hole in the middle (older pages load on demand).
+    try {
+      const page = await listMessages(token, conversationId, { limit: 50 });
+      set((state) => {
+        const latest = state.threads[conversationId] ?? EMPTY_THREAD;
+        const unsent = latest.messages.filter((item) => item.status !== 'sent');
+        return {
+          threads: {
+            ...state.threads,
+            [conversationId]: {
+              ...latest,
+              messages: mergeMessages(unsent, page.messages.map(toMessageItem)),
+              status: 'ready',
+              hasMore: page.hasMore,
+              myReadSeq: Math.max(latest.myReadSeq, page.myReadSeq),
+              peerReadSeq: Math.max(latest.peerReadSeq, page.peerReadSeq),
+            },
+          },
+        };
+      });
+    } catch {
+      // Keep what we have; the next reconnect retries the catch-up.
     }
   },
 
@@ -456,6 +560,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
   },
 
+  retryOptimistic: (conversationId, clientId) => {
+    set((state) => {
+      const current = state.threads[conversationId];
+      if (!current) {
+        return state;
+      }
+      return {
+        threads: {
+          ...state.threads,
+          [conversationId]: {
+            ...current,
+            messages: current.messages.map((item) =>
+              item.clientId === clientId && item.status === 'failed'
+                ? { ...item, status: 'pending' }
+                : item
+            ),
+          },
+        },
+      };
+    });
+  },
+
   applyRoomReady: (conversationId, myReadSeq, peerReadSeq) => {
     set((state) => {
       const current = state.threads[conversationId] ?? EMPTY_THREAD;
@@ -513,84 +639,54 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
 
     if (event.type === 'conversation.deleted') {
-      set((state) => {
-        const nextThreads = { ...state.threads };
-        delete nextThreads[event.conversationId];
-        return {
-          conversations: state.conversations.filter((conv) => conv.id !== event.conversationId),
-          threads: nextThreads,
-        };
-      });
+      get().markConversationDeleted(event.conversationId);
       return;
     }
 
-    if (event.type === 'conversation.read') {
-      const isMine = event.userId === currentUserId;
-      set((state) => {
-        const nextConversations = state.conversations.map((conv) => {
-          if (conv.id !== event.conversationId) {
-            return conv;
-          }
-          return {
-            ...conv,
-            myReadSeq: isMine ? Math.max(conv.myReadSeq, event.readSeq) : conv.myReadSeq,
-            peerReadSeq: !isMine ? Math.max(conv.peerReadSeq, event.readSeq) : conv.peerReadSeq,
-            unreadCount:
-              isMine && event.unreadCount !== undefined ? event.unreadCount : conv.unreadCount,
-          };
-        });
-
-        const currentThread = state.threads[event.conversationId];
-        const nextThreads = currentThread
-          ? {
-              ...state.threads,
-              [event.conversationId]: {
-                ...currentThread,
-                myReadSeq: isMine
-                  ? Math.max(currentThread.myReadSeq, event.readSeq)
-                  : currentThread.myReadSeq,
-                peerReadSeq: !isMine
-                  ? Math.max(currentThread.peerReadSeq, event.readSeq)
-                  : currentThread.peerReadSeq,
-              },
-            }
-          : state.threads;
-
-        return {
-          conversations: nextConversations,
-          threads: nextThreads,
-        };
-      });
+    // `conversation.updated` and `conversation.read` both carry the full per-user state with a
+    // monotonic version, so events delivered out of order can never regress newer state.
+    const exists = get().conversations.some((conv) => conv.id === event.conversationId);
+    if (!exists) {
+      // Brand-new conversation started by another user: fetch the full summary (with peer info).
+      void get()
+        .ensureConversation(token, event.conversationId)
+        .catch(() => undefined);
       return;
     }
 
-    if (event.type === 'conversation.updated') {
-      const exists = get().conversations.some((conv) => conv.id === event.conversationId);
-      if (!exists) {
-        // Brand-new conversation started by another user: fetch full summary (with peer info).
-        void get().ensureConversation(token, event.conversationId);
-        return;
-      }
-
-      set((state) => {
-        const updated = state.conversations.map((conv) => {
-          if (conv.id !== event.conversationId) {
-            return conv;
-          }
-          return {
-            ...conv,
-            lastMessage: event.lastMessage,
-            unreadCount: event.unreadCount,
-            myReadSeq: Math.max(conv.myReadSeq, event.myReadSeq),
-            peerReadSeq: Math.max(conv.peerReadSeq, event.peerReadSeq),
-            updatedAt: event.updatedAt,
-          };
-        });
+    set((state) => {
+      const nextConversations = state.conversations.map((conv) => {
+        if (conv.id !== event.conversationId || event.version <= conv.syncVersion) {
+          return conv;
+        }
         return {
-          conversations: sortConversations(updated),
+          ...conv,
+          lastMessage: event.lastMessage ?? conv.lastMessage,
+          unreadCount: event.unreadCount,
+          myReadSeq: Math.max(conv.myReadSeq, event.myReadSeq),
+          peerReadSeq: Math.max(conv.peerReadSeq, event.peerReadSeq),
+          syncVersion: event.version,
+          updatedAt: event.type === 'conversation.updated' ? event.updatedAt : conv.updatedAt,
         };
       });
-    }
+
+      const currentThread = state.threads[event.conversationId];
+      const nextThreads = currentThread
+        ? {
+            ...state.threads,
+            [event.conversationId]: {
+              ...currentThread,
+              myReadSeq: Math.max(currentThread.myReadSeq, event.myReadSeq),
+              peerReadSeq: Math.max(currentThread.peerReadSeq, event.peerReadSeq),
+            },
+          }
+        : state.threads;
+
+      return {
+        conversations: sortConversations(nextConversations),
+        threads: nextThreads,
+      };
+    });
   },
 
   reset: () =>
@@ -598,6 +694,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       conversations: [],
       conversationsStatus: 'idle',
       conversationsError: null,
+      deletedConversationIds: {},
       threads: {},
     }),
 }));

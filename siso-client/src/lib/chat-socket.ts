@@ -6,6 +6,10 @@ export type SocketConnectionState = 'connecting' | 'connected' | 'reconnecting' 
 
 const PING_INTERVAL_MS = 25_000;
 const PONG_TIMEOUT_MS = 10_000;
+// After the app returns to the foreground the socket may look OPEN but be dead: probe it quickly.
+const FOREGROUND_PROBE_TIMEOUT_MS = 4_000;
+// A handshake that neither opens nor fails must not leave the UI on "Connecting…" forever.
+const CONNECT_TIMEOUT_MS = 12_000;
 const BASE_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 15_000;
 
@@ -33,6 +37,7 @@ export class ReconnectingChatSocket<TEvent> {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private connectInFlight = false;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupListeners: (() => void)[] = [];
 
   constructor(private readonly options: ReconnectingChatSocketOptions<TEvent>) {
@@ -91,7 +96,15 @@ export class ReconnectingChatSocket<TEvent> {
     this.options.onStateChange?.(next);
   }
 
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
   private clearTimers(): void {
+    this.clearConnectTimer();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -120,28 +133,54 @@ export class ReconnectingChatSocket<TEvent> {
   private startHeartbeat(socket: WebSocket): void {
     this.clearHeartbeat();
     this.pingTimer = setInterval(() => {
-      if (this.closed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      try {
-        socket.send('ping');
-      } catch {
-        socket.close();
-        return;
-      }
-      if (this.pongTimer !== null) {
-        clearTimeout(this.pongTimer);
-      }
-      this.pongTimer = setTimeout(() => {
-        if (this.ws === socket) {
-          try {
-            socket.close(4000, 'Heartbeat timeout');
-          } catch {
-            // Ignore close errors
-          }
-        }
-      }, PONG_TIMEOUT_MS);
+      this.probe(socket, PONG_TIMEOUT_MS);
     }, PING_INTERVAL_MS);
+  }
+
+  /** Sends a ping and drops the socket if nothing (pong or traffic) arrives in time. */
+  private probe(socket: WebSocket, timeoutMs: number): void {
+    if (this.closed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    try {
+      socket.send('ping');
+    } catch {
+      this.dropSocket(socket);
+      return;
+    }
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+    }
+    this.pongTimer = setTimeout(() => {
+      this.pongTimer = null;
+      this.dropSocket(socket);
+    }, timeoutMs);
+  }
+
+  /**
+   * Abandons a socket that stopped answering. A dead TCP connection may never fire `onclose`, so
+   * detach the handlers, close it best-effort, and reconnect without waiting for the close event.
+   */
+  private dropSocket(socket: WebSocket): void {
+    if (this.ws !== socket) {
+      return;
+    }
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    this.ws = null;
+    this.connectInFlight = false;
+    this.clearConnectTimer();
+    this.clearHeartbeat();
+    try {
+      socket.close(4000, 'Heartbeat timeout');
+    } catch {
+      // Ignore close errors
+    }
+    if (!this.closed) {
+      this.scheduleReconnect();
+    }
   }
 
   private scheduleReconnect(): void {
@@ -164,6 +203,7 @@ export class ReconnectingChatSocket<TEvent> {
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.probe(this.ws, FOREGROUND_PROBE_TIMEOUT_MS);
       return;
     }
     if (this.reconnectTimer !== null) {
@@ -213,7 +253,13 @@ export class ReconnectingChatSocket<TEvent> {
 
     this.ws = socket;
 
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      this.dropSocket(socket);
+    }, CONNECT_TIMEOUT_MS);
+
     socket.onopen = () => {
+      this.clearConnectTimer();
       this.connectInFlight = false;
       if (this.closed || this.ws !== socket) {
         socket.close(1000, 'Stale socket');
@@ -251,6 +297,7 @@ export class ReconnectingChatSocket<TEvent> {
     };
 
     socket.onclose = () => {
+      this.clearConnectTimer();
       this.connectInFlight = false;
       if (this.ws === socket) {
         this.ws = null;

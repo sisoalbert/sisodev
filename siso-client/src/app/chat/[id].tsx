@@ -12,7 +12,9 @@ import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useContentWidth } from '@/hooks/use-content-width';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { useTheme } from '@/hooks/use-theme';
+import { AuthApiError } from '@/lib/auth-api';
 import {
   buildWebSocketUrl,
   generateClientId,
@@ -23,6 +25,9 @@ import {
 } from '@/lib/chat-api';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
+
+// A message sent over the socket that is not acknowledged in this time is marked as failed.
+const ACK_TIMEOUT_MS = 15_000;
 
 export default function ChatDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -39,6 +44,7 @@ export default function ChatDetailScreen() {
   const conversation = useChatStore((state) =>
     state.conversations.find((item) => item.id === conversationId)
   );
+  const isDeleted = useChatStore((state) => Boolean(state.deletedConversationIds[conversationId]));
   const thread = useChatStore((state) => state.threads[conversationId]);
   const ensureConversation = useChatStore((state) => state.ensureConversation);
   const loadMessages = useChatStore((state) => state.loadMessages);
@@ -46,12 +52,65 @@ export default function ChatDetailScreen() {
 
   const [socketState, setSocketState] = useState<SocketConnectionState>('connecting');
   const [sendError, setSendError] = useState<string | null>(null);
-  const [firstUnreadMessageId, setFirstUnreadMessageId] = useState<string | null>(null);
-  const [missingConversation, setMissingConversation] = useState(false);
+  // Keyed by conversation id so state resets cleanly when navigating between chats in-place.
+  const [firstUnread, setFirstUnread] = useState<{
+    conversationId: string;
+    messageId: string | null;
+  } | null>(null);
+  const [missingFor, setMissingFor] = useState<string | null>(null);
+  // Set once a fresh message page for this visit has succeeded (not just cached history).
+  const [initialLoadFor, setInitialLoadFor] = useState<string | null>(null);
+  const firstUnreadMessageId =
+    firstUnread?.conversationId === conversationId ? firstUnread.messageId : null;
+  const missingConversation = missingFor === conversationId || isDeleted;
+  const initialLoadDone = initialLoadFor === conversationId;
+
+  const isActive = useScreenActive();
 
   const socketRef = useRef<ReconnectingChatSocket<RoomServerEvent> | null>(null);
   const lastReadSentRef = useRef(0);
   const initialUnreadCapturedRef = useRef(false);
+  const initialLoadDoneRef = useRef(false);
+  const ackTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const clearAckTimeout = useCallback((clientId: string | null | undefined) => {
+    if (!clientId) {
+      return;
+    }
+    const timers = ackTimersRef.current;
+    const existing = timers.get(clientId);
+    if (existing) {
+      clearTimeout(existing);
+      timers.delete(clientId);
+    }
+  }, []);
+
+  // Fails a socket-sent message that never gets acknowledged so it can be retried by the user.
+  const armAckTimeout = useCallback(
+    (clientId: string) => {
+      clearAckTimeout(clientId);
+      const timers = ackTimersRef.current;
+      timers.set(
+        clientId,
+        setTimeout(() => {
+          timers.delete(clientId);
+          // No-op unless the message is still pending (acknowledged messages are `sent`).
+          useChatStore.getState().markOptimisticFailed(conversationId, clientId);
+        }, ACK_TIMEOUT_MS)
+      );
+    },
+    [conversationId, clearAckTimeout]
+  );
+
+  useEffect(() => {
+    const timers = ackTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, [conversationId]);
 
   // Load conversation metadata and initial message page.
   useEffect(() => {
@@ -61,14 +120,25 @@ export default function ChatDetailScreen() {
 
     lastReadSentRef.current = 0;
     initialUnreadCapturedRef.current = false;
+    initialLoadDoneRef.current = false;
 
     let cancelled = false;
-    void ensureConversation(session, conversationId).then((loaded) => {
-      if (!cancelled && !loaded) {
-        setMissingConversation(true);
+    void ensureConversation(session, conversationId)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (!loaded) {
+          setMissingFor(conversationId);
+        }
+      })
+      .catch(() => {
+        // Transient failure (offline): retried when the socket connects.
+      });
+    void loadMessages(session, conversationId).then((ok) => {
+      if (!cancelled && ok) {
+        initialLoadDoneRef.current = true;
+        setInitialLoadFor(conversationId);
       }
     });
-    void loadMessages(session, conversationId);
 
     return () => {
       cancelled = true;
@@ -83,16 +153,66 @@ export default function ChatDetailScreen() {
 
     const socket = new ReconnectingChatSocket<RoomServerEvent>({
       getUrl: async () => {
-        const { ticket } = await requestWsTicket(session, {
-          scope: 'room',
-          conversationId,
-        });
-        return buildWebSocketUrl(
-          `/api/v1/chats/${encodeURIComponent(conversationId)}/ws?ticket=${encodeURIComponent(ticket)}`
-        );
+        try {
+          const { ticket } = await requestWsTicket(session, {
+            scope: 'room',
+            conversationId,
+          });
+          return buildWebSocketUrl(
+            `/api/v1/chats/${encodeURIComponent(conversationId)}/ws?ticket=${encodeURIComponent(ticket)}`
+          );
+        } catch (error) {
+          if (error instanceof AuthApiError && error.status === 404) {
+            useChatStore.getState().markConversationDeleted(conversationId);
+            setMissingFor(conversationId);
+          }
+          throw error;
+        }
       },
       onStateChange: (nextState) => {
         setSocketState(nextState);
+      },
+      onOpen: () => {
+        const store = useChatStore.getState();
+
+        // Metadata or initial history may have failed to load while offline.
+        void store
+          .ensureConversation(session, conversationId)
+          .then((loaded) => {
+            if (!loaded) setMissingFor(conversationId);
+          })
+          .catch(() => undefined);
+
+        if (!initialLoadDoneRef.current) {
+          void store.loadMessages(session, conversationId).then((ok) => {
+            if (ok) {
+              initialLoadDoneRef.current = true;
+              setInitialLoadFor(conversationId);
+            }
+          });
+        }
+
+        // Resend messages that were still unacknowledged when the connection dropped in oldest-first
+        // order so server `seq` order matches the user's send order (deduped by clientId).
+        const items = store.threads[conversationId]?.messages ?? [];
+        const pendingOldestFirst = items
+          .filter(
+            (item) =>
+              item.status === 'pending' && item.clientId && item.senderId === currentUserId
+          )
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+        for (const item of pendingOldestFirst) {
+          if (!item.clientId) continue;
+          const sent = socketRef.current?.sendJson({
+            type: 'message.send',
+            text: item.text,
+            clientId: item.clientId,
+          });
+          if (sent) {
+            armAckTimeout(item.clientId);
+          }
+        }
       },
       onEvent: (event) => {
         const store = useChatStore.getState();
@@ -112,6 +232,7 @@ export default function ChatDetailScreen() {
         }
 
         if (event.type === 'message.created') {
+          clearAckTimeout(event.message.clientId);
           setSendError(null);
           store.reconcileServerMessage(conversationId, event.message, currentUserId);
           return;
@@ -124,6 +245,7 @@ export default function ChatDetailScreen() {
 
         if (event.type === 'error') {
           if (event.clientId) {
+            clearAckTimeout(event.clientId);
             store.markOptimisticFailed(conversationId, event.clientId);
           }
           setSendError(event.message);
@@ -139,12 +261,14 @@ export default function ChatDetailScreen() {
       }
       socket.close();
     };
-  }, [session, currentUserId, conversationId]);
+  }, [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout]);
 
   // Capture the first unread incoming message once when the thread opens so the divider stays fixed.
   useEffect(() => {
+    // Wait for the fresh page: the cached thread from an earlier visit lacks newer messages.
     if (
       initialUnreadCapturedRef.current ||
+      !initialLoadDone ||
       !currentUserId ||
       !thread ||
       thread.status !== 'ready'
@@ -166,12 +290,13 @@ export default function ChatDetailScreen() {
         oldestUnreadId = msg.id;
       }
     }
-    setFirstUnreadMessageId(oldestUnreadId);
-  }, [thread, currentUserId]);
+    setFirstUnread({ conversationId, messageId: oldestUnreadId });
+  }, [thread, currentUserId, initialLoadDone, conversationId]);
 
-  // Automatically mark incoming peer messages as read while viewing this chat.
+  // Automatically mark incoming peer messages as read, but only while the user can actually see
+  // this chat (screen focused and app in the foreground) and after the divider position is fixed.
   useEffect(() => {
-    if (!session || !currentUserId || !conversationId || !thread) {
+    if (!session || !currentUserId || !conversationId || !thread || !isActive || !initialLoadDone) {
       return;
     }
 
@@ -204,7 +329,7 @@ export default function ChatDetailScreen() {
           lastReadSentRef.current = thread.myReadSeq;
         });
     }
-  }, [session, currentUserId, conversationId, thread]);
+  }, [session, currentUserId, conversationId, thread, isActive, initialLoadDone]);
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -228,18 +353,21 @@ export default function ChatDetailScreen() {
       });
 
       if (sentOverWs) {
+        armAckTimeout(clientId);
         return;
       }
 
       try {
         const res = await sendMessageHttp(session, conversationId, { text, clientId });
+        clearAckTimeout(clientId);
         useChatStore.getState().reconcileServerMessage(conversationId, res.message, currentUserId);
       } catch (err) {
+        clearAckTimeout(clientId);
         useChatStore.getState().markOptimisticFailed(conversationId, clientId);
         setSendError(err instanceof Error ? err.message : 'Could not send message.');
       }
     },
-    [session, currentUserId, conversationId]
+    [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout]
   );
 
   const handleSend = useCallback(
@@ -282,15 +410,20 @@ export default function ChatDetailScreen() {
       const text = (existing?.text ?? failed.text).trim();
       if (!text) return;
 
-      useChatStore.getState().addOptimisticMessage(conversationId, {
-        id: clientId,
-        seq: null,
-        clientId,
-        senderId: currentUserId,
-        text,
-        createdAt: existing?.createdAt ?? new Date().toISOString(),
-        status: 'pending',
-      });
+      if (existing) {
+        // Flip the existing failed bubble back to pending (a plain merge would keep it failed).
+        useChatStore.getState().retryOptimistic(conversationId, clientId);
+      } else {
+        useChatStore.getState().addOptimisticMessage(conversationId, {
+          id: clientId,
+          seq: null,
+          clientId,
+          senderId: currentUserId,
+          text,
+          createdAt: new Date().toISOString(),
+          status: 'pending',
+        });
+      }
       void dispatchMessage(text, clientId);
     },
     [currentUserId, conversationId, dispatchMessage]

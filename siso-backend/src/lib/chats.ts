@@ -33,6 +33,8 @@ export type ConversationSummary = {
   unreadCount: number;
   myReadSeq: number;
   peerReadSeq: number;
+  /** Monotonic snapshot version; clients ignore inbox events that are not newer. */
+  syncVersion: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -43,28 +45,53 @@ export type RoomServerEvent =
   | { type: "read.updated"; userId: string; readSeq: number; readAt: string }
   | { type: "error"; code: string; message: string; clientId?: string };
 
+/**
+ * Full per-recipient conversation state carried by every inbox state event, so a client can
+ * apply the event with last-writer-wins on `version` regardless of delivery order.
+ */
+export type InboxConversationState = {
+  conversationId: string;
+  lastMessage: ConversationLastMessage | null;
+  unreadCount: number;
+  myReadSeq: number;
+  peerReadSeq: number;
+  version: number;
+};
+
 export type InboxServerEvent =
   | { type: "inbox.ready" }
-  | {
-      type: "conversation.updated";
-      conversationId: string;
-      lastMessage: ConversationLastMessage;
-      unreadCount: number;
-      myReadSeq: number;
-      peerReadSeq: number;
-      updatedAt: string;
-    }
-  | {
-      type: "conversation.read";
-      conversationId: string;
-      userId: string;
-      readSeq: number;
-      unreadCount?: number;
-    }
+  | ({ type: "conversation.updated"; updatedAt: string } & InboxConversationState)
+  | ({ type: "conversation.read"; userId: string; readSeq: number } & InboxConversationState)
   | {
       type: "conversation.deleted";
       conversationId: string;
     };
+
+/** Authoritative conversation state computed inside the ChatRoom at a given `version`. */
+export type ConversationSnapshot = {
+  version: number;
+  lastMessage: ConversationLastMessage | null;
+  userAReadSeq: number;
+  userBReadSeq: number;
+  userAUnreadCount: number;
+  userBUnreadCount: number;
+};
+
+/** Builds the inbox event payload for one participant from a room snapshot. */
+export function inboxStateForUser(
+  conversationId: string,
+  snapshot: ConversationSnapshot,
+  isUserA: boolean
+): InboxConversationState {
+  return {
+    conversationId,
+    lastMessage: snapshot.lastMessage,
+    unreadCount: isUserA ? snapshot.userAUnreadCount : snapshot.userBUnreadCount,
+    myReadSeq: isUserA ? snapshot.userAReadSeq : snapshot.userBReadSeq,
+    peerReadSeq: isUserA ? snapshot.userBReadSeq : snapshot.userAReadSeq,
+    version: snapshot.version,
+  };
+}
 
 export type ConversationMembership = {
   id: string;
@@ -85,6 +112,7 @@ type ConversationJoinRow = {
   user_b_read_seq: number;
   user_a_unread_count: number;
   user_b_unread_count: number;
+  sync_version: number;
   created_at: string;
   updated_at: string;
   peer_id: string;
@@ -142,6 +170,7 @@ function mapJoinRowToSummary(
     unreadCount: isUserA ? row.user_a_unread_count : row.user_b_unread_count,
     myReadSeq: isUserA ? row.user_a_read_seq : row.user_b_read_seq,
     peerReadSeq: isUserA ? row.user_b_read_seq : row.user_a_read_seq,
+    syncVersion: row.sync_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -160,6 +189,7 @@ const CONVERSATION_SELECT_COLUMNS = `
   c.user_b_read_seq,
   c.user_a_unread_count,
   c.user_b_unread_count,
+  c.sync_version,
   c.created_at,
   c.updated_at,
   u.id AS peer_id,
@@ -178,7 +208,7 @@ export async function listConversationsForUser(
        FROM conversations c
        INNER JOIN users u ON u.id = CASE WHEN c.user_a_id = ?1 THEN c.user_b_id ELSE c.user_a_id END
        WHERE c.user_a_id = ?1 OR c.user_b_id = ?1
-       ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
+       ORDER BY c.updated_at DESC
        LIMIT ?2`
     )
     .bind(userId, MAX_CONVERSATIONS_LIST)
@@ -231,65 +261,46 @@ export async function getConversationMembership(
   };
 }
 
-export async function updateConversationSummaryAfterMessage(
+/**
+ * Writes a ChatRoom snapshot into the D1 conversation index. The `sync_version < ?` guard makes
+ * the write last-writer-wins by version, so a slow older write can never overwrite a newer one.
+ * Returns whether the row was updated.
+ */
+export async function syncConversationSnapshot(
   db: D1Database,
-  input: {
-    conversationId: string;
-    message: ConversationLastMessage;
-    userAReadSeq: number;
-    userBReadSeq: number;
-    userAUnreadCount: number;
-    userBUnreadCount: number;
-  }
-): Promise<void> {
-  await db
+  conversationId: string,
+  snapshot: ConversationSnapshot
+): Promise<boolean> {
+  const last = snapshot.lastMessage;
+  const result = await db
     .prepare(
       `UPDATE conversations
-       SET last_message_id = ?2,
-           last_message_seq = ?3,
-           last_message_text = ?4,
-           last_message_sender_id = ?5,
-           last_message_at = ?6,
+       SET last_message_id = COALESCE(?2, last_message_id),
+           last_message_seq = COALESCE(?3, last_message_seq),
+           last_message_text = COALESCE(?4, last_message_text),
+           last_message_sender_id = COALESCE(?5, last_message_sender_id),
+           last_message_at = COALESCE(?6, last_message_at),
            user_a_read_seq = ?7,
            user_b_read_seq = ?8,
            user_a_unread_count = ?9,
            user_b_unread_count = ?10,
-           updated_at = ?6
-       WHERE id = ?1 AND last_message_seq <= ?3`
+           updated_at = COALESCE(?6, updated_at),
+           sync_version = ?11
+       WHERE id = ?1 AND sync_version < ?11`
     )
     .bind(
-      input.conversationId,
-      input.message.id,
-      input.message.seq,
-      truncatePreview(input.message.text),
-      input.message.senderId,
-      input.message.createdAt,
-      input.userAReadSeq,
-      input.userBReadSeq,
-      input.userAUnreadCount,
-      input.userBUnreadCount
+      conversationId,
+      last?.id ?? null,
+      last?.seq ?? null,
+      last ? truncatePreview(last.text) : null,
+      last?.senderId ?? null,
+      last?.createdAt ?? null,
+      snapshot.userAReadSeq,
+      snapshot.userBReadSeq,
+      snapshot.userAUnreadCount,
+      snapshot.userBUnreadCount,
+      snapshot.version
     )
     .run();
-}
-
-export async function updateConversationReadWatermark(
-  db: D1Database,
-  input: {
-    conversationId: string;
-    isUserA: boolean;
-    readSeq: number;
-    unreadCount: number;
-  }
-): Promise<void> {
-  const sql = input.isUserA
-    ? `UPDATE conversations
-       SET user_a_read_seq = MAX(user_a_read_seq, ?2),
-           user_a_unread_count = ?3
-       WHERE id = ?1`
-    : `UPDATE conversations
-       SET user_b_read_seq = MAX(user_b_read_seq, ?2),
-           user_b_unread_count = ?3
-       WHERE id = ?1`;
-
-  await db.prepare(sql).bind(input.conversationId, input.readSeq, input.unreadCount).run();
+  return result.meta.changes > 0;
 }

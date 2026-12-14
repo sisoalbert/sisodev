@@ -33,6 +33,8 @@ function parsePositiveIntParam(raw: string | undefined): number | undefined {
   return parsed;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function parseTicket(raw: string | undefined): { userId: string; secret: string } | null {
   if (!raw) {
     return null;
@@ -43,16 +45,46 @@ function parseTicket(raw: string | undefined): { userId: string; secret: string 
   }
   const userId = raw.slice(0, dotIndex).trim();
   const secret = raw.slice(dotIndex + 1).trim();
-  if (!userId || !secret) {
+  // Reject malformed ids up front: this runs before authentication.
+  if (!UUID_REGEX.test(userId) || !secret) {
     return null;
   }
   return { userId, secret };
 }
 
+/**
+ * Consumes a WebSocket ticket. The ticket's user id is attacker-controlled until the secret is
+ * verified, and `getByName` instantiates (and bills) a Durable Object per distinct name, so only
+ * ids of real users are allowed to reach their `UserInbox`.
+ */
+async function consumeWsTicket(
+  env: AppEnv["Bindings"],
+  ticket: { userId: string; secret: string },
+  scope: string
+): Promise<boolean> {
+  const exists = await env.DB.prepare("SELECT 1 AS ok FROM users WHERE id = ?1")
+    .bind(ticket.userId)
+    .first<{ ok: number }>();
+  if (!exists) {
+    return false;
+  }
+  return env.USER_INBOXES.getByName(ticket.userId).consumeTicket(ticket.secret, scope);
+}
+
+function getClientIp(request: Request): string {
+  return request.headers.get("CF-Connecting-IP")?.trim() || "unknown";
+}
+
 function checkWebSocketOrigin(request: Request, allowedOriginsRaw: string | undefined): boolean {
   const origin = request.headers.get("Origin");
   if (!origin) {
-    // Native mobile clients (iOS/Android) omit Origin; ticket auth still guards the socket.
+    // Some native clients omit Origin; ticket auth still guards the socket.
+    return true;
+  }
+  // React Native (iOS and Android) always sends the socket URL's own origin
+  // (`https://<worker host>`) as Origin. A cross-site page cannot forge that value, so it is
+  // safe to accept and is required for native apps to connect at all.
+  if (origin === new URL(request.url).origin) {
     return true;
   }
   return parseAllowedOrigins(allowedOriginsRaw).has(origin);
@@ -72,16 +104,34 @@ chatsRoutes.get("/ws", async (c) => {
     return c.json({ error: "Invalid request origin" }, 403);
   }
 
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const ipKey = `ws-fail:ip:${getClientIp(c.req.raw)}`;
+  const ipStatus = await rateLimiter.check(ipKey, RATE_LIMITS.wsUpgradeFailIp.limit);
+  if (!ipStatus.allowed) {
+    c.header("Retry-After", String(ipStatus.retryAfterSeconds));
+    return c.json({ error: "Too many connection attempts. Please wait a moment." }, 429);
+  }
+
   const parsed = parseTicket(c.req.query("ticket"));
   if (!parsed) {
+    await rateLimiter.consume(
+      ipKey,
+      RATE_LIMITS.wsUpgradeFailIp.limit,
+      RATE_LIMITS.wsUpgradeFailIp.windowSeconds
+    );
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const inboxStub = c.env.USER_INBOXES.getByName(parsed.userId);
-  const valid = await inboxStub.consumeTicket(parsed.secret, "inbox");
+  const valid = await consumeWsTicket(c.env, parsed, "inbox");
   if (!valid) {
+    await rateLimiter.consume(
+      ipKey,
+      RATE_LIMITS.wsUpgradeFailIp.limit,
+      RATE_LIMITS.wsUpgradeFailIp.windowSeconds
+    );
     return c.json({ error: "Unauthorized" }, 401);
   }
+  const inboxStub = c.env.USER_INBOXES.getByName(parsed.userId);
 
   const upgradeRequest = new Request(c.req.url, {
     method: "GET",
@@ -101,15 +151,32 @@ chatsRoutes.get("/:id/ws", async (c) => {
     return c.json({ error: "Invalid request origin" }, 403);
   }
 
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const ipKey = `ws-fail:ip:${getClientIp(c.req.raw)}`;
+  const ipStatus = await rateLimiter.check(ipKey, RATE_LIMITS.wsUpgradeFailIp.limit);
+  if (!ipStatus.allowed) {
+    c.header("Retry-After", String(ipStatus.retryAfterSeconds));
+    return c.json({ error: "Too many connection attempts. Please wait a moment." }, 429);
+  }
+
   const conversationId = c.req.param("id");
   const parsed = parseTicket(c.req.query("ticket"));
-  if (!parsed) {
+  if (!parsed || !UUID_REGEX.test(conversationId)) {
+    await rateLimiter.consume(
+      ipKey,
+      RATE_LIMITS.wsUpgradeFailIp.limit,
+      RATE_LIMITS.wsUpgradeFailIp.windowSeconds
+    );
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const inboxStub = c.env.USER_INBOXES.getByName(parsed.userId);
-  const valid = await inboxStub.consumeTicket(parsed.secret, `room:${conversationId}`);
+  const valid = await consumeWsTicket(c.env, parsed, `room:${conversationId}`);
   if (!valid) {
+    await rateLimiter.consume(
+      ipKey,
+      RATE_LIMITS.wsUpgradeFailIp.limit,
+      RATE_LIMITS.wsUpgradeFailIp.windowSeconds
+    );
     return c.json({ error: "Unauthorized" }, 401);
   }
 

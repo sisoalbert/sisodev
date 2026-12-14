@@ -32,6 +32,8 @@ export type ConversationSummary = {
   unreadCount: number;
   myReadSeq: number;
   peerReadSeq: number;
+  /** Monotonic snapshot version; inbox events that are not newer are ignored. */
+  syncVersion: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -49,24 +51,19 @@ export type RoomServerEvent =
   | { type: 'read.updated'; userId: string; readSeq: number; readAt: string }
   | { type: 'error'; code: string; message: string; clientId?: string };
 
+export type InboxConversationState = {
+  conversationId: string;
+  lastMessage: ConversationLastMessage | null;
+  unreadCount: number;
+  myReadSeq: number;
+  peerReadSeq: number;
+  version: number;
+};
+
 export type InboxServerEvent =
   | { type: 'inbox.ready' }
-  | {
-      type: 'conversation.updated';
-      conversationId: string;
-      lastMessage: ConversationLastMessage;
-      unreadCount: number;
-      myReadSeq: number;
-      peerReadSeq: number;
-      updatedAt: string;
-    }
-  | {
-      type: 'conversation.read';
-      conversationId: string;
-      userId: string;
-      readSeq: number;
-      unreadCount?: number;
-    }
+  | ({ type: 'conversation.updated'; updatedAt: string } & InboxConversationState)
+  | ({ type: 'conversation.read'; userId: string; readSeq: number } & InboxConversationState)
   | {
       type: 'conversation.deleted';
       conversationId: string;
