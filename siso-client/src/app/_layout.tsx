@@ -1,5 +1,6 @@
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import Head from 'expo-router/head';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
@@ -64,6 +65,11 @@ function RootNavigator() {
         <Stack.Screen name="forgot-password" />
         <Stack.Screen name="reset-password" />
       </Stack.Protected>
+
+      {/* Public legal pages: outside both guards so they open signed in or out (/privacypolicy, …). */}
+      <Stack.Screen name="(public)/privacypolicy" />
+      <Stack.Screen name="(public)/terms" />
+      <Stack.Screen name="(public)/cookiepolicy" />
     </Stack>
   );
 }
@@ -83,6 +89,10 @@ function RootLayoutContent() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+      {/* Default web tab title; screens such as the public legal pages override it. */}
+      <Head>
+        <title>Siso</title>
+      </Head>
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
       <SplashScreenController />
       <AnimatedSplashOverlay ready={!isLoading} />

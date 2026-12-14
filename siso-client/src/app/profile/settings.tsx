@@ -114,8 +114,8 @@ export default function SettingsScreen() {
           <Row
             icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
             tint={TINTS.violet}
-            title="Terms & Conditions"
-            subtitle="Usage policy, data privacy & licensing"
+            title="Terms & Policies"
+            subtitle="Terms, privacy, cookies & licensing"
             onPress={() => router.push('/profile/terms')}
           />
         </Group>
