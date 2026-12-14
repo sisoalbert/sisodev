@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 
+import { AuthLegalNotice } from '@/components/legal-document';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
@@ -212,6 +213,8 @@ export default function SignInScreen() {
             </Pressable>
           </Link>
         </View>
+
+        <AuthLegalNotice variant="sign-in" />
       </ScrollView>
     </KeyboardAvoidingView>
   );
