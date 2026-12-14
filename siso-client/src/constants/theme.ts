@@ -5,7 +5,7 @@
 
 import '@/global.css';
 
-import { Platform } from 'react-native';
+import { Platform, type ViewStyle } from 'react-native';
 
 export const Colors = {
   light: {
@@ -63,3 +63,14 @@ export const Spacing = {
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 600;
+
+/**
+ * Disables the browser's default `:focus-visible` outline (`outline-style: auto`) on web
+ * for borderless inputs rendered inside a custom container with its own focus indicator.
+ * React Native's `ViewStyle` types omit `'none'` on `outlineStyle`, even though
+ * `react-native-web` compiles it directly to `outline-style: none`.
+ */
+export const WebNoOutlineStyle: ViewStyle | undefined =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle)
+    : undefined;

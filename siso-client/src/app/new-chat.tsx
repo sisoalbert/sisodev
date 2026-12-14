@@ -1,12 +1,12 @@
-import { router } from 'expo-router';
-import { type ComponentRef, useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
 import { DANGER, Group, SectionLabel, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
+import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import { type PeerUser, searchUsers } from '@/lib/chat-api';
@@ -32,13 +32,28 @@ export default function NewChatScreen() {
   const [openingUserId, setOpeningUserId] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
 
-  // autoFocus alone is unreliable on web while the screen is mounting, so focus explicitly.
+  // On web, static hydration or client-side stack transitions can miss `autoFocus` or
+  // focus the DOM input before `onFocus` attaches, so sync/focus on screen focus.
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [searchFocused, setSearchFocused] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => inputRef.current?.focus(), 50);
-    return () => clearTimeout(timer);
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'web') return;
+      const frame = requestAnimationFrame(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        if (input.isFocused()) {
+          setSearchFocused(true);
+          return;
+        }
+        input.focus();
+        if (input.isFocused()) {
+          setSearchFocused(true);
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [])
+  );
 
   const trimmed = query.trim();
   const normalizedPrefix = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
@@ -102,7 +117,13 @@ export default function NewChatScreen() {
               borderColor: searchFocused ? theme.textSecondary : theme.backgroundSelected,
             },
           ]}>
-          <Icon name="search" size={18} color={theme.textSecondary} />
+          <Pressable
+            accessible={false}
+            tabIndex={-1}
+            onPress={() => inputRef.current?.focus()}
+            style={[styles.searchIconHit, WebNoOutlineStyle]}>
+            <Icon name="search" size={18} color={theme.textSecondary} />
+          </Pressable>
           <TextInput
             ref={inputRef}
             value={query}
@@ -115,16 +136,22 @@ export default function NewChatScreen() {
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
+            {...(Platform.OS === 'web'
+              ? { blurOnSubmit: false }
+              : { submitBehavior: 'submit' as const })}
             accessibilityLabel="Search users by username or exact email"
             style={[styles.searchInput, { color: theme.text }]}
           />
           {searching ? (
-            <ActivityIndicator size="small" color={theme.textSecondary} />
+            <ActivityIndicator size="small" color={theme.textSecondary} style={styles.searchTrailing} />
           ) : query.length > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Clear search"
-              onPress={() => setQuery('')}
+              onPress={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
               hitSlop={8}
               style={({ pressed }) => [styles.clearButton, pressed && styles.pressed]}>
               <ThemedText type="smallBold" themeColor="textSecondary">
@@ -206,29 +233,33 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
   },
   searchBox: {
-    height: 50,
+    minHeight: 50,
     borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: Spacing.three,
+    borderWidth: 1.5,
+    paddingRight: Spacing.three,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+  },
+  searchIconHit: {
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    paddingLeft: Spacing.three,
+    paddingRight: 10,
   },
   searchInput: {
     flex: 1,
     minWidth: 0,
-    height: 24,
+    alignSelf: 'stretch',
     fontSize: 16,
     lineHeight: 22,
-    paddingVertical: 0,
-    paddingHorizontal: 0,
-    margin: 0,
-    borderWidth: 0,
-    backgroundColor: 'transparent',
-    // Hides the browser's default focus ring on web; the search box shows focus instead.
-    ...(Platform.OS === 'web' ? { outlineWidth: 0, outlineColor: 'transparent' } : null),
+    paddingVertical: 12,
+    ...WebNoOutlineStyle,
+  },
+  searchTrailing: {
+    marginLeft: 10,
   },
   clearButton: {
+    marginLeft: 10,
     paddingHorizontal: 4,
     paddingVertical: 2,
   },

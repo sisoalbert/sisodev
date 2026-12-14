@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,7 +16,7 @@ import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
 import { DANGER, Group, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
@@ -62,6 +63,8 @@ export default function MessageScreen() {
   const loadConversations = useChatStore((state) => state.loadConversations);
   const openDirectChat = useChatStore((state) => state.openDirectChat);
 
+  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [query, setQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [peopleSearch, setPeopleSearch] = useState<{ query: string; users: PeerUser[] }>({
@@ -207,29 +210,47 @@ export default function MessageScreen() {
       <View
         style={[
           styles.searchPill,
-          { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+          {
+            backgroundColor: theme.backgroundElement,
+            borderColor: searchFocused ? theme.textSecondary : theme.backgroundSelected,
+          },
         ]}>
-        <Icon name="search" size={18} color={theme.textSecondary} />
+        <Pressable
+          accessible={false}
+          tabIndex={-1}
+          onPress={() => searchInputRef.current?.focus()}
+          style={[styles.searchIconHit, WebNoOutlineStyle]}>
+          <Icon name="search" size={18} color={theme.textSecondary} />
+        </Pressable>
         <TextInput
+          ref={searchInputRef}
           value={query}
           onChangeText={setQuery}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
           placeholder="Search chats, @username, or email"
           placeholderTextColor={theme.textSecondary}
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="search"
+          {...(Platform.OS === 'web'
+            ? { blurOnSubmit: false }
+            : { submitBehavior: 'submit' as const })}
           accessibilityLabel="Search chats or find people"
           style={[styles.searchInput, { color: theme.text }]}
         />
         {searchingPeople ? (
-          <ActivityIndicator size="small" color={theme.textSecondary} />
+          <ActivityIndicator size="small" color={theme.textSecondary} style={styles.searchTrailing} />
         ) : query.length > 0 ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Clear search"
-            onPress={() => setQuery('')}
+            onPress={() => {
+              setQuery('');
+              searchInputRef.current?.focus();
+            }}
             hitSlop={8}
-            style={({ pressed }) => pressed && styles.pressed}>
+            style={({ pressed }) => [styles.searchTrailing, pressed && styles.pressed]}>
             <ThemedText type="smallBold" themeColor="textSecondary">
               Clear
             </ThemedText>
@@ -468,18 +489,30 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   searchPill: {
-    height: 46,
+    minHeight: 46,
     borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: Spacing.three,
+    borderWidth: 1.5,
+    paddingRight: Spacing.three,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+  },
+  searchIconHit: {
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    paddingLeft: Spacing.three,
+    paddingRight: 10,
   },
   searchInput: {
     flex: 1,
-    fontSize: 15,
-    paddingVertical: 0,
+    minWidth: 0,
+    alignSelf: 'stretch',
+    fontSize: 16,
+    lineHeight: 22,
+    paddingVertical: 10,
+    ...WebNoOutlineStyle,
+  },
+  searchTrailing: {
+    marginLeft: 10,
   },
   centered: {
     alignItems: 'center',

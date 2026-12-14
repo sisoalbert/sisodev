@@ -17,7 +17,7 @@ import { Icon } from '@/components/icon';
 import { type FormatAction, NoteToolbar } from '@/components/note-toolbar';
 import { RichTextView } from '@/components/rich-text-view';
 import { ThemedText } from '@/components/themed-text';
-import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
+import { Fonts, MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
@@ -485,7 +485,7 @@ const styles = StyleSheet.create({
     lineHeight: 38,
     fontWeight: '700',
     padding: 0,
-    ...(Platform.OS === 'web' ? { outlineWidth: 0, outlineColor: 'transparent' } : null),
+    ...WebNoOutlineStyle,
   },
   titleText: {
     fontFamily: Fonts.serif,
@@ -502,7 +502,7 @@ const styles = StyleSheet.create({
     fontSize: 17,
     lineHeight: 26,
     padding: 0,
-    ...(Platform.OS === 'web' ? { outlineWidth: 0, outlineColor: 'transparent' } : null),
+    ...WebNoOutlineStyle,
   },
   deleteButton: {
     alignSelf: 'center',
