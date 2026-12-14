@@ -2,16 +2,25 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { SegmentedControl } from '@/components/segmented-control';
 import { Group, DANGER, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
+import { type ThemePreference, useThemePreference } from '@/context/theme-preference';
 import { UPDATE_STATUS_LABEL, useAppUpdates } from '@/hooks/use-app-updates';
 import { useTheme } from '@/hooks/use-theme';
 import { AuthApiError } from '@/lib/auth-api';
 
+const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+];
+
 export default function SettingsScreen() {
   const theme = useTheme();
+  const { preference, setPreference } = useThemePreference();
   const { user, signOutAll, deleteAccount } = useSession();
   const updates = useAppUpdates();
   const [signingOut, setSigningOut] = useState(false);
@@ -60,6 +69,16 @@ export default function SettingsScreen() {
 
   return (
     <SubPage title="Settings" subtitle="Security, app updates and your account.">
+      <View style={styles.section}>
+        <SectionLabel>Theme</SectionLabel>
+        <SegmentedControl
+          label="Theme"
+          options={THEME_OPTIONS}
+          value={preference}
+          onChange={setPreference}
+        />
+      </View>
+
       <View style={styles.section}>
         <SectionLabel>Security</SectionLabel>
         <Group>

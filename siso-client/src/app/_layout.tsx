@@ -51,7 +51,7 @@ function RootNavigator() {
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="verify-email" />
-        <Stack.Screen name="profile/details" />
+        <Stack.Screen name="profile/details" options={{ presentation: 'modal' }} />
         <Stack.Screen name="profile/edit" />
         <Stack.Screen name="profile/settings" />
         <Stack.Screen name="profile/terms" />

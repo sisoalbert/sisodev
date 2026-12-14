@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { type ComponentRef, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
@@ -31,6 +31,14 @@ export default function NewChatScreen() {
   });
   const [openingUserId, setOpeningUserId] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+
+  // autoFocus alone is unreliable on web while the screen is mounting, so focus explicitly.
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => inputRef.current?.focus(), 50);
+    return () => clearTimeout(timer);
+  }, []);
 
   const trimmed = query.trim();
   const normalizedPrefix = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
@@ -89,12 +97,18 @@ export default function NewChatScreen() {
         <View
           style={[
             styles.searchBox,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+            {
+              backgroundColor: theme.backgroundElement,
+              borderColor: searchFocused ? theme.textSecondary : theme.backgroundSelected,
+            },
           ]}>
           <Icon name="search" size={18} color={theme.textSecondary} />
           <TextInput
+            ref={inputRef}
             value={query}
             onChangeText={setQuery}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder="Search @username or email..."
             placeholderTextColor={theme.textSecondary}
             autoFocus
@@ -202,8 +216,17 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
+    height: 24,
     fontSize: 16,
+    lineHeight: 22,
     paddingVertical: 0,
+    paddingHorizontal: 0,
+    margin: 0,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+    // Hides the browser's default focus ring on web; the search box shows focus instead.
+    ...(Platform.OS === 'web' ? { outlineWidth: 0, outlineColor: 'transparent' } : null),
   },
   clearButton: {
     paddingHorizontal: 4,
