@@ -4,7 +4,8 @@ import { StyleSheet, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 
-const RING_COLOR = '#8B5CF6';
+// Transparent for now (keeps the layout); a per-user ring color can be passed via `ringColor` later.
+const DEFAULT_RING_COLOR = 'transparent';
 
 export function getInitials(username: string | null | undefined, email: string | null | undefined) {
   const source = username || email?.split('@')[0] || '';
@@ -18,10 +19,12 @@ type AvatarBadgeProps = {
   /** Profile photo URL; initials are shown when it is missing. */
   imageUrl?: string | null;
   size?: number;
+  /** Outline color around the photo. Transparent by default. */
+  ringColor?: string;
 };
 
 /** Circular avatar with a ring: the profile photo when there is one, otherwise initials. */
-export function AvatarBadge({ username, email, imageUrl, size = 64 }: AvatarBadgeProps) {
+export function AvatarBadge({ username, email, imageUrl, size = 64, ringColor = DEFAULT_RING_COLOR }: AvatarBadgeProps) {
   const theme = useTheme();
   const ring = Math.max(2, Math.round(size / 28));
   const gap = Math.max(2, Math.round(size / 18));
@@ -37,7 +40,7 @@ export function AvatarBadge({ username, email, imageUrl, size = 64 }: AvatarBadg
           height: size,
           borderRadius: size / 2,
           borderWidth: ring,
-          borderColor: RING_COLOR,
+          borderColor: ringColor,
           padding: gap,
         },
       ]}>

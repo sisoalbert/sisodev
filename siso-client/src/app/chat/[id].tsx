@@ -29,6 +29,9 @@ import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
 // A message sent over the socket that is not acknowledged in this time is marked as failed.
 const ACK_TIMEOUT_MS = 15_000;
 
+// Chat canvas color, passed to the Chat theme and reused by the header and screen so they match.
+const CHAT_BACKGROUND = { light: '#F4F5F7', dark: '#0F1115' } as const;
+
 export default function ChatDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const conversationId = typeof id === 'string' ? id : '';
@@ -36,6 +39,7 @@ export default function ChatDetailScreen() {
   const colorScheme = useColorScheme();
   const theme = useTheme();
   const contentWidth = useContentWidth();
+  const chatBackground = CHAT_BACKGROUND[colorScheme === 'dark' ? 'dark' : 'light'];
   const { session, user } = useSession();
   const currentUserId = user?.id ?? null;
   const currentUsername = user?.username ?? null;
@@ -473,59 +477,54 @@ export default function ChatDetailScreen() {
   }, [session, conversationId, loadEarlierMessages]);
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+    <View style={[styles.screen, { backgroundColor: chatBackground }]}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: Math.max(insets.top, Spacing.three),
+            backgroundColor: theme.background,
+            borderBottomColor: theme.backgroundSelected,
+          },
+        ]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={handleBack}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.backButton,
+            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+            pressed && styles.pressed,
+          ]}>
+          <Icon name="arrow-left" size={20} color={theme.text} />
+        </Pressable>
+
+        <View style={styles.titleGroup}>
+          <AvatarBadge username={peerUsername} imageUrl={peerAvatarUrl} size={40} />
+          <View style={styles.titleText}>
+            <ThemedText numberOfLines={1} style={styles.peerTitle}>
+              {peerUsername ? `@${peerUsername}` : 'Direct chat'}
+            </ThemedText>
+            {socketState === 'reconnecting' ? (
+              <ThemedText type="small" themeColor="textSecondary">
+                Reconnecting…
+              </ThemedText>
+            ) : socketState === 'connecting' ? (
+              <ThemedText type="small" themeColor="textSecondary">
+                Connecting…
+              </ThemedText>
+            ) : null}
+          </View>
+          {socketState === 'reconnecting' ? <Pill label="OFFLINE" color={TINTS.amber} /> : null}
+        </View>
+      </View>
+
       <View
         style={[
           styles.container,
           contentWidth !== undefined && { width: contentWidth },
         ]}>
-        <View
-          style={[
-            styles.header,
-            {
-              paddingTop: Math.max(insets.top, Spacing.three),
-              borderBottomColor: theme.backgroundSelected,
-            },
-          ]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={handleBack}
-            hitSlop={8}
-            style={({ pressed }) => [
-              styles.backButton,
-              { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-              pressed && styles.pressed,
-            ]}>
-            <Icon name="arrow-left" size={20} color={theme.text} />
-          </Pressable>
-
-          <View style={styles.titleGroup}>
-            <AvatarBadge
-              username={peerUsername}
-              imageUrl={peerAvatarUrl}
-              size={40}
-            />
-            <View style={styles.titleText}>
-              <ThemedText numberOfLines={1} style={styles.peerTitle}>
-                {peerUsername ? `@${peerUsername}` : 'Direct chat'}
-              </ThemedText>
-              {socketState === 'reconnecting' ? (
-                <ThemedText type="small" themeColor="textSecondary">
-                  Reconnecting…
-                </ThemedText>
-              ) : socketState === 'connecting' ? (
-                <ThemedText type="small" themeColor="textSecondary">
-                  Connecting…
-                </ThemedText>
-              ) : null}
-            </View>
-            {socketState === 'reconnecting' ? (
-              <Pill label="OFFLINE" color={TINTS.amber} />
-            ) : null}
-          </View>
-        </View>
-
         {sendError ? (
           <View style={[styles.banner, { borderBottomColor: theme.backgroundSelected }]}>
             <ThemedText type="small" accessibilityRole="alert" style={styles.errorText}>
@@ -566,6 +565,8 @@ export default function ChatDetailScreen() {
               }}
               isGroupChat={false}
               colorScheme={colorScheme}
+              theme={{ colors: { background: CHAT_BACKGROUND.light } }}
+              darkTheme={{ colors: { background: CHAT_BACKGROUND.dark } }}
               isLoading={thread?.status === 'loading' && chatMessages.length === 0}
               firstUnreadMessageId={firstUnreadMessageId}
               bottomInset={insets.bottom}
