@@ -1,11 +1,11 @@
 import { useFonts } from 'expo-font';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
-import Head from 'expo-router/head';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { DocumentHead } from '@/components/document-head';
 import { iconsGlyphMap } from '@/components/icon';
 import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
@@ -22,6 +22,7 @@ export const unstable_settings = {
 
 function RootNavigator() {
   const { session, isLoading } = useSession();
+  const segments = useSegments();
   const theme = useTheme();
   const resetNotes = useNotesStore((state) => state.reset);
   const resetChats = useChatStore((state) => state.reset);
@@ -36,7 +37,12 @@ function RootNavigator() {
     }
   }, [session, resetNotes, resetChats]);
 
-  if (isLoading) {
+  // Public legal pages never depend on the session, so render them right away. This also puts
+  // their full text into the static HTML from `expo export` (the session is always "loading"
+  // there), which crawlers such as Google's OAuth branding check read without running JS.
+  const isPublicRoute = segments[0] === '(public)';
+
+  if (isLoading && !isPublicRoute) {
     return (
       <View style={[styles.loadingContainer, { backgroundColor: theme.background }]}>
         <ActivityIndicator color={theme.text} />
@@ -46,7 +52,11 @@ function RootNavigator() {
 
   return (
     <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Protected guard={!!session}>
+      {/*
+        Explicit fallbacks: without `redirectTo` a hidden screen falls back to the anchor, which is
+        itself guarded off when signed out, so `/` would land on an arbitrary public page.
+      */}
+      <Stack.Protected guard={!!session} redirectTo="sign-in">
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="chat/[id]" />
@@ -59,7 +69,7 @@ function RootNavigator() {
         <Stack.Screen name="profile/update-details" />
       </Stack.Protected>
 
-      <Stack.Protected guard={!session}>
+      <Stack.Protected guard={!session} redirectTo="(tabs)">
         <Stack.Screen name="sign-in" />
         <Stack.Screen name="sign-up" />
         <Stack.Screen name="forgot-password" />
@@ -77,6 +87,7 @@ function RootNavigator() {
 function RootLayoutContent() {
   const colorScheme = useColorScheme();
   const { isLoading } = useSession();
+  const isPublicRoute = useSegments()[0] === '(public)';
 
   useFonts(
     Platform.OS === 'web'
@@ -89,10 +100,8 @@ function RootLayoutContent() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      {/* Default web tab title; screens such as the public legal pages override it. */}
-      <Head>
-        <title>Siso</title>
-      </Head>
+      {/* Default web tab title; the public legal pages render their own instead. */}
+      {isPublicRoute ? null : <DocumentHead title="Siso" />}
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
       <SplashScreenController />
       <AnimatedSplashOverlay ready={!isLoading} />

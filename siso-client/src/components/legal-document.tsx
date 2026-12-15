@@ -1,7 +1,7 @@
 import { Link } from 'expo-router';
-import Head from 'expo-router/head';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { DocumentHead } from '@/components/document-head';
 import { ExternalLink } from '@/components/external-link';
 import { SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -130,15 +130,7 @@ export function PublicLegalPage({ docKey }: { docKey: PublicDocKey }) {
 
 /** `<head>` tags so the public pages have a proper title and description on the web. */
 export function LegalHead({ doc }: { doc: LegalDoc }) {
-  const title = `${doc.title} · ${APP_NAME}`;
-  return (
-    <Head>
-      <title>{title}</title>
-      <meta name="description" content={doc.summary} />
-      <meta property="og:title" content={title} />
-      <meta property="og:description" content={doc.summary} />
-    </Head>
-  );
+  return <DocumentHead title={`${doc.title} · ${APP_NAME}`} description={doc.summary} />;
 }
 
 const styles = StyleSheet.create({
