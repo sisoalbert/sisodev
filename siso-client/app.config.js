@@ -1,9 +1,9 @@
 /**
  * Dynamic Expo config extending `app.json`.
  *
- * On EAS cloud builds, gitignored Firebase config files are supplied via file-type EAS
- * environment variables (`GOOGLE_SERVICE_INFO_PLIST`, `GOOGLE_SERVICES_JSON`). Locally,
- * paths fall back to the values declared in `app.json` (`./config/firebase/...`).
+ * On EAS cloud builds, gitignored Firebase and Samsung S Pen SDK files are supplied via
+ * file-type EAS environment variables (`GOOGLE_SERVICE_INFO_PLIST`, `GOOGLE_SERVICES_JSON`,
+ * `SPEN_SDK_JAR`, `SPEN_REMOTE_JAR`). Locally, paths fall back to `./config/...`.
  */
 module.exports = ({ config }) => ({
   ...config,
@@ -21,4 +21,14 @@ module.exports = ({ config }) => ({
       config.android?.googleServicesFile ??
       './config/firebase/google-services.json',
   },
+  plugins: [
+    ...(config.plugins ?? []),
+    [
+      './plugins/with-spen-sdk',
+      {
+        sdkJar: process.env.SPEN_SDK_JAR,
+        remoteJar: process.env.SPEN_REMOTE_JAR,
+      },
+    ],
+  ],
 });

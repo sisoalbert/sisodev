@@ -53,6 +53,11 @@ build-*.aab
 config/firebase/
 siso-client/config/firebase/
 
+# Samsung S Pen Remote SDK (proprietary binaries)
+siso-client/config/spen/
+SpenRemoteSDK_v1.0.1/
+SpenRemoteSDK_v1.0.1.zip
+
 # Cloudflare
 .cloudflare/
 .wrangler/
