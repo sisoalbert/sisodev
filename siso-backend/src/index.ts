@@ -5,9 +5,11 @@ import { corsMiddleware, securityHeadersMiddleware } from "./middleware/security
 import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
+import { runDueReminders } from "./lib/reminders.ts";
 import { notesRoutes } from "./routes/notes.ts";
+import { remindersRoutes } from "./routes/reminders.ts";
 import { usersRoutes } from "./routes/users.ts";
-import type { AppEnv } from "./types.ts";
+import type { AppBindings, AppEnv } from "./types.ts";
 
 const app = new Hono<AppEnv>();
 
@@ -34,6 +36,7 @@ app.route("/api/v1/users", usersRoutes);
 app.route("/api/v1/chats", chatsRoutes);
 app.route("/api/v1/notes", notesRoutes);
 app.route("/api/v1/avatar", avatarRoutes);
+app.route("/api/v1/reminders", remindersRoutes);
 app.route("/avatars", avatarAssetRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
@@ -50,5 +53,19 @@ app.onError((error, c) => {
   return c.json({ error: "Internal server error" }, 500);
 });
 
+/**
+ * Cron Trigger handler (schedule in cloudflare.config.ts). Runs the automations that are due:
+ * for now, emailing reminders.
+ */
+async function scheduled(controller: ScheduledController, env: AppBindings): Promise<void> {
+  const result = await runDueReminders(env, new Date(controller.scheduledTime));
+  if (result.due > 0) {
+    console.log(JSON.stringify({ event: "reminders_run", cron: controller.cron, ...result }));
+  }
+}
+
 export { ChatRoom, UserInbox };
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled,
+} satisfies ExportedHandler<AppBindings>;

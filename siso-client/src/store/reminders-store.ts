@@ -1,0 +1,66 @@
+import { create } from 'zustand';
+
+import {
+  createReminder,
+  deleteReminder,
+  listReminders,
+  type Reminder,
+  type ReminderInput,
+} from '@/lib/reminders-api';
+
+type Status = 'idle' | 'loading' | 'ready' | 'error';
+
+type RemindersState = {
+  reminders: Reminder[];
+  status: Status;
+  error: string | null;
+  load: (token: string) => Promise<void>;
+  create: (token: string, input: ReminderInput) => Promise<Reminder>;
+  remove: (token: string, id: string) => Promise<void>;
+  reset: () => void;
+};
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong';
+}
+
+/** Same order as the API: upcoming (soonest first), then finished (latest first). */
+function sortReminders(reminders: Reminder[]): Reminder[] {
+  return [...reminders].sort((a, b) => {
+    const aUpcoming = a.status === 'scheduled';
+    const bUpcoming = b.status === 'scheduled';
+    if (aUpcoming !== bUpcoming) {
+      return aUpcoming ? -1 : 1;
+    }
+    return aUpcoming ? a.remindAt.localeCompare(b.remindAt) : b.remindAt.localeCompare(a.remindAt);
+  });
+}
+
+export const useRemindersStore = create<RemindersState>((set) => ({
+  reminders: [],
+  status: 'idle',
+  error: null,
+
+  load: async (token) => {
+    set((state) => ({ status: state.reminders.length > 0 ? state.status : 'loading', error: null }));
+    try {
+      const reminders = await listReminders(token);
+      set({ reminders, status: 'ready', error: null });
+    } catch (error) {
+      set({ status: 'error', error: errorMessage(error) });
+    }
+  },
+
+  create: async (token, input) => {
+    const reminder = await createReminder(token, input);
+    set((state) => ({ reminders: sortReminders([reminder, ...state.reminders]), status: 'ready' }));
+    return reminder;
+  },
+
+  remove: async (token, id) => {
+    await deleteReminder(token, id);
+    set((state) => ({ reminders: state.reminders.filter((reminder) => reminder.id !== id) }));
+  },
+
+  reset: () => set({ reminders: [], status: 'idle', error: null }),
+}));

@@ -624,6 +624,7 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
       "DELETE FROM conversations WHERE user_a_id = ?1 OR user_b_id = ?1"
     ).bind(user.id),
     c.env.DB.prepare("DELETE FROM notes WHERE user_id = ?1").bind(user.id),
+    c.env.DB.prepare("DELETE FROM reminders WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM oauth_identities WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
