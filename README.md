@@ -72,4 +72,6 @@ bun backend:build   # Build backend Worker (cf build)
 bun backend:deploy  # Deploy backend Worker (cf deploy)
 bun lint            # Lint workspaces
 bun typecheck       # Typecheck workspaces
+cf auth login
+cf auth login --force
 ```
