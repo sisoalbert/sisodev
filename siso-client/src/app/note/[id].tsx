@@ -7,6 +7,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -56,6 +57,7 @@ const AUTOSAVE_DELAY_MS = 700;
 /** Consecutive typing on one page within this window is a single undo step. */
 const TEXT_UNDO_WINDOW_MS = 1200;
 const MAX_HISTORY = 100;
+const COMPACT_TOOLBAR_BREAKPOINT = 768;
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'tooLarge';
 
@@ -75,7 +77,9 @@ type ChangeKind = 'text' | 'edit' | 'setting';
 export default function NoteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
+  const isCompactToolbar = windowWidth > 0 && windowWidth < COMPACT_TOOLBAR_BREAKPOINT;
   const { session } = useSession();
   const applySaved = useNotesStore((state) => state.applySaved);
   const removeFromStore = useNotesStore((state) => state.remove);
@@ -488,7 +492,28 @@ export default function NoteScreen() {
           <ActivityIndicator color={theme.text} />
         </View>
       ) : (
-        <View style={styles.body}>
+        <View style={[styles.body, isCompactToolbar && styles.bodyCompact]}>
+          {!readMode && isCompactToolbar ? (
+            <View
+              style={{
+                paddingLeft: insets.left,
+                paddingRight: insets.right,
+                backgroundColor: theme.background,
+              }}>
+              <NoteSideToolbar
+                orientation="horizontal"
+                tool={tool}
+                color={color}
+                canUndo={history.past.length > 0}
+                canRedo={history.future.length > 0}
+                onToolChange={handleToolChange}
+                onColorChange={handleColorChange}
+                onUndo={undo}
+                onRedo={redo}
+              />
+            </View>
+          ) : null}
+
           <View style={styles.main}>
             {notice ? (
               <Pressable
@@ -534,7 +559,7 @@ export default function NoteScreen() {
             ) : null}
           </View>
 
-          {!readMode ? (
+          {!readMode && !isCompactToolbar ? (
             <View
               style={{
                 paddingRight: insets.right,
@@ -542,6 +567,7 @@ export default function NoteScreen() {
                 backgroundColor: theme.background,
               }}>
               <NoteSideToolbar
+                orientation="vertical"
                 tool={tool}
                 color={color}
                 canUndo={history.past.length > 0}
@@ -584,6 +610,9 @@ const styles = StyleSheet.create({
   body: {
     flex: 1,
     flexDirection: 'row',
+  },
+  bodyCompact: {
+    flexDirection: 'column',
   },
   main: {
     flex: 1,

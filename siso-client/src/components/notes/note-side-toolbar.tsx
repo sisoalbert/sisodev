@@ -6,6 +6,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { INK_COLORS } from '@/lib/canvas-note';
 
 export type NoteTool = 'keyboard' | 'pen' | 'eraser';
+export type NoteToolbarOrientation = 'vertical' | 'horizontal';
 
 export const SIDE_TOOLBAR_WIDTH = 48;
 
@@ -14,6 +15,7 @@ type Props = {
   color: string;
   canUndo: boolean;
   canRedo: boolean;
+  orientation?: NoteToolbarOrientation;
   onToolChange: (tool: NoteTool) => void;
   onColorChange: (color: string) => void;
   onUndo: () => void;
@@ -26,26 +28,34 @@ const TOOLS: { tool: NoteTool; icon: NoteIconName; label: string }[] = [
   { tool: 'eraser', icon: 'eraser', label: 'Eraser' },
 ];
 
-/** The docked MVP tool palette on the right edge: tools, three inks, undo and redo. */
+/** The docked MVP tool palette (right edge on wide screens, top bar below the header on mobile): tools, three inks, undo and redo. */
 export function NoteSideToolbar({
   tool,
   color,
   canUndo,
   canRedo,
+  orientation = 'vertical',
   onToolChange,
   onColorChange,
   onUndo,
   onRedo,
 }: Props) {
   const theme = useTheme();
+  const isHorizontal = orientation === 'horizontal';
+  const groupStyle = isHorizontal ? styles.groupHorizontal : styles.group;
+  const dividerStyle = isHorizontal ? styles.dividerHorizontal : styles.divider;
 
   return (
     <View
       style={[
-        styles.bar,
-        { backgroundColor: theme.background, borderLeftColor: theme.backgroundSelected },
+        isHorizontal ? styles.barHorizontal : styles.bar,
+        {
+          backgroundColor: theme.background,
+          borderLeftColor: theme.backgroundSelected,
+          borderBottomColor: theme.backgroundSelected,
+        },
       ]}>
-      <View accessibilityRole="radiogroup" accessibilityLabel="Tool" style={styles.group}>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Tool" style={groupStyle}>
         {TOOLS.map((item) => {
           const selected = item.tool === tool;
           return (
@@ -66,48 +76,51 @@ export function NoteSideToolbar({
         })}
       </View>
 
-      <View style={[styles.divider, { backgroundColor: theme.backgroundSelected }]} />
+      <View style={[dividerStyle, { backgroundColor: theme.backgroundSelected }]} />
 
-      <View accessibilityRole="radiogroup" accessibilityLabel="Ink color" style={styles.group}>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Ink color" style={groupStyle}>
         {INK_COLORS.map((ink) => {
-          const selected = ink.value === color;
+          const inkColor = ink.value;
+          const selected = inkColor === color;
           return (
             <Pressable
-              key={ink.value}
+              key={inkColor}
               accessibilityRole="radio"
               accessibilityLabel={`${ink.label} ink`}
               accessibilityState={{ selected }}
-              onPress={() => onColorChange(ink.value)}
+              onPress={() => onColorChange(inkColor)}
               style={[
                 styles.swatchRing,
                 { borderColor: selected ? theme.textSecondary : 'transparent' },
               ]}>
-              <View style={[styles.swatch, { backgroundColor: ink.value }]} />
+              <View style={[styles.swatch, { backgroundColor: inkColor }]} />
             </Pressable>
           );
         })}
       </View>
 
-      <View style={[styles.divider, { backgroundColor: theme.backgroundSelected }]} />
+      <View style={[dividerStyle, { backgroundColor: theme.backgroundSelected }]} />
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Undo"
-        accessibilityState={{ disabled: !canUndo }}
-        disabled={!canUndo}
-        onPress={onUndo}
-        style={({ pressed }) => [styles.toolButton, !canUndo && styles.disabled, pressed && styles.pressed]}>
-        <NoteIcon name="undo" size={18} color={theme.text} />
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Redo"
-        accessibilityState={{ disabled: !canRedo }}
-        disabled={!canRedo}
-        onPress={onRedo}
-        style={({ pressed }) => [styles.toolButton, !canRedo && styles.disabled, pressed && styles.pressed]}>
-        <NoteIcon name="redo" size={18} color={theme.text} />
-      </Pressable>
+      <View style={groupStyle}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Undo"
+          accessibilityState={{ disabled: !canUndo }}
+          disabled={!canUndo}
+          onPress={onUndo}
+          style={({ pressed }) => [styles.toolButton, !canUndo && styles.disabled, pressed && styles.pressed]}>
+          <NoteIcon name="undo" size={18} color={theme.text} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Redo"
+          accessibilityState={{ disabled: !canRedo }}
+          disabled={!canRedo}
+          onPress={onRedo}
+          style={({ pressed }) => [styles.toolButton, !canRedo && styles.disabled, pressed && styles.pressed]}>
+          <NoteIcon name="redo" size={18} color={theme.text} />
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -120,9 +133,24 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
     borderLeftWidth: StyleSheet.hairlineWidth,
   },
+  barHorizontal: {
+    width: '100%',
+    height: SIDE_TOOLBAR_WIDTH,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.two,
+    gap: Spacing.two,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   group: {
     alignItems: 'center',
     gap: Spacing.two,
+  },
+  groupHorizontal: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.one,
   },
   toolButton: {
     width: 36,
@@ -148,6 +176,11 @@ const styles = StyleSheet.create({
     width: 24,
     height: StyleSheet.hairlineWidth,
     marginVertical: Spacing.one,
+  },
+  dividerHorizontal: {
+    width: StyleSheet.hairlineWidth,
+    height: 24,
+    marginHorizontal: Spacing.half,
   },
   disabled: {
     opacity: 0.35,
