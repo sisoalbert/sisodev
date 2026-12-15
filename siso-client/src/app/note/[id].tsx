@@ -90,7 +90,8 @@ type ChangeKind = 'text' | 'edit' | 'setting';
 type Selection = { pageId: string; ids: ReadonlySet<string> };
 
 export default function NoteScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
+  const isNewNote = isNew === '1';
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
@@ -111,7 +112,22 @@ export default function NoteScreen() {
   const [settingsTool, setSettingsTool] = useState<ConfigurableTool | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [isConverting, setIsConverting] = useState(false);
-  const [readMode, setReadMode] = useState(false);
+  const noteKey = `${id ?? ''}:${isNewNote ? '1' : '0'}`;
+  const [readModeState, setReadModeState] = useState<{ key: string; value: boolean }>({
+    key: noteKey,
+    value: !isNewNote,
+  });
+  const readMode = readModeState.key === noteKey ? readModeState.value : !isNewNote;
+  const setReadMode = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) => {
+      setReadModeState((prev) => {
+        const current = prev.key === noteKey ? prev.value : !isNewNote;
+        const value = typeof next === 'function' ? next(current) : next;
+        return { key: noteKey, value };
+      });
+    },
+    [noteKey, isNewNote]
+  );
   const [sorterOpen, setSorterOpen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [isDeleting, setIsDeleting] = useState(false);
@@ -711,7 +727,7 @@ export default function NoteScreen() {
                   pressed && styles.pressed,
                 ]}>
                 <NoteIcon name="pen" size={15} color="#222222" />
-                <Text style={styles.exitReadingText}>Return to edit mode</Text>
+                <Text style={styles.exitReadingText}>Edit mode</Text>
               </Pressable>
             ) : null}
           </View>

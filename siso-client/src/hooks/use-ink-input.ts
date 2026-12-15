@@ -43,10 +43,7 @@ const EMPTY_PREVIEW: InkPreview = { live: null, lasso: null, hidden: EMPTY_SET, 
 type Options = Pick<
   NoteSketchPadProps,
   'strokes' | 'width' | 'tool' | 'brush' | 'eraser' | 'autoShape' | 'selection' | 'onInkEdit' | 'onSelect' | 'onActivate'
-> & {
-  /** The S Pen canvas draws its own live line; skip ours. */
-  nativeLiveInk?: boolean;
-};
+>;
 
 /**
  * Turns pointer input on one page into ink edits, the same way on every surface: the native
@@ -64,7 +61,6 @@ export function useInkInput({
   onInkEdit,
   onSelect,
   onActivate,
-  nativeLiveInk = false,
 }: Options) {
   const [preview, setPreview] = useState<InkPreview>(EMPTY_PREVIEW);
   const modeRef = useRef<Mode | null>(null);
@@ -166,9 +162,7 @@ export function useInkInput({
       modeRef.current = mode;
       if (mode === 'pen') {
         pointsRef.current = [point];
-        if (!nativeLiveInk) {
-          setPreview({ ...EMPTY_PREVIEW, live: { id: 'live', ...brush, points: [point] } });
-        }
+        setPreview({ ...EMPTY_PREVIEW, live: { id: 'live', ...brush, points: [point] } });
       } else if (mode === 'lasso') {
         pointsRef.current = [point];
         setPreview({ ...EMPTY_PREVIEW, lasso: [point] });
@@ -180,7 +174,7 @@ export function useInkInput({
         }
       }
     },
-    [tool, width, brush, selection, selectionBox, nativeLiveInk, eraseAt, publishEraser, onActivate, onSelect]
+    [tool, width, brush, selection, selectionBox, eraseAt, publishEraser, onActivate, onSelect]
   );
 
   const move = useCallback(
@@ -191,7 +185,7 @@ export function useInkInput({
       }
       const point = toStrokePoint(x, y, pressure, width);
       if (mode === 'pen') {
-        if (appendPoint(pointsRef.current, point) && !nativeLiveInk) {
+        if (appendPoint(pointsRef.current, point)) {
           setPreview({ ...EMPTY_PREVIEW, live: { id: 'live', ...brush, points: [...pointsRef.current] } });
         }
       } else if (mode === 'lasso') {
@@ -206,7 +200,7 @@ export function useInkInput({
         eraseTo(point);
       }
     },
-    [width, brush, nativeLiveInk, eraseTo]
+    [width, brush, eraseTo]
   );
 
   const end = useCallback(() => {

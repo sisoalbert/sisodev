@@ -119,8 +119,8 @@ const LassoTrail = memo(function LassoTrail({ points, scale }: { points: readonl
  *   only once it is ready, so the ink never blinks. Strokes the visible image does not contain
  *   yet (or every stroke, if the image fails to load) are drawn with `SegmentInk`.
  * - A lasso selection is drawn as its own image, so dragging it only moves that image.
- * - Input comes from the native S Pen canvas (`engine === 'spen'`: stylus only, fingers scroll)
- *   or the touch responder (`engine === 'touch'`: a finger or Apple Pencil draws), through the
+ * - Input comes from the native S Pen canvas (`engine === 'spen'`: stylus only, fingers scroll;
+ *   the canvas itself is invisible and only reports points) or the touch responder (`engine === 'touch'`: a finger or Apple Pencil draws), through the
  *   shared `useInkInput` controller.
  * The web build uses `note-sketch-pad.web.tsx` (an HTML canvas) instead.
  */
@@ -158,13 +158,13 @@ export function NoteSketchPad({
     onInkEdit,
     onSelect,
     onActivate,
-    nativeLiveInk: engine === 'spen',
   });
 
   const handleEnd = useCallback(() => {
     end();
     if (engine === 'spen') {
-      // The committed stroke now renders from the document; drop the native canvas's live copy.
+      // The native canvas keeps every point it saw until cleared; it is invisible, so just
+      // drop them to keep its memory small.
       setClearToken((token) => token + 1);
     }
   }, [end, engine]);
@@ -274,9 +274,6 @@ export function NoteSketchPad({
   }, [handleEnd, onPanScroll]);
 
   const interactive = tool !== null;
-  // The S Pen canvas draws the live line itself: the pen's colour, or nothing for the other tools.
-  const spenInk = tool === 'pen' && brush.tool !== 'highlighter' ? brush.color : TRANSPARENT;
-  const spenWidth = brush.width * scale * PixelRatio.get();
   const offset = preview.offset ?? { dx: 0, dy: 0 };
 
   return (
@@ -351,11 +348,14 @@ export function NoteSketchPad({
       ) : null}
 
       {interactive && engine === 'spen' ? (
+        // Input only. The native canvas paints an opaque background of its own
+        // (`react-native-s-pen` SpenCanvasView, #E9EDDF) that a `backgroundColor` style cannot
+        // remove on Android: React Native keeps a view's own background under any colour it
+        // sets, and ignores `transparent`. Fully transparent, it still receives the pen (Android
+        // delivers touches regardless of alpha), and the live line is drawn here like on iOS.
         <SpenCanvasView
-          style={[StyleSheet.absoluteFill, styles.transparent]}
-          inkColor={spenInk}
-          minStrokeWidth={spenWidth * 0.6}
-          maxStrokeWidth={spenWidth}
+          style={[StyleSheet.absoluteFill, styles.inputOnly]}
+          inkColor={TRANSPARENT}
           clearToken={clearToken}
           onDraw={handleSpenDraw}
         />
@@ -381,8 +381,8 @@ const styles = StyleSheet.create({
   bar: {
     position: 'absolute',
   },
-  transparent: {
-    backgroundColor: 'transparent',
+  inputOnly: {
+    opacity: 0,
   },
   noTouch: {
     pointerEvents: 'none',

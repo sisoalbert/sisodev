@@ -62,7 +62,7 @@ export default function NotesScreen() {
     setCreateError(null);
     try {
       const note = await create(session);
-      router.push({ pathname: '/note/[id]', params: { id: note.id } });
+      router.push({ pathname: '/note/[id]', params: { id: note.id, isNew: '1' } });
     } catch (e) {
       setCreateError(e instanceof Error ? e.message : 'Could not create the note');
     } finally {
