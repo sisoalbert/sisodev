@@ -23,6 +23,7 @@ import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useSpen } from '@/hooks/use-spen';
 import { useTheme } from '@/hooks/use-theme';
+import { summariseNote } from '@/lib/ai-api';
 import {
   getNote,
   MAX_NOTE_CONTENT_LENGTH,
@@ -74,6 +75,8 @@ export default function NoteScreen() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isSummarising, setIsSummarising] = useState(false);
+  const [summariseError, setSummariseError] = useState<string | null>(null);
 
   const latest = useRef({ title, content });
   const saved = useRef({ title: '', content: '' });
@@ -224,6 +227,37 @@ export default function NoteScreen() {
     []
   );
 
+  const handleSummarise = useCallback(async () => {
+    if (!session || !id || isSummarising) {
+      return;
+    }
+    const { title: currentTitle, content: currentContent } = latest.current;
+    if (currentContent.trim() === '') {
+      return;
+    }
+
+    setIsSummarising(true);
+    setSummariseError(null);
+    try {
+      const { summary } = await summariseNote(session, {
+        title: currentTitle.trim() || undefined,
+        content: currentContent,
+      });
+      const summaryBlock = `## Summary\n${summary.trim()}`;
+      const nextContent = `${summaryBlock}\n\n${latest.current.content}`.slice(
+        0,
+        MAX_NOTE_CONTENT_LENGTH
+      );
+      latest.current = { ...latest.current, content: nextContent };
+      setContent(nextContent);
+      void flush();
+    } catch (e) {
+      setSummariseError(e instanceof Error ? e.message : 'Could not summarise this note');
+    } finally {
+      setIsSummarising(false);
+    }
+  }, [session, id, isSummarising, flush]);
+
   const handleDelete = useCallback(async () => {
     if (!session || !id) {
       return;
@@ -291,6 +325,22 @@ export default function NoteScreen() {
 
         {loaded ? (
           <View style={styles.headerActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Summarise note"
+              disabled={isSummarising || isDrawing || content.trim() === ''}
+              onPress={handleSummarise}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                (pressed || isSummarising || isDrawing || content.trim() === '') && styles.pressed,
+              ]}>
+              {isSummarising ? (
+                <ActivityIndicator size="small" color={theme.text} />
+              ) : (
+                <ThemedText type="smallBold">Summarise</ThemedText>
+              )}
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={isDrawing ? 'Exit S Pen drawing' : 'Draw with S Pen'}
@@ -412,6 +462,12 @@ export default function NoteScreen() {
                 <RichTextView content={content} />
               )}
             </View>
+
+            {summariseError ? (
+              <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
+                {summariseError}
+              </ThemedText>
+            ) : null}
 
             {deleteError ? (
               <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
