@@ -89,7 +89,16 @@ const privacy: LegalDoc = {
     {
       heading: '4. Google user data',
       blocks: [
-        'When you sign in with Google we request only the basic openid, email and profile scopes. We use that data solely to create and sign in to your account and to show your name and photo in the app. We do not use it for advertising, we do not sell it, and we do not let people read it except where you ask us to, where it is needed for security, or where the law requires it.',
+        `This section explains how ${APP_NAME} handles data it receives from Google when you choose "Sign in with Google".`,
+        {
+          list: [
+            'Data we access: we request only the basic openid, email and profile scopes. From these Google gives us your Google account ID, your email address and whether it is verified, your name and your profile picture URL. We do not request access to Gmail, Google Drive, Contacts, Calendar or any other Google service, and we never receive your Google password.',
+            'How we use it: to create your Siso account, to sign you in and to show your name and photo in the app. We do not use Google user data for advertising, profiling or training AI models, and we do not sell it.',
+            'How we store it: your Google account ID, email, name and photo are stored with your account in our database on Cloudflare, protected by encryption in transit (HTTPS) and access controls. We use the sign-in token from Google only to confirm who you are, and we do not keep Google access or refresh tokens.',
+            'Who we share it with: no one, except the infrastructure providers listed in section 5 that host the service for us, where you ask us to, where it is needed for security, or where the law requires it. Other Siso users only see your username and profile photo.',
+            'How long we keep it and how to delete it: we keep it while your account exists. Deleting your account from Profile › Settings removes it, and you can also email us to ask for deletion. You can revoke Siso\'s access at any time at myaccount.google.com/permissions.',
+          ],
+        },
         `${APP_NAME}'s use and transfer of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.`,
       ],
     },
