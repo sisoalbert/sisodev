@@ -30,8 +30,14 @@ function installMock(): void {
     }
 
     const headers = new Headers(init?.headers);
-    const body = JSON.parse(String(init?.body)) as Omit<SentEmail, "authorization">;
-    sentEmails.push({ ...body, authorization: headers.get("Authorization") });
+    const authorization = headers.get("Authorization");
+    // `/emails` takes one message, `/emails/batch` an array of them.
+    const body = JSON.parse(String(init?.body)) as
+      | Omit<SentEmail, "authorization">
+      | Omit<SentEmail, "authorization">[];
+    for (const message of Array.isArray(body) ? body : [body]) {
+      sentEmails.push({ ...message, authorization });
+    }
     return new Response(JSON.stringify({ id: crypto.randomUUID() }), { status: 200 });
   }) as typeof fetch;
 }

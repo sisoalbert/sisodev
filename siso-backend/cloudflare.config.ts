@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 const D1_DATABASE_ID = "3d3e853e-4aac-4296-9b4a-061e421248f4";
@@ -20,6 +20,8 @@ export default defineConfig(({ mode }) => {
       // Adding a custom domain turns workers.dev off by default; the apps still call the API there.
       workersDev: true,
       domains: isProd ? ["assets.sisodev.com"] : [],
+      // Automations: every minute the `scheduled` handler emails reminders that are due.
+      triggers: [triggers.scheduled({ schedule: "* * * * *" })],
       exports: {
         ChatRoom: exports.durableObject({ storage: "sqlite" }),
         UserInbox: exports.durableObject({ storage: "sqlite" }),

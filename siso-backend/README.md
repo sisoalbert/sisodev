@@ -59,6 +59,10 @@ bun typecheck        # Typecheck client and backend workspaces
 | `GET` | `/api/v1/notes/:id` | Authenticated | Get one note with its full content |
 | `PATCH` | `/api/v1/notes/:id` | Authenticated | Update `title` and/or `content` |
 | `DELETE` | `/api/v1/notes/:id` | Authenticated | Delete a note |
+| `GET` | `/api/v1/reminders` | Authenticated | List your reminders, upcoming first (see `docs/automations.md`) |
+| `POST` | `/api/v1/reminders` | Authenticated, verified email | Create `{ title, notes?, remindAt, repeat? }` (`repeat`: `none`/`daily`/`weekly`) |
+| `PATCH` | `/api/v1/reminders/:id` | Authenticated | Update fields; a new `remindAt` reschedules it |
+| `DELETE` | `/api/v1/reminders/:id` | Authenticated | Delete a reminder |
 | `PUT` | `/api/v1/avatar` | Authenticated | Upload the profile photo (raw JPEG/PNG/WebP body, max 256 KB); returns `{ user }` |
 | `DELETE` | `/api/v1/avatar` | Authenticated | Remove the profile photo |
 | `GET` | `/avatars/:file` | Public | Serves a stored photo (used on `assets.sisodev.com`); cached for a year |

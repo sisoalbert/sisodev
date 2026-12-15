@@ -15,6 +15,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { useChatStore } from '@/store/chat-store';
 import { useNotesStore } from '@/store/notes-store';
+import { useRemindersStore } from '@/store/reminders-store';
 
 export const unstable_settings = {
   anchor: '(tabs)',
@@ -25,16 +26,18 @@ function RootNavigator() {
   const theme = useTheme();
   const resetNotes = useNotesStore((state) => state.reset);
   const resetChats = useChatStore((state) => state.reset);
+  const resetReminders = useRemindersStore((state) => state.reset);
 
   useChatInbox();
 
-  // Never show one account's cached notes or chats to the next person who signs in.
+  // Never show one account's cached notes, chats or reminders to the next person who signs in.
   useEffect(() => {
     if (!session) {
       resetNotes();
       resetChats();
+      resetReminders();
     }
-  }, [session, resetNotes, resetChats]);
+  }, [session, resetNotes, resetChats, resetReminders]);
 
   if (isLoading) {
     return (
@@ -51,6 +54,7 @@ function RootNavigator() {
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
+        <Stack.Screen name="automations/create" />
         <Stack.Screen name="verify-email" />
         <Stack.Screen name="profile/details" options={{ presentation: 'modal' }} />
         <Stack.Screen name="profile/edit" />

@@ -1,0 +1,116 @@
+# Automations (reminders)
+
+The MVP automation is a **reminder**: a short title (plus optional notes) that is emailed to its
+owner at a chosen time, either once or repeating daily or weekly. It runs entirely on Cloudflare:
+a Cron Trigger wakes the Worker every minute, and the Worker emails whatever is due.
+
+## How it works
+
+```
+Automations tab ──POST /api/v1/reminders──▶ D1 `reminders` (status = scheduled)
+                                                     │
+Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminders(now)
+                                                     │  1. SELECT due rows (LIMIT 50)
+                                                     │  2. claim each with a conditional UPDATE
+                                                     │  3. one Resend batch request for all claimed
+                                                     ▼
+                                               owner's inbox
+```
+
+- **Config is code**: the trigger is `triggers.scheduled({ schedule: "* * * * *" })` in
+  `siso-backend/cloudflare.config.ts`. `cf deploy` publishes it with the Worker; there is no
+  separate dashboard step.
+- **Handler**: `src/index.ts` exports `{ fetch, scheduled }`. `scheduled` calls
+  `runDueReminders(env, new Date(controller.scheduledTime))` from `src/lib/reminders.ts` and logs
+  `{"event":"reminders_run", due, sent, failed, skipped}` when anything was due.
+- **At-most-once delivery**: each due row is claimed with
+  `UPDATE … WHERE id = ? AND remind_at = ? AND status = 'scheduled'` before any email is sent, so
+  overlapping runs never send the same occurrence twice. If the email fails, a one-off reminder is
+  marked `failed` (the app shows it) and a repeating one simply waits for its next occurrence.
+- **Repeats**: daily/weekly reminders move `remind_at` forward by 24 h / 7 days in UTC. After an
+  outage, missed occurrences are skipped (one email, then the next future slot). Because the
+  interval is fixed in UTC, the local time shifts by an hour across a daylight-saving change.
+- **Only verified emails** are ever sent to: creating a reminder needs a verified email (403
+  otherwise), and the cron skips (marks `failed`) reminders of accounts that are not verified.
+- **Batching**: up to 50 reminders per run go out in one `POST https://api.resend.com/emails/batch`
+  (`sendEmailBatch` in `lib/email.ts`), which keeps the run to a single subrequest and under
+  Resend's per-second rate limit. Anything beyond 50 is picked up the next minute.
+- **Email content**: `reminderEmail()` HTML-escapes the user's title and notes. The subject is
+  `Reminder: <title>`; titles are collapsed to one line on input.
+
+## Data
+
+`migrations/0008_reminders.sql`:
+
+| column | notes |
+| --- | --- |
+| `id`, `user_id` | `user_id` cascades on account deletion |
+| `title` | 1–120 chars, single line |
+| `notes` | up to 1000 chars |
+| `remind_at` | ISO 8601 UTC (`Date#toISOString`), so string order is time order; next send time |
+| `repeat` | `none` \| `daily` \| `weekly` |
+| `status` | `scheduled` \| `sent` \| `failed` |
+| `last_sent_at` | when the last email went out |
+
+`idx_reminders_due (status, remind_at)` keeps the every-minute scan cheap.
+
+## API
+
+All routes need auth (bearer or cookie + CSRF on mutations), like notes.
+
+| Method | Path | Body | Result |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/reminders` | | `{ reminders }`, upcoming (soonest first) then finished |
+| `POST` | `/api/v1/reminders` | `{ title, notes?, remindAt, repeat? }` | `201 { reminder }`; 403 if email unverified; 409 over 50 reminders |
+| `PATCH` | `/api/v1/reminders/:id` | any of `title`, `notes`, `remindAt`, `repeat` | `{ reminder }`; a new `remindAt` sets `status` back to `scheduled` |
+| `DELETE` | `/api/v1/reminders/:id` | | `204` |
+
+`remindAt` must be in the future (60 s of clock skew allowed) and within a year.
+
+## Client
+
+- `siso-client/src/app/(tabs)/automations.tsx` (the Automations tab, `/automations`): an
+  "Upcoming" and a "Done" list with delete, a + button that opens the create page, and a prompt
+  to verify the email first when the account is not verified.
+- `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
+  signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,
+  Tomorrow 9 AM, Next week) and a Once / Daily / Weekly control. Saving adds the reminder to the
+  store and goes back to the list. Presets avoid adding a native date-picker module, so no
+  dev-build rebuild is needed.
+
+Data goes through `lib/reminders-api.ts` and the `useRemindersStore` Zustand store (reset on
+sign-out in `_layout.tsx`).
+
+## Running and testing with the `cf` CLI
+
+```bash
+bun --cwd siso-backend db:migrate:local      # applies 0008_reminders.sql locally
+bun backend                                  # cf dev on http://localhost:5173
+```
+
+Fire the cron by hand while `cf dev` runs (without a `RESEND_API_KEY` in `.dev.vars`, emails are
+printed to the console instead of sent):
+
+```bash
+curl -X POST "http://localhost:5173/cdn-cgi/local/explorer/api/local/scheduled?worker=siso-backend" \
+  -H 'Content-Type: application/json' -d '{"cron":"* * * * *"}'
+```
+
+Tests: `bun --cwd siso-backend vitest run test/reminders.test.ts` covers the API, the claim
+logic, repeats, failures, unverified accounts and the exported `scheduled` handler.
+
+## Deploying
+
+```bash
+bun --cwd siso-backend db:migrate:remote     # creates the reminders table
+bun backend:deploy                           # cf deploy: Worker + Cron Trigger
+```
+
+Then deploy the web client. Cost on the free plans: one Worker invocation and one indexed D1 read
+per minute (≈1,440/day); Resend's free tier allows 100 emails/day, which is the real limit.
+
+## Next steps
+
+- Push notifications as a second channel once `expo-notifications` lands (see `Todo.md`).
+- A per-user time zone so repeats keep their local time across DST.
+- Other automation types (e.g. a daily notes digest) can reuse the same `scheduled` handler.
