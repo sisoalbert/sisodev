@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { GoogleSignInButton } from '@/components/google-sign-in-button';
 import { SegmentedControl } from '@/components/segmented-control';
 import { Group, DANGER, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -21,7 +22,7 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
 export default function SettingsScreen() {
   const theme = useTheme();
   const { preference, setPreference } = useThemePreference();
-  const { user, signOutAll, deleteAccount } = useSession();
+  const { user, signOutAll, deleteAccount, deleteAccountWithGoogle } = useSession();
   const updates = useAppUpdates();
   const [signingOut, setSigningOut] = useState(false);
   const [showDeleteForm, setShowDeleteForm] = useState(false);
@@ -50,6 +51,24 @@ export default function SettingsScreen() {
     setDeleting(true);
     try {
       await deleteAccount(deletePassword);
+    } catch (error) {
+      setDeleteError(
+        error instanceof AuthApiError
+          ? error.message
+          : 'Unable to delete account. Please try again.'
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDeleteWithGoogle = async (googleIdToken: string) => {
+    if (deleting || signingOut) return;
+
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await deleteAccountWithGoogle(googleIdToken);
     } catch (error) {
       setDeleteError(
         error instanceof AuthApiError
@@ -145,8 +164,9 @@ export default function SettingsScreen() {
               { backgroundColor: theme.backgroundElement, borderColor: DANGER },
             ]}>
             <ThemedText type="small" themeColor="textSecondary">
-              This permanently deletes your account and signs you out on all devices. Enter your
-              current password to confirm.
+              {user?.hasPassword === false
+                ? 'This permanently deletes your account and signs you out on all devices. Confirm with Google to continue.'
+                : 'This permanently deletes your account and signs you out on all devices. Enter your current password to confirm.'}
             </ThemedText>
 
             {deleteError ? (
@@ -155,62 +175,96 @@ export default function SettingsScreen() {
               </ThemedText>
             ) : null}
 
-            <TextInput
-              value={deletePassword}
-              onChangeText={(value) => {
-                setDeletePassword(value);
-                if (deleteError) setDeleteError(null);
-              }}
-              placeholder="Current password"
-              placeholderTextColor={theme.textSecondary}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="current-password"
-              textContentType="password"
-              returnKeyType="done"
-              editable={!deleting}
-              onSubmitEditing={handleDeleteAccount}
-              accessibilityLabel="Current password"
-              style={[
-                styles.input,
-                { borderColor: theme.backgroundSelected, color: theme.text, backgroundColor: theme.background },
-              ]}
-            />
+            {user?.hasPassword === false ? (
+              <>
+                <GoogleSignInButton
+                  label="Confirm with Google"
+                  webText="continue_with"
+                  explicit
+                  disabled={signingOut}
+                  loading={deleting}
+                  onIdToken={handleDeleteWithGoogle}
+                  onError={setDeleteError}
+                />
+                <View style={styles.actions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel account deletion"
+                    disabled={deleting}
+                    onPress={cancelDelete}
+                    style={({ pressed }) => [
+                      styles.button,
+                      { borderColor: theme.backgroundSelected, borderWidth: 1.5 },
+                      (pressed || deleting) && styles.pressed,
+                    ]}>
+                    <ThemedText type="smallBold">Cancel</ThemedText>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <TextInput
+                  value={deletePassword}
+                  onChangeText={(value) => {
+                    setDeletePassword(value);
+                    if (deleteError) setDeleteError(null);
+                  }}
+                  placeholder="Current password"
+                  placeholderTextColor={theme.textSecondary}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="current-password"
+                  textContentType="password"
+                  returnKeyType="done"
+                  editable={!deleting}
+                  onSubmitEditing={handleDeleteAccount}
+                  accessibilityLabel="Current password"
+                  style={[
+                    styles.input,
+                    {
+                      borderColor: theme.backgroundSelected,
+                      color: theme.text,
+                      backgroundColor: theme.background,
+                    },
+                  ]}
+                />
 
-            <View style={styles.actions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cancel account deletion"
-                disabled={deleting}
-                onPress={cancelDelete}
-                style={({ pressed }) => [
-                  styles.button,
-                  { borderColor: theme.backgroundSelected, borderWidth: 1.5 },
-                  (pressed || deleting) && styles.pressed,
-                ]}>
-                <ThemedText type="smallBold">Cancel</ThemedText>
-              </Pressable>
+                <View style={styles.actions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel account deletion"
+                    disabled={deleting}
+                    onPress={cancelDelete}
+                    style={({ pressed }) => [
+                      styles.button,
+                      { borderColor: theme.backgroundSelected, borderWidth: 1.5 },
+                      (pressed || deleting) && styles.pressed,
+                    ]}>
+                    <ThemedText type="smallBold">Cancel</ThemedText>
+                  </Pressable>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Confirm delete account"
-                disabled={deleting}
-                onPress={handleDeleteAccount}
-                style={({ pressed }) => [
-                  styles.button,
-                  { backgroundColor: DANGER },
-                  (pressed || deleting) && styles.pressed,
-                ]}>
-                {deleting ? (
-                  <ActivityIndicator color="#ffffff" />
-                ) : (
-                  <ThemedText type="smallBold" style={styles.confirmLabel}>
-                    Confirm delete
-                  </ThemedText>
-                )}
-              </Pressable>
-            </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Confirm delete account"
+                    disabled={deleting}
+                    onPress={handleDeleteAccount}
+                    style={({ pressed }) => [
+                      styles.button,
+                      { backgroundColor: DANGER },
+                      (pressed || deleting) && styles.pressed,
+                    ]}>
+                    {deleting ? (
+                      <ActivityIndicator color="#ffffff" />
+                    ) : (
+                      <ThemedText type="smallBold" style={styles.confirmLabel}>
+                        Confirm delete
+                      </ThemedText>
+                    )}
+                  </Pressable>
+                </View>
+              </>
+            )}
           </View>
         )}
       </View>

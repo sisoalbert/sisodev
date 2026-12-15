@@ -1,5 +1,5 @@
 import { avatarUrl } from "./avatars.ts";
-import { generateSessionToken, sha256Hex } from "./crypto.ts";
+import { generateSessionToken, hasPasswordHash, sha256Hex } from "./crypto.ts";
 
 export const SESSION_COOKIE_NAME = "siso_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -13,6 +13,8 @@ export type AuthUser = {
   /** Public URL of the profile photo on the assets domain, or null. */
   avatarUrl: string | null;
   emailVerified: boolean;
+  /** False for passwordless OAuth-only accounts (e.g. Google sign-up without a password). */
+  hasPassword: boolean;
   createdAt: string;
 };
 
@@ -63,6 +65,7 @@ type SessionWithUserRow = {
   session_last_seen_at: string;
   user_id: string;
   user_email: string;
+  user_password_hash: string;
   user_username: string | null;
   user_avatar_key: string | null;
   user_email_verified: number;
@@ -88,6 +91,7 @@ export async function validateSession(
          s.last_seen_at AS session_last_seen_at,
          u.id AS user_id,
          u.email AS user_email,
+         u.password_hash AS user_password_hash,
          u.username AS user_username,
          u.avatar_key AS user_avatar_key,
          u.email_verified AS user_email_verified,
@@ -139,6 +143,7 @@ export async function validateSession(
       username: row.user_username,
       avatarUrl: avatarUrl(assetsBaseUrl, row.user_avatar_key),
       emailVerified: row.user_email_verified === 1,
+      hasPassword: hasPasswordHash(row.user_password_hash),
       createdAt: row.user_created_at,
     },
   };

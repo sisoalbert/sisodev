@@ -31,7 +31,8 @@ sequenceDiagram
 | Area | File |
 | :--- | :--- |
 | Entrypoint & `/health` | `siso-backend/src/index.ts` |
-| Auth routes (`/register`, `/login`, `/me`, `/logout`, `/logout-all`, `DELETE /me`) | `siso-backend/src/routes/auth.ts` |
+| Auth routes (`/register`, `/login`, `/google`, `/me`, `/logout`, `/logout-all`, `DELETE /me`) | `siso-backend/src/routes/auth.ts` |
+| Google OIDC ID token verifier (JWKS + Web Crypto RS256) | `siso-backend/src/lib/google-oidc.ts` |
 | Password hashing, tokens & SHA-256 | `siso-backend/src/lib/crypto.ts` |
 | Session CRUD & cookie builders | `siso-backend/src/lib/sessions.ts` |
 | D1-backed rate limiting | `siso-backend/src/lib/rate-limit.ts` |
@@ -43,7 +44,7 @@ sequenceDiagram
 | One-time email codes (create / consume) | `siso-backend/src/lib/email-tokens.ts` |
 | Auto-assigned usernames (generator + collision retry) | `siso-backend/src/lib/usernames.ts` |
 | Profile photo upload/remove API, public asset route | `siso-backend/src/routes/avatar.ts` (see `docs/avatar.md`) |
-| Database schema migrations | `siso-backend/migrations/0001_init_auth.sql`, `0002_email_tokens.sql`, `0003_notes.sql`, `0004_usernames.sql`, `0005_avatars.sql` |
+| Database schema migrations | `siso-backend/migrations/0001_init_auth.sql`, `0002_email_tokens.sql`, `0003_notes.sql`, `0004_usernames.sql`, `0005_avatars.sql`, `0008_oauth_identities.sql` |
 
 ---
 
@@ -51,7 +52,8 @@ sequenceDiagram
 
 Defined in `siso-backend/migrations/0001_init_auth.sql`:
 
-- **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash`, `email_verified` (`0` or `1`), `username` (`0004`, unique, always set; see Usernames), `avatar_key` (`0005`, R2 object key of the profile photo or `NULL`), `created_at`, and `updated_at`.
+- **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash` (`pbkdf2_sha256$100000$...` or the non-verifiable sentinel `oauth_only` for passwordless OAuth accounts), `email_verified` (`0` or `1`), `username` (`0004`, unique, always set; see Usernames), `avatar_key` (`0005`, R2 object key of the profile photo or `NULL`), `created_at`, and `updated_at`.
+- **`oauth_identities`** (`0008_oauth_identities.sql`): Stores external OAuth links (`id`, `user_id`, `provider`, `provider_user_id` = immutable JWT `sub`, `email`, `created_at`) with `UNIQUE(provider, provider_user_id)` and `ON DELETE CASCADE` to `users.id`.
 - **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, and `user_agent`. Indexed on `user_id` and `expires_at`.
 - **`email_tokens`** (`0002_email_tokens.sql`): One active one-time code per `(user_id, purpose)` where `purpose` is `verify_email` or `reset_password`. Stores `code_hash` (SHA-256 of `purpose:userId:code`, never the code), `attempts`, `expires_at`, and `created_at`. Cascades on user delete.
 - **`rate_limits`**: Stores `key` (primary key, hashed IP or email), `count`, and `reset_at` (Unix timestamp in seconds). Indexed on `reset_at`.
@@ -114,6 +116,7 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | :--- | :--- | :--- | :--- |
 | Register | Per IP | **5 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
 | Login | Per IP | **20 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
+| Google sign-in | Per IP | **20 requests / 15 min** | Consumed on every attempt; returns `429` + `Retry-After` |
 | Login failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2; incremented only on failure; reset on successful login |
 | Delete account failures | Per email | **5 failed attempts / 15 min** | Checked *before* PBKDF2 on `DELETE /me`; incremented on wrong password |
 | Forgot password | Per IP | **10 requests / 15 min** | Consumed on every attempt |
@@ -140,10 +143,11 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | `200 OK` | Checks Worker and D1 (`SELECT 1`) connectivity |
 | `POST` | `/api/v1/auth/register` | Public | `201 Created` | Creates user, hashes password, starts session (`409` on duplicate email) |
-| `POST` | `/api/v1/auth/login` | Public | `200 OK` | Verifies email/password, starts session (`401` on invalid credentials) |
-| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, username, avatarUrl, emailVerified, createdAt } }` (`avatarUrl` is the public `assets.sisodev.com` URL of the profile photo, or `null`) (every account has a `username`; accounts created before auto-assignment get one on their next `/me` or login) |
+| `POST` | `/api/v1/auth/login` | Public | `200 OK` | Verifies email/password, starts session (`401` on invalid credentials or passwordless accounts) |
+| `POST` | `/api/v1/auth/google` | Public | `200 OK` / `201 Created` | Verifies Google OIDC `{ idToken }` (RS256 against Google JWKS, `aud === GOOGLE_WEB_CLIENT_ID`, `email_verified === true`), auto-links matching email accounts (clearing untrusted passwords & sessions if previously unverified) or creates a verified passwordless user, seeds their Google profile photo into R2 if they have no avatar yet, and starts a session |
+| `GET` | `/api/v1/auth/me` | Required | `200 OK` | Returns `{ user: { id, email, username, avatarUrl, emailVerified, hasPassword, createdAt } }` (`avatarUrl` is the public `assets.sisodev.com` URL of the profile photo, or `null`) (every account has a `username`; accounts created before auto-assignment get one on their next `/me` or login) |
 | `PATCH` | `/api/v1/auth/me` | Required | `200 OK` | Body `{ username }`. Changes the username and returns `{ user }`; `null` or an empty string is rejected with `400` (a username can't be cleared). `400` invalid, `409` taken, `429` after 20 updates/hour |
-| `DELETE` | `/api/v1/auth/me` | Required (+ password) | `204 No Content` | Re-authenticates current `{ password }`, atomically deletes user, notes & all sessions, clears cookie, and deletes the profile photo object from R2 |
+| `DELETE` | `/api/v1/auth/me` | Required (+ password or Google token) | `204 No Content` | Re-authenticates `{ password }` (password accounts) or `{ googleIdToken }` matching a linked Google identity (passwordless accounts), atomically deletes user, notes, OAuth identities, user/email rate-limit entries & all sessions, purges Durable Objects, clears cookie, and best-effort deletes the profile photo object from R2 |
 | `PUT` / `DELETE` | `/api/v1/avatar` | Required | `200 OK` | Upload (raw JPEG/PNG/WebP body, max 256 KB) or remove the profile photo; returns `{ user }`. Details in `docs/avatar.md` |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
@@ -239,6 +243,7 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | `RESEND_API_KEY` | `bindings.secret()` | Resend API key |
 | `EMAIL_FROM` | `bindings.text()` | Sender. Dev: `Siso <onboarding@resend.dev>` (delivers only to the Resend account owner). Prod: `Siso <noreply@updates.sisodev.com>`, which requires the domain to be verified in Resend |
+| `GOOGLE_WEB_CLIENT_ID` | `bindings.text()` | Public Web OAuth 2.0 Client ID from Firebase/GCP project `sisodv`, matched against Google ID token `aud` claims |
 
 - **Local**: copy `siso-backend/.dev.vars.example` to `.dev.vars` and set `RESEND_API_KEY`. With the key left empty and `COOKIE_SECURE != "true"`, emails are printed to the `cf dev` console instead of sent.
 - **Production**: set the secret with `cf workers secrets update RESEND_API_KEY`, apply the migration with `bun --cwd siso-backend db:migrate:remote`, and verify the sending domain in Resend before deploying. In production a missing key is an error (and codes are never logged).

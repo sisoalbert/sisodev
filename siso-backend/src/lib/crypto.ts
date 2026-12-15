@@ -1,5 +1,14 @@
 const HASH_SCHEME = "pbkdf2_sha256";
+export const OAUTH_ONLY_PASSWORD_HASH = "oauth_only";
 export const PBKDF2_ITERATIONS = 100_000;
+
+/**
+ * Returns true when the stored `users.password_hash` holds a real PBKDF2 password hash
+ * (as opposed to `OAUTH_ONLY_PASSWORD_HASH` for passwordless OAuth accounts).
+ */
+export function hasPasswordHash(storedHash: string | null | undefined): boolean {
+  return typeof storedHash === "string" && storedHash.startsWith(`${HASH_SCHEME}$`);
+}
 const SALT_BYTES = 16;
 const DERIVED_KEY_BYTES = 32;
 const SESSION_TOKEN_BYTES = 32;

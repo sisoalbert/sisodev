@@ -1,4 +1,6 @@
 export const MAX_BODY_BYTES = 4096;
+export const MAX_OAUTH_BODY_BYTES = 8192;
+export const MAX_ID_TOKEN_LENGTH = 6144;
 export const MAX_NOTE_BODY_BYTES = 256 * 1024;
 export const MAX_AVATAR_BYTES = 256 * 1024;
 export const MAX_NOTE_TITLE_LENGTH = 120;
@@ -21,7 +23,7 @@ export type BoundedBytesResult =
  * Safely reads a raw body up to `maxBytes` without buffering unbounded input.
  */
 export async function readBoundedBytes(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number
 ): Promise<BoundedBytesResult> {
   const contentLengthHeader = request.headers.get("content-length");
@@ -219,6 +221,56 @@ export function validateResetPassword(body: unknown): ResetPasswordValidationRes
   }
 
   return { ok: true, email: emailResult.email, code: codeResult.code, newPassword };
+}
+
+export type GoogleAuthValidationResult =
+  | { ok: true; idToken: string }
+  | { ok: false; error: string };
+
+export function validateGoogleAuth(body: unknown): GoogleAuthValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const raw = (body as Record<string, unknown>).idToken;
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Google ID token is required" };
+  }
+
+  const idToken = raw.trim();
+  if (idToken.length === 0 || idToken.length > MAX_ID_TOKEN_LENGTH) {
+    return { ok: false, error: "Invalid Google ID token" };
+  }
+
+  return { ok: true, idToken };
+}
+
+export type DeleteAccountConfirmationResult =
+  | { ok: true; kind: "password"; password: string }
+  | { ok: true; kind: "google"; googleIdToken: string }
+  | { ok: false; error: string };
+
+export function validateDeleteAccountConfirmation(
+  body: unknown
+): DeleteAccountConfirmationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.googleIdToken === "string") {
+    const googleIdToken = record.googleIdToken.trim();
+    if (googleIdToken.length === 0 || googleIdToken.length > MAX_ID_TOKEN_LENGTH) {
+      return { ok: false, error: "Invalid Google confirmation token" };
+    }
+    return { ok: true, kind: "google", googleIdToken };
+  }
+
+  const passwordResult = validatePasswordConfirmation(body);
+  if (!passwordResult.ok) {
+    return passwordResult;
+  }
+  return { ok: true, kind: "password", password: passwordResult.password };
 }
 
 export type PasswordOnlyValidationResult =

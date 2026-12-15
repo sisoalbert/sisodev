@@ -9,6 +9,8 @@ export type AuthUser = {
   /** Public URL of the profile photo (served from the assets domain), or null. */
   avatarUrl: string | null;
   emailVerified: boolean;
+  /** False for passwordless OAuth-only accounts (e.g. Google sign-up without a password). */
+  hasPassword: boolean;
   createdAt: string;
 };
 
@@ -59,6 +61,23 @@ export async function loginWithEmail(
       'X-Auth-Mode': 'bearer',
     },
     body: JSON.stringify({ email: email.trim(), password }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+
+  return (await response.json()) as AuthSessionResponse;
+}
+
+export async function loginWithGoogle(idToken: string): Promise<AuthSessionResponse> {
+  const response = await authFetch('/api/v1/auth/google', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Auth-Mode': 'bearer',
+    },
+    body: JSON.stringify({ idToken }),
   });
 
   if (!response.ok) {
@@ -133,6 +152,24 @@ export async function deleteAccountWithPassword(
       Authorization: `Bearer ${sessionToken}`,
     },
     body: JSON.stringify({ password }),
+  });
+
+  if (!response.ok) {
+    throw new AuthApiError(await parseErrorMessage(response), response.status);
+  }
+}
+
+export async function deleteAccountWithGoogle(
+  sessionToken: string,
+  googleIdToken: string
+): Promise<void> {
+  const response = await authFetch('/api/v1/auth/me', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: JSON.stringify({ googleIdToken }),
   });
 
   if (!response.ok) {

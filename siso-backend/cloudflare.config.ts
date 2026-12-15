@@ -55,6 +55,11 @@ export default defineConfig(({ mode }) => {
         ),
         // Resend API key. Local: .dev.vars. Production: `cf workers secrets update RESEND_API_KEY`.
         RESEND_API_KEY: bindings.secret(),
+        // Public Web OAuth 2.0 Client ID from Firebase/GCP project `sisodv`, used to verify
+        // Google Sign-In ID tokens (`aud` claim) from iOS, Android and Web clients.
+        GOOGLE_WEB_CLIENT_ID: bindings.text(
+          "814614464704-1iitnrqacs51jt4268tc986i54itqih9.apps.googleusercontent.com"
+        ),
       },
     },
   };

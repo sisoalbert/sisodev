@@ -44,6 +44,7 @@ sequenceDiagram
 | Auth context (`SessionProvider`, `useSession`) | `siso-client/src/context/session.tsx` |
 | Persistent token hook (`useStorageState`) | `siso-client/src/hooks/use-storage-state.ts` |
 | Backend HTTP client (`auth-api.ts`) | `siso-client/src/lib/auth-api.ts` |
+| Google Sign-In client (native Nitro / web GIS) | `siso-client/src/lib/google-auth.ts`, `google-auth.web.ts`, `src/components/google-sign-in-button.tsx`, `google-sign-in-button.web.tsx` |
 | Native splash coordination | `siso-client/src/components/splash-screen-controller.tsx` |
 | Animated splash overlay (`ready` gate) | `siso-client/src/components/animated-icon.tsx` |
 
@@ -89,13 +90,15 @@ sequenceDiagram
 ```ts
 type AuthContextValue = {
   session: string | null;
-  user: AuthUser | null; // { id, email, username, avatarUrl, emailVerified, createdAt }
+  user: AuthUser | null; // { id, email, username, avatarUrl, emailVerified, hasPassword, createdAt }
   isLoading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signInWithGoogle: (idToken: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
   deleteAccount: (password: string) => Promise<void>;
+  deleteAccountWithGoogle: (googleIdToken: string) => Promise<void>;
   verifyEmail: (code: string) => Promise<void>;
   resendVerification: () => Promise<void>;
   updateUsername: (username: string) => Promise<void>; // every account has a username
@@ -128,10 +131,12 @@ All client auth requests use `siso-backend`'s **Native / Bearer** mode:
 | :--- | :--- | :--- |
 | `registerWithEmail(email, password)` | `POST /api/v1/auth/register` | `Content-Type: application/json`, `X-Auth-Mode: bearer` |
 | `loginWithEmail(email, password)` | `POST /api/v1/auth/login` | `Content-Type: application/json`, `X-Auth-Mode: bearer` |
+| `loginWithGoogle(idToken)` | `POST /api/v1/auth/google` | `Content-Type: application/json`, `X-Auth-Mode: bearer` |
 | `fetchCurrentUser(token)` | `GET /api/v1/auth/me` | `Authorization: Bearer <token>` |
 | `logoutSession(token)` | `POST /api/v1/auth/logout` | `Authorization: Bearer <token>` |
 | `logoutAllSessions(token)` | `POST /api/v1/auth/logout-all` | `Authorization: Bearer <token>` |
 | `deleteAccountWithPassword(token, password)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
+| `deleteAccountWithGoogle(token, googleIdToken)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
 | `verifyEmailWithCode(token, code)` | `POST /api/v1/auth/verify-email` | `Authorization: Bearer <token>` |
 | `updateProfile(token, { username })` | `PATCH /api/v1/auth/me` | `Authorization: Bearer <token>` |
 | `uploadAvatar(token, blob)` | `PUT /api/v1/avatar` | `Content-Type: <image type>`, `Authorization: Bearer <token>` |
@@ -203,10 +208,12 @@ By default, `siso-client` targets `https://siso-backend.sisodev-com.workers.dev`
 *(Alternatively, add `http://localhost:8081` to `ALLOWED_ORIGINS` in `siso-backend/cloudflare.config.ts` and redeploy.)*
 
 ### Native iOS & Android Builds
-`expo-secure-store` includes native code (config plugin added to `siso-client/app.json`). Rebuild your development build before testing on a simulator or physical device:
+`expo-secure-store` and `react-native-nitro-google-signin` (+ `react-native-nitro-modules`) include native code configured via plugins in `siso-client/app.json`, backed by Firebase project `sisodv` (`siso-client/config/firebase/google-services.json` and `GoogleService-Info.plist`, gitignored). `siso-client/app.config.js` extends `app.json` so EAS cloud builds resolve `GOOGLE_SERVICE_INFO_PLIST` and `GOOGLE_SERVICES_JSON` (uploaded as `file`-type EAS environment variables across `development`, `preview`, and `production`) while local builds fall back to `./config/firebase/...`. Rebuild your development build after native changes:
 
 ```bash
 bun client:ios
 # or
 bun client:android
 ```
+
+On **Web**, `google-auth.web.ts` and `google-sign-in-button.web.tsx` use Google Identity Services (`https://accounts.google.com/gsi/client`) with `use_fedcm_for_prompt: true` and `use_fedcm_for_button: true` against the same `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, and `siso-client/vercel.json` sets `Cross-Origin-Opener-Policy: same-origin-allow-popups` for fallback popups. Account deletion invokes `revokeGoogleAccess` (`GoogleOneTapSignIn.revokeAccess` on native; `google.accounts.id.revoke` on web) before clearing the local session.

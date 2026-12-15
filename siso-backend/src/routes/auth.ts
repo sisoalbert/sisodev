@@ -1,11 +1,14 @@
 import { Hono } from "hono";
 import {
   dummyVerifyPassword,
+  hasPasswordHash,
   hashPassword,
+  OAUTH_ONLY_PASSWORD_HASH,
   sha256Hex,
   verifyPassword,
 } from "../lib/crypto.ts";
-import { avatarUrl } from "../lib/avatars.ts";
+import { avatarUrl, importGoogleAvatar } from "../lib/avatars.ts";
+import { verifyGoogleIdToken } from "../lib/google-oidc.ts";
 import { assignUsername, isUniqueConstraintError } from "../lib/usernames.ts";
 import { sendEmail } from "../lib/email.ts";
 import { passwordResetEmail, verificationEmail } from "../lib/email-templates.ts";
@@ -20,11 +23,13 @@ import {
   revokeSessionById,
 } from "../lib/sessions.ts";
 import {
+  MAX_OAUTH_BODY_BYTES,
   readBoundedJson,
   validateCodeOnly,
   validateCredentials,
+  validateDeleteAccountConfirmation,
   validateEmailOnly,
-  validatePasswordConfirmation,
+  validateGoogleAuth,
   validateProfileUpdate,
   validateResetPassword,
 } from "../lib/validation.ts";
@@ -139,6 +144,7 @@ authRoutes.post("/register", async (c) => {
     username,
     avatarUrl: null,
     emailVerified: false,
+    hasPassword: true,
     createdAt: nowIso,
   };
 
@@ -195,7 +201,7 @@ authRoutes.post("/login", async (c) => {
     .bind(validated.email)
     .first<UserRow>();
 
-  if (!userRow) {
+  if (!userRow || !hasPasswordHash(userRow.password_hash)) {
     await dummyVerifyPassword(validated.password);
     await rateLimiter.consume(
       emailKey,
@@ -229,6 +235,7 @@ authRoutes.post("/login", async (c) => {
     username: userRow.username ?? (await assignUsername(c.env.DB, userRow.id, userRow.email)),
     avatarUrl: avatarUrl(c.env.ASSETS_BASE_URL, userRow.avatar_key),
     emailVerified: userRow.email_verified === 1,
+    hasPassword: true,
     createdAt: userRow.created_at,
   };
 
@@ -238,6 +245,221 @@ authRoutes.post("/login", async (c) => {
 
   c.header("Set-Cookie", buildSessionCookie(session.token, c.env.COOKIE_SECURE === "true"));
   return c.json({ user }, 200);
+});
+
+authRoutes.post("/google", async (c) => {
+  const rateLimiter = new D1RateLimiter(c.env.DB);
+  const ip = getClientIp(c.req.raw);
+  const ipKey = `google:ip:${await sha256Hex(ip)}`;
+
+  const ipLimit = await rateLimiter.consume(
+    ipKey,
+    RATE_LIMITS.googleAuthIp.limit,
+    RATE_LIMITS.googleAuthIp.windowSeconds
+  );
+  if (!ipLimit.allowed) {
+    c.header("Retry-After", String(ipLimit.retryAfterSeconds));
+    return c.json({ error: "Too many sign-in attempts. Please try again later." }, 429);
+  }
+
+  const parsed = await readBoundedJson(c.req.raw, MAX_OAUTH_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+
+  const validated = validateGoogleAuth(parsed.data);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const verified = await verifyGoogleIdToken(validated.idToken, c.env.GOOGLE_WEB_CLIENT_ID);
+  if (!verified.ok) {
+    return c.json(
+      { error: verified.error },
+      verified.code === "provider_unavailable" ? 503 : 401
+    );
+  }
+
+  const { identity } = verified;
+  const nowIso = new Date().toISOString();
+  let isNewUser = false;
+  let newlyLinked = false;
+
+  const loadUserByGoogleSub = async (): Promise<UserRow | null> => {
+    const identityRow = await c.env.DB.prepare(
+      "SELECT user_id, email FROM oauth_identities WHERE provider = 'google' AND provider_user_id = ?1"
+    )
+      .bind(identity.sub)
+      .first<{ user_id: string; email: string | null }>();
+    if (!identityRow) {
+      return null;
+    }
+
+    const row = await c.env.DB.prepare(
+      "SELECT id, email, password_hash, username, avatar_key, email_verified, created_at FROM users WHERE id = ?1"
+    )
+      .bind(identityRow.user_id)
+      .first<UserRow>();
+    if (!row) {
+      return null;
+    }
+
+    if (row.email_verified === 0) {
+      await c.env.DB.prepare("UPDATE users SET email_verified = 1, updated_at = ?1 WHERE id = ?2")
+        .bind(nowIso, row.id)
+        .run();
+      row.email_verified = 1;
+    }
+    if (identityRow.email !== identity.email) {
+      await c.env.DB.prepare(
+        "UPDATE oauth_identities SET email = ?1 WHERE provider = 'google' AND provider_user_id = ?2"
+      )
+        .bind(identity.email, identity.sub)
+        .run();
+    }
+    return row;
+  };
+
+  let userRow = await loadUserByGoogleSub();
+
+  if (!userRow) {
+    const existingByEmail = await c.env.DB.prepare(
+      "SELECT id, email, password_hash, username, avatar_key, email_verified, created_at FROM users WHERE email = ?1"
+    )
+      .bind(identity.email)
+      .first<UserRow>();
+
+    if (existingByEmail) {
+      // Auto-link verified Google identity to the existing local account.
+      const identityId = crypto.randomUUID();
+      if (existingByEmail.email_verified === 0) {
+        // Pre-hijacking protection: an unverified account's password cannot be trusted once
+        // the verified mailbox owner signs in via Google. Clear it and revoke stale sessions.
+        try {
+          await c.env.DB.batch([
+            c.env.DB.prepare(
+              "UPDATE users SET password_hash = ?1, email_verified = 1, updated_at = ?2 WHERE id = ?3"
+            ).bind(OAUTH_ONLY_PASSWORD_HASH, nowIso, existingByEmail.id),
+            c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(existingByEmail.id),
+            c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(
+              existingByEmail.id
+            ),
+            c.env.DB.prepare(
+              `INSERT INTO oauth_identities (id, user_id, provider, provider_user_id, email, created_at)
+               VALUES (?1, ?2, 'google', ?3, ?4, ?5)`
+            ).bind(identityId, existingByEmail.id, identity.sub, identity.email, nowIso),
+          ]);
+          existingByEmail.password_hash = OAUTH_ONLY_PASSWORD_HASH;
+          existingByEmail.email_verified = 1;
+          userRow = existingByEmail;
+          newlyLinked = true;
+        } catch (error) {
+          if (!isUniqueConstraintError(error)) {
+            throw error;
+          }
+          userRow = await loadUserByGoogleSub();
+        }
+      } else {
+        try {
+          await c.env.DB.prepare(
+            `INSERT INTO oauth_identities (id, user_id, provider, provider_user_id, email, created_at)
+             VALUES (?1, ?2, 'google', ?3, ?4, ?5)`
+          )
+            .bind(identityId, existingByEmail.id, identity.sub, identity.email, nowIso)
+            .run();
+          userRow = existingByEmail;
+          newlyLinked = true;
+        } catch (error) {
+          if (!isUniqueConstraintError(error)) {
+            throw error;
+          }
+          userRow = await loadUserByGoogleSub();
+        }
+      }
+    } else {
+      const userId = crypto.randomUUID();
+      const identityId = crypto.randomUUID();
+      try {
+        await c.env.DB.batch([
+          c.env.DB.prepare(
+            `INSERT INTO users (id, email, password_hash, email_verified, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5)`
+          ).bind(userId, identity.email, OAUTH_ONLY_PASSWORD_HASH, nowIso, nowIso),
+          c.env.DB.prepare(
+            `INSERT INTO oauth_identities (id, user_id, provider, provider_user_id, email, created_at)
+             VALUES (?1, ?2, 'google', ?3, ?4, ?5)`
+          ).bind(identityId, userId, identity.sub, identity.email, nowIso),
+        ]);
+        isNewUser = true;
+        userRow = {
+          id: userId,
+          email: identity.email,
+          password_hash: OAUTH_ONLY_PASSWORD_HASH,
+          username: null,
+          avatar_key: null,
+          email_verified: 1,
+          created_at: nowIso,
+        };
+      } catch (error) {
+        if (!isUniqueConstraintError(error)) {
+          throw error;
+        }
+        // Concurrent sign-in created the user or identity just before us; load it.
+        userRow = await loadUserByGoogleSub();
+      }
+    }
+  }
+
+  if (!userRow) {
+    return c.json({ error: "Unable to complete Google sign-in. Please try again." }, 409);
+  }
+
+  // Seed the Google profile photo into R2 only on initial sign-up or first link (when the user
+  // has no avatar yet), so custom uploads or intentional photo removals are never overwritten.
+  if ((isNewUser || newlyLinked) && !userRow.avatar_key && identity.picture) {
+    const importedAvatarKey = await importGoogleAvatar(c.env.AVATARS, identity.picture);
+    if (importedAvatarKey) {
+      const updated = await c.env.DB.prepare(
+        "UPDATE users SET avatar_key = ?1, updated_at = ?2 WHERE id = ?3 AND avatar_key IS NULL"
+      )
+        .bind(importedAvatarKey, new Date().toISOString(), userRow.id)
+        .run();
+      if (updated.meta.changes > 0) {
+        userRow.avatar_key = importedAvatarKey;
+      } else {
+        try {
+          await c.env.AVATARS.delete(importedAvatarKey);
+        } catch {
+          // Best-effort cleanup of unused avatar object if another request set one concurrently.
+        }
+      }
+    }
+  }
+
+  const username = userRow.username ?? (await assignUsername(c.env.DB, userRow.id, userRow.email));
+
+  const session = await createSession(c.env.DB, userRow.id, {
+    ipAddress: ip === "unknown" ? null : ip,
+    userAgent: c.req.header("User-Agent") ?? null,
+  });
+
+  const user: AuthUser = {
+    id: userRow.id,
+    email: userRow.email,
+    username,
+    avatarUrl: avatarUrl(c.env.ASSETS_BASE_URL, userRow.avatar_key),
+    emailVerified: userRow.email_verified === 1,
+    hasPassword: hasPasswordHash(userRow.password_hash),
+    createdAt: userRow.created_at,
+  };
+
+  const status = isNewUser ? 201 : 200;
+  if (isBearerMode(c.req.raw)) {
+    return c.json({ user, sessionToken: session.token, expiresAt: session.expiresAt }, status);
+  }
+
+  c.header("Set-Cookie", buildSessionCookie(session.token, c.env.COOKIE_SECURE === "true"));
+  return c.json({ user }, status);
 });
 
 authRoutes.post("/logout", requireAuth, requireCsrfForCookieAuth, async (c) => {
@@ -326,37 +548,70 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Too many failed attempts. Please try again later." }, 429);
   }
 
-  const parsed = await readBoundedJson(c.req.raw);
+  const parsed = await readBoundedJson(c.req.raw, MAX_OAUTH_BODY_BYTES);
   if (!parsed.ok) {
     return c.json({ error: parsed.error }, parsed.status);
   }
 
-  const validated = validatePasswordConfirmation(parsed.data);
+  const validated = validateDeleteAccountConfirmation(parsed.data);
   if (!validated.ok) {
     return c.json({ error: validated.error }, 400);
   }
 
-  const userRow = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?1")
+  const userRow = await c.env.DB.prepare(
+    "SELECT password_hash, avatar_key FROM users WHERE id = ?1"
+  )
     .bind(user.id)
-    .first<{ password_hash: string }>();
+    .first<{ password_hash: string; avatar_key: string | null }>();
 
   if (!userRow) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
-  const isPasswordValid = await verifyPassword(validated.password, userRow.password_hash);
-  if (!isPasswordValid) {
-    await rateLimiter.consume(
-      deleteLimitKey,
-      RATE_LIMITS.deleteEmailFailures.limit,
-      RATE_LIMITS.deleteEmailFailures.windowSeconds
+  if (validated.kind === "password") {
+    if (!hasPasswordHash(userRow.password_hash)) {
+      return c.json({ error: "Confirm account deletion with Google sign-in" }, 400);
+    }
+    const isPasswordValid = await verifyPassword(validated.password, userRow.password_hash);
+    if (!isPasswordValid) {
+      await rateLimiter.consume(
+        deleteLimitKey,
+        RATE_LIMITS.deleteEmailFailures.limit,
+        RATE_LIMITS.deleteEmailFailures.windowSeconds
+      );
+      return c.json({ error: "Invalid password" }, 401);
+    }
+  } else {
+    const verified = await verifyGoogleIdToken(
+      validated.googleIdToken,
+      c.env.GOOGLE_WEB_CLIENT_ID
     );
-    return c.json({ error: "Invalid password" }, 401);
-  }
+    if (!verified.ok) {
+      if (verified.code === "provider_unavailable") {
+        return c.json({ error: verified.error }, 503);
+      }
+      await rateLimiter.consume(
+        deleteLimitKey,
+        RATE_LIMITS.deleteEmailFailures.limit,
+        RATE_LIMITS.deleteEmailFailures.windowSeconds
+      );
+      return c.json({ error: verified.error }, 401);
+    }
 
-  const avatarRow = await c.env.DB.prepare("SELECT avatar_key FROM users WHERE id = ?1")
-    .bind(user.id)
-    .first<{ avatar_key: string | null }>();
+    const linkedIdentity = await c.env.DB.prepare(
+      "SELECT id FROM oauth_identities WHERE provider = 'google' AND provider_user_id = ?1 AND user_id = ?2"
+    )
+      .bind(verified.identity.sub, user.id)
+      .first<{ id: string }>();
+    if (!linkedIdentity) {
+      await rateLimiter.consume(
+        deleteLimitKey,
+        RATE_LIMITS.deleteEmailFailures.limit,
+        RATE_LIMITS.deleteEmailFailures.windowSeconds
+      );
+      return c.json({ error: "Google account does not match your signed-in account" }, 401);
+    }
+  }
 
   const { results: userConversations } = await c.env.DB.prepare(
     "SELECT id, user_a_id, user_b_id FROM conversations WHERE user_a_id = ?1 OR user_b_id = ?1"
@@ -370,11 +625,22 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     ).bind(user.id),
     c.env.DB.prepare("DELETE FROM notes WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
+    c.env.DB.prepare("DELETE FROM oauth_identities WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(user.id),
-    c.env.DB.prepare("DELETE FROM rate_limits WHERE key IN (?1, ?2)").bind(
+    c.env.DB.prepare(
+      "DELETE FROM rate_limits WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+    ).bind(
       deleteLimitKey,
-      loginLimitKey
+      loginLimitKey,
+      `reset:email:${emailHash}`,
+      `forgot:email:${emailHash}`,
+      `verify:user:${user.id}`,
+      `resend-verify:user:${user.id}`,
+      `profile:user:${user.id}`,
+      `avatar:user:${user.id}`,
+      `user-search:user:${user.id}`,
+      `direct-chat:user:${user.id}`
     ),
   ]);
 
@@ -394,8 +660,12 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
   }
   await Promise.allSettled([c.env.USER_INBOXES.getByName(user.id).purgeInbox()]);
 
-  if (avatarRow?.avatar_key) {
-    await c.env.AVATARS.delete(avatarRow.avatar_key);
+  if (userRow.avatar_key) {
+    try {
+      await c.env.AVATARS.delete(userRow.avatar_key);
+    } catch (error) {
+      logEmailFailure("avatar_delete_on_account_delete_failed", error);
+    }
   }
 
   if (c.get("authTransport") === "cookie") {

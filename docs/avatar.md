@@ -11,6 +11,7 @@ Users can upload a profile photo from **Profile → Profile details**. Without o
 - **API** (authenticated, cookie mutations also need the CSRF origin check):
   - `PUT /api/v1/avatar`: raw image body, max 256 KB. The format is detected from magic bytes (JPEG, PNG, WebP); the `Content-Type` header is ignored. Rate limited per user. Returns `{ user }`. The previous object is deleted.
   - `DELETE /api/v1/avatar`: removes the photo and its object. Returns `{ user }`.
+- **Google sign-in seed**: On initial Google sign-up or first account link (only when `users.avatar_key IS NULL`), `POST /api/v1/auth/google` performs a best-effort import of Google's `picture` claim (`*.googleusercontent.com` HTTPS allowlist, upgraded to `=s256-c`, max 256 KB, magic-byte validated) into R2 `AVATARS` so it is served from `assets.sisodev.com` and never overwrites custom uploads or intentional removals.
 - Deleting the account also deletes the stored photo.
 
 ## Client

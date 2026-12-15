@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 
+import { GoogleSignInButton } from '@/components/google-sign-in-button';
 import { AuthLegalNotice } from '@/components/legal-document';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
@@ -24,7 +25,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export default function SignInScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
-  const { signIn } = useSession();
+  const { signIn, signInWithGoogle } = useSession();
   const { notice } = useLocalSearchParams<{ notice?: string }>();
 
   const [email, setEmail] = useState('');
@@ -32,11 +33,31 @@ export default function SignInScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
 
+  const isBusy = isSubmitting || isGoogleSubmitting;
   const passwordInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
+  const handleGoogleIdToken = async (idToken: string) => {
+    if (isBusy) return;
+    setError(null);
+    setIsGoogleSubmitting(true);
+    try {
+      await signInWithGoogle(idToken);
+      router.replace('/');
+    } catch (err) {
+      if (err instanceof AuthApiError) {
+        setError(err.message);
+      } else {
+        setError('Something went wrong while signing in with Google. Please try again.');
+      }
+    } finally {
+      setIsGoogleSubmitting(false);
+    }
+  };
+
   const handleSubmit = async () => {
-    if (isSubmitting) return;
+    if (isBusy) return;
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
@@ -128,7 +149,7 @@ export default function SignInScreen() {
               textContentType="emailAddress"
               keyboardType="email-address"
               returnKeyType="next"
-              editable={!isSubmitting}
+              editable={!isBusy}
               onSubmitEditing={() => passwordInputRef.current?.focus()}
               accessibilityLabel="Email"
               style={[styles.input, { borderColor: theme.text, color: theme.text }]}
@@ -163,7 +184,7 @@ export default function SignInScreen() {
               autoComplete="current-password"
               textContentType="password"
               returnKeyType="done"
-              editable={!isSubmitting}
+              editable={!isBusy}
               onSubmitEditing={handleSubmit}
               accessibilityLabel="Password"
               style={[styles.input, { borderColor: theme.text, color: theme.text }]}
@@ -173,13 +194,13 @@ export default function SignInScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Sign in"
-            accessibilityState={{ disabled: isSubmitting, busy: isSubmitting }}
-            disabled={isSubmitting}
+            accessibilityState={{ disabled: isBusy, busy: isSubmitting }}
+            disabled={isBusy}
             onPress={handleSubmit}
             style={({ pressed }) => [
               styles.submitButton,
               { backgroundColor: theme.text, borderColor: theme.text },
-              (pressed || isSubmitting) && styles.pressed,
+              (pressed || isBusy) && styles.pressed,
             ]}>
             {isSubmitting ? (
               <ActivityIndicator color={theme.background} />
@@ -189,6 +210,22 @@ export default function SignInScreen() {
               </ThemedText>
             )}
           </Pressable>
+
+          <View style={styles.divider}>
+            <View style={[styles.dividerLine, { backgroundColor: theme.backgroundSelected }]} />
+            <ThemedText type="small" themeColor="textSecondary">
+              or
+            </ThemedText>
+            <View style={[styles.dividerLine, { backgroundColor: theme.backgroundSelected }]} />
+          </View>
+
+          <GoogleSignInButton
+            webText="signin_with"
+            disabled={isSubmitting}
+            loading={isGoogleSubmitting}
+            onIdToken={handleGoogleIdToken}
+            onError={setError}
+          />
         </View>
 
         <View style={styles.footer}>
@@ -291,6 +328,16 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.7,
+  },
+  divider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    marginVertical: Spacing.one,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
   },
   footer: {
     flexDirection: 'row',

@@ -51,6 +51,7 @@ build-*.aab
 
 # Firebase
 config/firebase/
+siso-client/config/firebase/
 
 # Cloudflare
 .cloudflare/

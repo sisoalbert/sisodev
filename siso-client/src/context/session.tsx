@@ -12,9 +12,11 @@ import { useStorageState } from '@/hooks/use-storage-state';
 import {
   AuthApiError,
   type AuthUser,
+  deleteAccountWithGoogle as deleteAccountWithGoogleRequest,
   deleteAccountWithPassword,
   fetchCurrentUser,
   loginWithEmail,
+  loginWithGoogle,
   logoutAllSessions,
   logoutSession,
   registerWithEmail,
@@ -24,6 +26,7 @@ import {
   uploadAvatar as uploadAvatarRequest,
   verifyEmailWithCode,
 } from '@/lib/auth-api';
+import { revokeGoogleAccess, signOutGoogle } from '@/lib/google-auth';
 
 const SESSION_STORAGE_KEY = 'siso_session';
 
@@ -37,10 +40,12 @@ type AuthContextValue = {
   user: AuthUser | null;
   isLoading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signInWithGoogle: (idToken: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
   deleteAccount: (password: string) => Promise<void>;
+  deleteAccountWithGoogle: (googleIdToken: string) => Promise<void>;
   verifyEmail: (code: string) => Promise<void>;
   resendVerification: () => Promise<void>;
   /** Changes the username (every account has one) and refreshes the cached user. */
@@ -104,6 +109,15 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [setSession]
   );
 
+  const signInWithGoogle = useCallback(
+    async (idToken: string) => {
+      const result = await loginWithGoogle(idToken);
+      setVerified({ token: result.sessionToken, user: result.user });
+      setSession(result.sessionToken);
+    },
+    [setSession]
+  );
+
   const signUp = useCallback(
     async (email: string, password: string) => {
       const result = await registerWithEmail(email, password);
@@ -117,6 +131,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
     const activeToken = session;
     setVerified(null);
     setSession(null);
+    await signOutGoogle();
     if (activeToken) {
       try {
         await logoutSession(activeToken);
@@ -130,6 +145,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
     const activeToken = session;
     setVerified(null);
     setSession(null);
+    await signOutGoogle();
     if (activeToken) {
       try {
         await logoutAllSessions(activeToken);
@@ -144,11 +160,27 @@ export function SessionProvider({ children }: PropsWithChildren) {
       if (!session) {
         throw new AuthApiError('You must be signed in to delete your account.', 401);
       }
+      const userEmail = verified?.token === session ? verified.user?.email : undefined;
       await deleteAccountWithPassword(session, password);
+      await revokeGoogleAccess(userEmail);
       setVerified(null);
       setSession(null);
     },
-    [session, setSession]
+    [session, setSession, verified]
+  );
+
+  const deleteAccountWithGoogle = useCallback(
+    async (googleIdToken: string) => {
+      if (!session) {
+        throw new AuthApiError('You must be signed in to delete your account.', 401);
+      }
+      const userEmail = verified?.token === session ? verified.user?.email : undefined;
+      await deleteAccountWithGoogleRequest(session, googleIdToken);
+      await revokeGoogleAccess(userEmail);
+      setVerified(null);
+      setSession(null);
+    },
+    [session, setSession, verified]
   );
 
   const verifyEmail = useCallback(
@@ -202,10 +234,12 @@ export function SessionProvider({ children }: PropsWithChildren) {
       user,
       isLoading,
       signIn,
+      signInWithGoogle,
       signUp,
       signOut,
       signOutAll,
       deleteAccount,
+      deleteAccountWithGoogle,
       verifyEmail,
       resendVerification,
       updateUsername,
@@ -216,10 +250,12 @@ export function SessionProvider({ children }: PropsWithChildren) {
       user,
       isLoading,
       signIn,
+      signInWithGoogle,
       signUp,
       signOut,
       signOutAll,
       deleteAccount,
+      deleteAccountWithGoogle,
       verifyEmail,
       resendVerification,
       updateUsername,

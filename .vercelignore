@@ -44,3 +44,8 @@ coverage
 # EAS build files
 .eas
 eas-builds
+
+# Firebase native config files not needed for web
+siso-client/config/firebase
+GoogleService-Info.plist
+google-services.json
