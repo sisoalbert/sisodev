@@ -4,27 +4,21 @@ import { type GestureResponderEvent, PixelRatio, StyleSheet, View } from 'react-
 
 import type { NoteSketchPadProps } from '@/components/note-sketch-pad.types';
 import { SpenCanvasView } from '@/components/spen-canvas';
-import {
-  appendPoint,
-  newId,
-  PAGE_WIDTH,
-  PEN_WIDTH,
-  type Stroke,
-  type StrokePoint,
-  strokesHitBy,
-  strokesSvgUri,
-  toStrokePoint,
-} from '@/lib/canvas-note';
+import { useInkInput } from '@/hooks/use-ink-input';
+import { PAGE_WIDTH, type Stroke, type StrokePoint } from '@/lib/canvas-note';
+import { PEN_OPACITY, radiusAt, renderOrder, strokesSvgUri } from '@/lib/ink-render';
 import type { SpenCanvasPoint } from '@/lib/spen-types';
 
-export type { NoteSketchPadProps, SketchTool } from '@/components/note-sketch-pad.types';
+export type { Brush, EraserSettings, NoteSketchPadProps, SketchTool } from '@/components/note-sketch-pad.types';
 
 const TRANSPARENT = '#00000000';
-const EMPTY_SET: ReadonlySet<string> = new Set();
+const SELECTION_COLOR = '#2563EB';
 
 /**
- * Draws strokes as plain views, one rotated rounded bar per segment. Used for the stroke being
- * drawn and for strokes the page image does not show yet; it needs no native drawing module.
+ * Draws strokes as plain views, one rotated rounded bar per segment, as wide as the pen is at
+ * that point. Used for the stroke being drawn and for strokes the page image does not show yet;
+ * it needs no native drawing module. Translucent pens are drawn opaque inside a translucent
+ * group, so overlapping bars do not darken.
  */
 const SegmentInk = memo(function SegmentInk({
   strokes,
@@ -33,14 +27,17 @@ const SegmentInk = memo(function SegmentInk({
   strokes: readonly Stroke[];
   scale: number;
 }) {
-  const bars: ReactNode[] = [];
-  for (const stroke of strokes) {
-    const w = Math.max(0.75, stroke.width * scale);
+  const groups: ReactNode[] = [];
+  for (const stroke of renderOrder(strokes)) {
+    const bars: ReactNode[] = [];
     const { points } = stroke;
+    const widthAt = (p: number) =>
+      Math.max(0.75, (stroke.shape ? stroke.width / 2 : radiusAt(stroke, p)) * 2 * scale);
     if (points.length === 1) {
+      const w = widthAt(points[0][2]);
       bars.push(
         <View
-          key={`${stroke.id}-dot`}
+          key="dot"
           style={[
             styles.bar,
             {
@@ -54,9 +51,9 @@ const SegmentInk = memo(function SegmentInk({
           ]}
         />
       );
-      continue;
     }
     for (let i = 1; i < points.length; i += 1) {
+      const w = widthAt((points[i - 1][2] + points[i][2]) / 2);
       const x1 = points[i - 1][0] * scale;
       const y1 = points[i - 1][1] * scale;
       const x2 = points[i][0] * scale;
@@ -64,7 +61,7 @@ const SegmentInk = memo(function SegmentInk({
       const length = Math.hypot(x2 - x1, y2 - y1) + w; // + w: round ends overlap at the joints
       bars.push(
         <View
-          key={`${stroke.id}-${i}`}
+          key={i}
           style={[
             styles.bar,
             {
@@ -80,19 +77,51 @@ const SegmentInk = memo(function SegmentInk({
         />
       );
     }
+    const opacity = PEN_OPACITY[stroke.tool];
+    groups.push(
+      <View
+        key={stroke.id}
+        needsOffscreenAlphaCompositing={opacity < 1}
+        style={[StyleSheet.absoluteFill, { opacity }]}>
+        {bars}
+      </View>
+    );
   }
-  return bars;
+  return groups;
+});
+
+/** The lasso loop being drawn: small dots along it. */
+const LassoTrail = memo(function LassoTrail({ points, scale }: { points: readonly StrokePoint[]; scale: number }) {
+  const dots: ReactNode[] = [];
+  let travelled = Infinity;
+  for (let i = 0; i < points.length; i += 1) {
+    if (i > 0) {
+      travelled += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]) * scale;
+    }
+    if (travelled >= 6) {
+      travelled = 0;
+      dots.push(
+        <View
+          key={i}
+          style={[styles.lassoDot, { left: points[i][0] * scale - 1.5, top: points[i][1] * scale - 1.5 }]}
+        />
+      );
+    }
+  }
+  return dots;
 });
 
 /**
  * One page's ink on iOS and Android, built only from modules already in the app binary so it
  * ships over the air:
- * - Saved strokes render as one SVG image per page through `expo-image`. A hidden second image
- *   loads each new version and the visible one switches only once it is ready, so the ink never
- *   blinks. Strokes the visible image does not contain yet (or every stroke, if the image fails
- *   to load) are drawn with `SegmentInk`.
+ * - Saved strokes render as one SVG image per page through `expo-image` (pressure outlines from
+ *   `ink-render.ts`). A hidden second image loads each new version and the visible one switches
+ *   only once it is ready, so the ink never blinks. Strokes the visible image does not contain
+ *   yet (or every stroke, if the image fails to load) are drawn with `SegmentInk`.
+ * - A lasso selection is drawn as its own image, so dragging it only moves that image.
  * - Input comes from the native S Pen canvas (`engine === 'spen'`: stylus only, fingers scroll)
- *   or the touch responder (`engine === 'touch'`: a finger or Apple Pencil draws).
+ *   or the touch responder (`engine === 'touch'`: a finger or Apple Pencil draws), through the
+ *   shared `useInkInput` controller.
  * The web build uses `note-sketch-pad.web.tsx` (an HTML canvas) instead.
  */
 export function NoteSketchPad({
@@ -100,99 +129,68 @@ export function NoteSketchPad({
   width,
   height,
   tool,
-  color,
+  brush,
+  eraser,
+  autoShape,
   engine,
-  onStrokeComplete,
-  onErase,
+  selection,
+  onInkEdit,
+  onSelect,
   onActivate,
+  onPanScroll,
 }: NoteSketchPadProps) {
   const scale = width / PAGE_WIDTH;
-  const [livePoints, setLivePoints] = useState<StrokePoint[] | null>(null);
-  const [erased, setErased] = useState<ReadonlySet<string>>(EMPTY_SET);
   const [clearToken, setClearToken] = useState(0);
   const [shown, setShown] = useState<{ uri: string; ids: ReadonlySet<string> } | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
-  const pointsRef = useRef<StrokePoint[]>([]);
-  const erasedRef = useRef<Set<string>>(new Set());
   const offsetRef = useRef({ x: 0, y: 0 });
-  const gestureToolRef = useRef<'pen' | 'eraser' | null>(null);
+  /** Set while two fingers scroll the list instead of drawing. */
+  const panRef = useRef<{ startY: number } | null>(null);
 
-  const visible = useMemo(
-    () => (erased.size === 0 ? strokes : strokes.filter((stroke) => !erased.has(stroke.id))),
-    [strokes, erased]
-  );
-  const heightUnits = scale > 0 ? Math.ceil(height / scale) : 0;
-  const pending = useMemo(
-    () =>
-      visible.length === 0 || heightUnits === 0
-        ? null
-        : { uri: strokesSvgUri(visible, heightUnits), ids: new Set(visible.map((s) => s.id)) },
-    [visible, heightUnits]
-  );
-  const unrendered = useMemo(
-    () => (imageFailed ? visible : visible.filter((stroke) => !shown?.ids.has(stroke.id))),
-    [visible, shown, imageFailed]
-  );
+  const { begin, move, end, cancel, preview, visible, selectedStrokes, selectionBox } = useInkInput({
+    strokes,
+    width,
+    tool,
+    brush,
+    eraser,
+    autoShape,
+    selection,
+    onInkEdit,
+    onSelect,
+    onActivate,
+    nativeLiveInk: engine === 'spen',
+  });
 
-  const begin = useCallback(
-    (x: number, y: number, pressure: number, eraserTip: boolean) => {
-      onActivate?.();
-      const mode = eraserTip ? 'eraser' : tool;
-      gestureToolRef.current = mode;
-      if (mode === 'pen') {
-        pointsRef.current = [toStrokePoint(x, y, pressure, width)];
-        if (engine !== 'spen') {
-          setLivePoints([...pointsRef.current]);
-        }
-      } else if (mode === 'eraser') {
-        erasedRef.current = new Set();
-        const [ux, uy] = toStrokePoint(x, y, pressure, width);
-        const hits = strokesHitBy(strokes, ux, uy, erasedRef.current);
-        if (hits.length > 0) {
-          hits.forEach((id) => erasedRef.current.add(id));
-          setErased(new Set(erasedRef.current));
-        }
-      }
-    },
-    [tool, width, engine, strokes, onActivate]
-  );
-
-  const move = useCallback(
-    (x: number, y: number, pressure: number) => {
-      const mode = gestureToolRef.current;
-      const point = toStrokePoint(x, y, pressure, width);
-      if (mode === 'pen') {
-        if (appendPoint(pointsRef.current, point) && engine !== 'spen') {
-          setLivePoints([...pointsRef.current]);
-        }
-      } else if (mode === 'eraser') {
-        const hits = strokesHitBy(strokes, point[0], point[1], erasedRef.current);
-        if (hits.length > 0) {
-          hits.forEach((id) => erasedRef.current.add(id));
-          setErased(new Set(erasedRef.current));
-        }
-      }
-    },
-    [width, engine, strokes]
-  );
-
-  const end = useCallback(() => {
-    const mode = gestureToolRef.current;
-    gestureToolRef.current = null;
-    if (mode === 'pen' && pointsRef.current.length > 0) {
-      onStrokeComplete?.({ id: newId(), color, width: PEN_WIDTH, points: pointsRef.current });
-    } else if (mode === 'eraser' && erasedRef.current.size > 0) {
-      onErase?.(erasedRef.current);
-    }
-    pointsRef.current = [];
-    erasedRef.current = new Set();
-    setLivePoints(null);
-    setErased(EMPTY_SET);
+  const handleEnd = useCallback(() => {
+    end();
     if (engine === 'spen') {
       // The committed stroke now renders from the document; drop the native canvas's live copy.
       setClearToken((token) => token + 1);
     }
-  }, [color, engine, onStrokeComplete, onErase]);
+  }, [end, engine]);
+
+  /** Everything except the selection, which has its own layer. */
+  const base = useMemo(
+    () => (selection && selection.size > 0 ? visible.filter((stroke) => !selection.has(stroke.id)) : visible),
+    [visible, selection]
+  );
+  const heightUnits = scale > 0 ? Math.ceil(height / scale) : 0;
+  const pending = useMemo(
+    () =>
+      base.length === 0 || heightUnits === 0
+        ? null
+        : { uri: strokesSvgUri(base, heightUnits), ids: new Set(base.map((s) => s.id)) },
+    [base, heightUnits]
+  );
+  const unrendered = useMemo(
+    () => (imageFailed ? base : base.filter((stroke) => !shown?.ids.has(stroke.id))),
+    [base, shown, imageFailed]
+  );
+  const selectionUri = useMemo(
+    () => (selectedStrokes.length > 0 && heightUnits > 0 ? strokesSvgUri(selectedStrokes, heightUnits) : null),
+    [selectedStrokes, heightUnits]
+  );
+  const liveStrokes = useMemo(() => (preview.live ? [preview.live] : []), [preview.live]);
 
   // --- S Pen input (native canvas, coordinates in physical pixels) ---
   const handleSpenDraw = useCallback(
@@ -209,39 +207,77 @@ export function NoteSketchPad({
           break;
         default:
           move(x, y, point.pressure);
-          end();
+          handleEnd();
       }
     },
-    [begin, move, end]
+    [begin, move, handleEnd]
   );
 
   // --- Touch input (finger or Apple Pencil) ---
   const pressureOf = (event: GestureResponderEvent) =>
     (event.nativeEvent as { force?: number }).force ?? 0.5;
 
+  const averageY = (event: GestureResponderEvent) => {
+    const { touches } = event.nativeEvent;
+    return touches.reduce((sum, touch) => sum + touch.pageY, 0) / Math.max(1, touches.length);
+  };
+
+  /** Two fingers on the page scroll the list (when it cannot scroll by itself). */
+  const startPan = useCallback(
+    (event: GestureResponderEvent) => {
+      panRef.current = { startY: averageY(event) };
+      onPanScroll?.('start', 0);
+    },
+    [onPanScroll]
+  );
+
   const handleGrant = useCallback(
     (event: GestureResponderEvent) => {
-      const { pageX, pageY, locationX, locationY } = event.nativeEvent;
+      const { pageX, pageY, locationX, locationY, touches } = event.nativeEvent;
       offsetRef.current = { x: pageX - locationX, y: pageY - locationY };
-      begin(locationX, locationY, pressureOf(event), false);
+      if (onPanScroll && touches.length >= 2) {
+        onActivate?.();
+        startPan(event);
+        return;
+      }
+      begin(locationX, locationY, pressureOf(event));
     },
-    [begin]
+    [begin, onActivate, onPanScroll, startPan]
   );
 
   const handleMove = useCallback(
     (event: GestureResponderEvent) => {
+      if (onPanScroll && event.nativeEvent.touches.length >= 2) {
+        if (!panRef.current) {
+          cancel(); // The first finger's stroke was the start of a scroll, not ink.
+          startPan(event);
+        }
+        onPanScroll('move', averageY(event) - (panRef.current?.startY ?? 0));
+        return;
+      }
+      if (panRef.current) {
+        return; // One finger left after a scroll: wait for it to lift.
+      }
       const { pageX, pageY } = event.nativeEvent;
       move(pageX - offsetRef.current.x, pageY - offsetRef.current.y, pressureOf(event));
     },
-    [move]
+    [move, cancel, onPanScroll, startPan]
   );
 
-  const penWidthPx = PEN_WIDTH * scale;
+  const handleTouchEnd = useCallback(() => {
+    if (panRef.current) {
+      panRef.current = null;
+      onPanScroll?.('end', 0);
+      return;
+    }
+    handleEnd();
+  }, [handleEnd, onPanScroll]);
+
   const interactive = tool !== null;
-  const liveStroke = useMemo<Stroke[]>(
-    () => (livePoints ? [{ id: 'live', color, width: PEN_WIDTH, points: livePoints }] : []),
-    [livePoints, color]
-  );
+  // The S Pen canvas draws the live line itself: the pen's colour, or nothing for the other tools.
+  const spenInk = tool === 'pen' && brush.tool !== 'highlighter' ? brush.color : TRANSPARENT;
+  const spenWidth = brush.width * scale * PixelRatio.get();
+  const offset = preview.offset ?? { dx: 0, dy: 0 };
 
   return (
     <View
@@ -249,7 +285,7 @@ export function NoteSketchPad({
         StyleSheet.absoluteFill,
         { width, height, pointerEvents: interactive ? 'box-none' : 'none' },
       ]}>
-      {!imageFailed && shown && visible.length > 0 ? (
+      {!imageFailed && shown && base.length > 0 ? (
         <Image
           source={{ uri: shown.uri }}
           cachePolicy="memory"
@@ -273,15 +309,53 @@ export function NoteSketchPad({
 
       <View style={[StyleSheet.absoluteFill, styles.noTouch]}>
         <SegmentInk strokes={unrendered} scale={scale} />
-        <SegmentInk strokes={liveStroke} scale={scale} />
+        <SegmentInk strokes={liveStrokes} scale={scale} />
       </View>
+
+      {selectionBox ? (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            styles.noTouch,
+            { transform: [{ translateX: offset.dx * scale }, { translateY: offset.dy * scale }] },
+          ]}>
+          {selectionUri && !imageFailed ? (
+            <Image
+              source={{ uri: selectionUri }}
+              cachePolicy="memory"
+              contentFit="fill"
+              transition={null}
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <SegmentInk strokes={selectedStrokes} scale={scale} />
+          )}
+          <View
+            style={[
+              styles.selectionBox,
+              {
+                left: (selectionBox.minX - 8) * scale,
+                top: (selectionBox.minY - 8) * scale,
+                width: (selectionBox.maxX - selectionBox.minX + 16) * scale,
+                height: (selectionBox.maxY - selectionBox.minY + 16) * scale,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+
+      {preview.lasso ? (
+        <View style={[StyleSheet.absoluteFill, styles.noTouch]}>
+          <LassoTrail points={preview.lasso} scale={scale} />
+        </View>
+      ) : null}
 
       {interactive && engine === 'spen' ? (
         <SpenCanvasView
           style={[StyleSheet.absoluteFill, styles.transparent]}
-          inkColor={tool === 'eraser' ? TRANSPARENT : color}
-          minStrokeWidth={penWidthPx * PixelRatio.get()}
-          maxStrokeWidth={penWidthPx * PixelRatio.get()}
+          inkColor={spenInk}
+          minStrokeWidth={spenWidth * 0.6}
+          maxStrokeWidth={spenWidth}
           clearToken={clearToken}
           onDraw={handleSpenDraw}
         />
@@ -295,8 +369,8 @@ export function NoteSketchPad({
           onResponderTerminationRequest={() => false}
           onResponderGrant={handleGrant}
           onResponderMove={handleMove}
-          onResponderRelease={end}
-          onResponderTerminate={end}
+          onResponderRelease={handleTouchEnd}
+          onResponderTerminate={handleTouchEnd}
         />
       ) : null}
     </View>
@@ -316,5 +390,19 @@ const styles = StyleSheet.create({
   loader: {
     opacity: 0,
     pointerEvents: 'none',
+  },
+  selectionBox: {
+    position: 'absolute',
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: SELECTION_COLOR,
+    borderRadius: 4,
+  },
+  lassoDot: {
+    position: 'absolute',
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: SELECTION_COLOR,
   },
 });

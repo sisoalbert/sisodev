@@ -13,9 +13,13 @@ import {
   PAGE_PADDING,
   PAGE_WIDTH,
   type PageInsertPosition,
+  PEN_WIDTH,
   TEXT_FONT_SIZE,
   TEXT_LINE_HEIGHT,
 } from '@/lib/canvas-note';
+
+const THUMB_BRUSH = { tool: 'pen', color: PAPER_INK, width: PEN_WIDTH } as const;
+const THUMB_ERASER = { mode: 'stroke', size: 0 } as const;
 
 type Props = {
   visible: boolean;
@@ -119,8 +123,11 @@ export function PageSorterModal({
                       width={thumbWidth}
                       height={PAGE_HEIGHT * scale}
                       tool={null}
-                      color={PAPER_INK}
+                      brush={THUMB_BRUSH}
+                      eraser={THUMB_ERASER}
+                      autoShape={false}
                       engine={engine}
+                      selection={null}
                     />
                   </Pressable>
                   <View style={styles.cellFooter}>

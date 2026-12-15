@@ -1,5 +1,6 @@
-import { type ComponentRef, type Ref, useImperativeHandle, useRef, useState } from 'react';
+import { type ComponentRef, type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import {
+  type GestureResponderEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Pressable,
@@ -7,15 +8,17 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  View,
 } from 'react-native';
 
 import { NoteIcon } from '@/components/notes/note-icons';
+import type { Brush, EraserSettings, PanScrollPhase } from '@/components/note-sketch-pad.types';
 import { NotePageCard } from '@/components/notes/note-page-card';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
-import type { NotePage, PageInsertPosition, Stroke } from '@/lib/canvas-note';
+import type { InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
 
 export const WORKSPACE_LIGHT = '#E6E7E9';
 export const WORKSPACE_DARK = '#1C1D20';
@@ -33,7 +36,11 @@ type Props = {
   pages: NotePage[];
   activePageId: string | null;
   tool: NoteTool;
-  color: string;
+  brush: Brush;
+  eraser: EraserSettings;
+  autoShape: boolean;
+  /** The lasso selection: its page and stroke ids. */
+  selection: { pageId: string; ids: ReadonlySet<string> } | null;
   readMode: boolean;
   engine: NoteEngine;
   canAddPage: boolean;
@@ -41,8 +48,8 @@ type Props = {
   onAddPage: (position: PageInsertPosition) => void;
   onActivePageChange: (pageId: string) => void;
   onTextChange: (pageId: string, text: string) => void;
-  onStrokeComplete: (pageId: string, stroke: Stroke) => void;
-  onErase: (pageId: string, strokeIds: ReadonlySet<string>) => void;
+  onInkEdit: (pageId: string, edit: InkEdit) => void;
+  onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
 };
 
 /**
@@ -54,7 +61,10 @@ export function NotePageList({
   pages,
   activePageId,
   tool,
-  color,
+  brush,
+  eraser,
+  autoShape,
+  selection,
   readMode,
   engine,
   canAddPage,
@@ -62,8 +72,8 @@ export function NotePageList({
   onAddPage,
   onActivePageChange,
   onTextChange,
-  onStrokeComplete,
-  onErase,
+  onInkEdit,
+  onSelect,
 }: Props) {
   const scheme = useColorScheme();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -71,7 +81,36 @@ export function NotePageList({
   const inputs = useRef(new Map<string, ComponentRef<typeof TextInput>>());
   const pendingScroll = useRef<string | null>(null);
   const viewportHeight = useRef(0);
+  const contentHeight = useRef(0);
+  const scrollY = useRef(0);
+  const panStart = useRef({ offset: 0, pageY: 0 });
   const [viewportWidth, setViewportWidth] = useState(0);
+
+  /**
+   * While a drawing tool is in hand on a touch screen, a finger on a page draws, so the list
+   * does not scroll by itself (iOS and Android would otherwise take vertical strokes as a
+   * scroll). Two fingers on a page, or one finger on the grey margins, scroll it instead.
+   * The S Pen surface keeps native scrolling: only the pen draws there.
+   */
+  const drawing = !readMode && tool !== 'keyboard' && engine === 'touch';
+
+  /** Scrolls by a drag: `start` remembers the offset, `move` follows the total distance. */
+  const panScroll = useCallback((phase: PanScrollPhase, dy: number) => {
+    if (phase === 'start') {
+      panStart.current.offset = scrollY.current;
+    } else if (phase === 'move') {
+      const max = Math.max(0, contentHeight.current - viewportHeight.current);
+      const y = Math.min(max, Math.max(0, panStart.current.offset - dy));
+      scrollRef.current?.scrollTo({ y, animated: false });
+    }
+  }, []);
+
+  const marginGrant = (event: GestureResponderEvent) => {
+    panStart.current.pageY = event.nativeEvent.pageY;
+    panScroll('start', 0);
+  };
+  const marginMove = (event: GestureResponderEvent) =>
+    panScroll('move', event.nativeEvent.pageY - panStart.current.pageY);
 
   const gutter = viewportWidth < 600 ? Spacing.three : Spacing.five;
   const pageWidth = Math.max(0, Math.min(MAX_PAGE_WIDTH, viewportWidth - gutter * 2));
@@ -93,6 +132,7 @@ export function NotePageList({
   }));
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollY.current = event.nativeEvent.contentOffset.y;
     const center = event.nativeEvent.contentOffset.y + viewportHeight.current / 2;
     let closest: string | null = null;
     let best = Infinity;
@@ -133,15 +173,26 @@ export function NotePageList({
       ref={scrollRef}
       style={[styles.workspace, { backgroundColor: workspace }]}
       keyboardShouldPersistTaps="handled"
-      scrollEventThrottle={64}
+      scrollEnabled={!drawing}
+      scrollEventThrottle={16}
       onScroll={handleScroll}
+      onContentSizeChange={(_, height) => {
+        contentHeight.current = height;
+      }}
       onLayout={(event) => {
         viewportHeight.current = event.nativeEvent.layout.height;
         setViewportWidth(event.nativeEvent.layout.width);
       }}
-      contentContainerStyle={[styles.content, { paddingBottom: Spacing.five + bottomInset }]}>
+      contentContainerStyle={styles.contentContainer}>
       {pageWidth > 0 ? (
-        <>
+        // Touches that no page or button takes (the grey margins) scroll the list while drawing.
+        <View
+          style={[styles.content, { paddingBottom: Spacing.five + bottomInset }]}
+          onStartShouldSetResponder={() => drawing}
+          onMoveShouldSetResponder={() => drawing}
+          onResponderTerminationRequest={() => false}
+          onResponderGrant={marginGrant}
+          onResponderMove={marginMove}>
           {addPill('top')}
           {pages.map((page, index) => (
             <NotePageCard
@@ -151,7 +202,10 @@ export function NotePageList({
               total={pages.length}
               width={pageWidth}
               tool={tool}
-              color={color}
+              brush={brush}
+              eraser={eraser}
+              autoShape={autoShape}
+              selection={selection?.pageId === page.id ? selection.ids : null}
               readMode={readMode}
               engine={engine}
               active={page.id === activePageId}
@@ -163,8 +217,9 @@ export function NotePageList({
                 }
               }}
               onTextChange={onTextChange}
-              onStrokeComplete={onStrokeComplete}
-              onErase={onErase}
+              onInkEdit={onInkEdit}
+              onSelect={onSelect}
+              onPanScroll={drawing ? panScroll : undefined}
               onActivate={onActivePageChange}
               onLayout={(pageId, event) => {
                 const { y, height } = event.nativeEvent.layout;
@@ -176,7 +231,7 @@ export function NotePageList({
             />
           ))}
           {addPill('bottom')}
-        </>
+        </View>
       ) : null}
     </ScrollView>
   );
@@ -186,7 +241,11 @@ const styles = StyleSheet.create({
   workspace: {
     flex: 1,
   },
+  contentContainer: {
+    flexGrow: 1,
+  },
   content: {
+    flexGrow: 1,
     alignItems: 'center',
     paddingTop: Spacing.four,
     gap: PAGE_GAP,

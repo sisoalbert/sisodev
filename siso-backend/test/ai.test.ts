@@ -246,4 +246,69 @@ describe("ai routes", () => {
     expect(res.status).toBe(429);
     expect(counter.calls).toBe(1);
   });
+  // A 1x1 white 1-bit PNG.
+  const PNG =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVR4AWNgAAAAAgABc3UBGAAAAABJRU5ErkJggg==";
+
+  function handwriting(token: string | null, body: unknown): Promise<Response> {
+    return SELF.fetch(`${AI}/handwriting`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it("transcribes handwriting images with a vision message", async () => {
+    const token = await register("ai-handwriting@example.com");
+    let sent: { model?: string; messages?: Array<{ role: string; content: unknown }> } | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== OPENROUTER_API_URL) {
+        return realFetch(input, init);
+      }
+      sent = JSON.parse(String(init?.body)) as typeof sent;
+      return new Response(
+        JSON.stringify({
+          model: "vision/model:free",
+          choices: [{ message: { content: "```\nBuy milk\nCall Sam\n```" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const res = await handwriting(token, { image: PNG });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "Buy milk\nCall Sam", model: "vision/model:free" });
+    expect(sent?.model).toBe(OPENROUTER_FREE_MODEL);
+    expect(sent?.messages?.at(-1)?.content).toEqual([
+      { type: "text", text: "Transcribe this handwriting." },
+      { type: "image_url", image_url: { url: PNG } },
+    ]);
+  });
+
+  it("validates handwriting requests", async () => {
+    expect((await handwriting(null, { image: PNG })).status).toBe(401);
+
+    const token = await register("ai-handwriting-bad@example.com");
+    expect((await handwriting(token, {})).status).toBe(400);
+    expect((await handwriting(token, { image: "data:image/jpeg;base64,/9j/4AAQ" })).status).toBe(400);
+    expect((await handwriting(token, { image: "data:image/png;base64,not base64!" })).status).toBe(400);
+    expect((await handwriting(token, { image: "data:image/png;base64,QUJD" })).status).toBe(400);
+    const tooLarge = `data:image/png;base64,iVBORw0KGgo${"A".repeat(300_001)}`;
+    expect((await handwriting(token, { image: tooLarge })).status).toBe(400);
+    const overBody = `data:image/png;base64,iVBORw0KGgo${"A".repeat(400_000)}`;
+    expect((await handwriting(token, { image: overBody })).status).toBe(413);
+  });
+
+  it("reports a handwriting failure when the model returns nothing", async () => {
+    const token = await register("ai-handwriting-empty@example.com");
+    const counter = mockOpenRouter([json({ model: "m", choices: [{ message: { content: "  " } }] })]);
+    const res = await handwriting(token, { image: PNG });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "AI provider returned no text" });
+    expect(counter.calls).toBe(2);
+  });
 });

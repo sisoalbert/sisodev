@@ -4,7 +4,7 @@ import type { NoteFormat } from '@/lib/canvas-note';
 export type { NoteFormat } from '@/lib/canvas-note';
 
 export const MAX_NOTE_TITLE_LENGTH = 120;
-/** Server limit on `content`. A `canvas_v1` document counts its JSON, strokes included. */
+/** Server limit on `content`. A canvas document counts its JSON, strokes included. */
 export const MAX_NOTE_CONTENT_LENGTH = 250_000;
 /** Plain text the summary endpoint accepts. */
 export const MAX_SUMMARY_INPUT_LENGTH = 50_000;

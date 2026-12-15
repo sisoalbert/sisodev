@@ -1,23 +1,29 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { INK_COLORS } from '@/lib/canvas-note';
 
-export type NoteTool = 'keyboard' | 'pen' | 'eraser';
+export type NoteTool = 'keyboard' | 'pen' | 'highlighter' | 'eraser' | 'lasso';
 export type NoteToolbarOrientation = 'vertical' | 'horizontal';
+
+/** Tools with a settings sheet (tap the tool again, or long-press it). */
+export type ConfigurableTool = 'pen' | 'highlighter' | 'eraser';
 
 export const SIDE_TOOLBAR_WIDTH = 48;
 
 type Props = {
   tool: NoteTool;
+  /** The pen's colour (or the highlighter's, while it is the tool). */
   color: string;
+  /** Quick colours for the current pen. */
+  swatches: readonly { label: string; value: string }[];
   canUndo: boolean;
   canRedo: boolean;
   orientation?: NoteToolbarOrientation;
   onToolChange: (tool: NoteTool) => void;
   onColorChange: (color: string) => void;
+  onOpenSettings: (tool: ConfigurableTool) => void;
   onUndo: () => void;
   onRedo: () => void;
 };
@@ -25,18 +31,29 @@ type Props = {
 const TOOLS: { tool: NoteTool; icon: NoteIconName; label: string }[] = [
   { tool: 'keyboard', icon: 'keyboard', label: 'Keyboard' },
   { tool: 'pen', icon: 'pen', label: 'Pen' },
+  { tool: 'highlighter', icon: 'highlighter', label: 'Highlighter' },
   { tool: 'eraser', icon: 'eraser', label: 'Eraser' },
+  { tool: 'lasso', icon: 'lasso', label: 'Lasso select' },
 ];
 
-/** The docked MVP tool palette (right edge on wide screens, top bar below the header on mobile): tools, three inks, undo and redo. */
+const isConfigurable = (tool: NoteTool): tool is ConfigurableTool =>
+  tool === 'pen' || tool === 'highlighter' || tool === 'eraser';
+
+/**
+ * The docked tool palette (right edge on wide screens, a scrolling bar below the header on
+ * phones): tools, quick colours, undo and redo. Tapping the selected pen, highlighter or eraser
+ * again opens its settings, as in Samsung Notes.
+ */
 export function NoteSideToolbar({
   tool,
   color,
+  swatches,
   canUndo,
   canRedo,
   orientation = 'vertical',
   onToolChange,
   onColorChange,
+  onOpenSettings,
   onUndo,
   onRedo,
 }: Props) {
@@ -45,32 +62,43 @@ export function NoteSideToolbar({
   const groupStyle = isHorizontal ? styles.groupHorizontal : styles.group;
   const dividerStyle = isHorizontal ? styles.dividerHorizontal : styles.divider;
 
-  return (
-    <View
-      style={[
-        isHorizontal ? styles.barHorizontal : styles.bar,
-        {
-          backgroundColor: theme.background,
-          borderLeftColor: theme.backgroundSelected,
-          borderBottomColor: theme.backgroundSelected,
-        },
-      ]}>
+  const content = (
+    <>
       <View accessibilityRole="radiogroup" accessibilityLabel="Tool" style={groupStyle}>
         {TOOLS.map((item) => {
           const selected = item.tool === tool;
+          const configurable = isConfigurable(item.tool);
           return (
             <Pressable
               key={item.tool}
               accessibilityRole="radio"
               accessibilityLabel={item.label}
+              accessibilityHint={configurable ? 'Tap again for settings' : undefined}
               accessibilityState={{ selected }}
-              onPress={() => onToolChange(item.tool)}
+              onPress={() => {
+                if (selected && isConfigurable(item.tool)) {
+                  onOpenSettings(item.tool);
+                } else {
+                  onToolChange(item.tool);
+                }
+              }}
+              onLongPress={
+                isConfigurable(item.tool)
+                  ? () => {
+                      onToolChange(item.tool);
+                      onOpenSettings(item.tool as ConfigurableTool);
+                    }
+                  : undefined
+              }
               style={({ pressed }) => [
                 styles.toolButton,
                 selected && { backgroundColor: theme.backgroundSelected },
                 pressed && styles.pressed,
               ]}>
               <NoteIcon name={item.icon} size={18} color={theme.text} />
+              {selected && configurable ? (
+                <View style={[styles.settingsDot, { backgroundColor: theme.textSecondary }]} />
+              ) : null}
             </Pressable>
           );
         })}
@@ -79,21 +107,20 @@ export function NoteSideToolbar({
       <View style={[dividerStyle, { backgroundColor: theme.backgroundSelected }]} />
 
       <View accessibilityRole="radiogroup" accessibilityLabel="Ink color" style={groupStyle}>
-        {INK_COLORS.map((ink) => {
-          const inkColor = ink.value;
-          const selected = inkColor === color;
+        {swatches.map((ink) => {
+          const selected = ink.value === color;
           return (
             <Pressable
-              key={inkColor}
+              key={ink.value}
               accessibilityRole="radio"
               accessibilityLabel={`${ink.label} ink`}
               accessibilityState={{ selected }}
-              onPress={() => onColorChange(inkColor)}
+              onPress={() => onColorChange(ink.value)}
               style={[
                 styles.swatchRing,
                 { borderColor: selected ? theme.textSecondary : 'transparent' },
               ]}>
-              <View style={[styles.swatch, { backgroundColor: inkColor }]} />
+              <View style={[styles.swatch, { backgroundColor: ink.value }]} />
             </Pressable>
           );
         })}
@@ -121,27 +148,54 @@ export function NoteSideToolbar({
           <NoteIcon name="redo" size={18} color={theme.text} />
         </Pressable>
       </View>
-    </View>
+    </>
+  );
+
+  if (isHorizontal) {
+    return (
+      <View style={[styles.barHorizontal, { backgroundColor: theme.background, borderBottomColor: theme.backgroundSelected }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.scrollContent}>
+          {content}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      style={[styles.bar, { backgroundColor: theme.background, borderLeftColor: theme.backgroundSelected }]}
+      contentContainerStyle={styles.barContent}
+      showsVerticalScrollIndicator={false}>
+      {content}
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   bar: {
     width: SIDE_TOOLBAR_WIDTH,
+    flex: 1,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+  },
+  barContent: {
     alignItems: 'center',
     paddingVertical: Spacing.three,
     gap: Spacing.two,
-    borderLeftWidth: StyleSheet.hairlineWidth,
   },
   barHorizontal: {
     width: '100%',
     height: SIDE_TOOLBAR_WIDTH,
-    flexDirection: 'row',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  scrollContent: {
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: Spacing.two,
     gap: Spacing.two,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   group: {
     alignItems: 'center',
@@ -158,6 +212,13 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  settingsDot: {
+    position: 'absolute',
+    bottom: 4,
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
   },
   swatchRing: {
     width: 30,

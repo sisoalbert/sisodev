@@ -1,20 +1,22 @@
 import { type ComponentRef, type Ref, useState } from 'react';
 import { type LayoutChangeEvent, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { NoteSketchPad } from '@/components/note-sketch-pad';
+import { type Brush, type EraserSettings, NoteSketchPad, type SketchTool } from '@/components/note-sketch-pad';
+import type { PanScrollPhase } from '@/components/note-sketch-pad.types';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import { Fonts, WebNoOutlineStyle } from '@/constants/theme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import {
+  type InkEdit,
   MAX_PAGE_TEXT_LENGTH,
   type NotePage,
   PAGE_HEIGHT,
   PAGE_PADDING,
   PAGE_WIDTH,
-  type Stroke,
   TEXT_FONT_SIZE,
   TEXT_LINE_HEIGHT,
 } from '@/lib/canvas-note';
+import { lowestInk } from '@/lib/ink-geometry';
 
 export const PAPER_COLOR = '#FFFFFF';
 export const PAPER_INK = '#111111';
@@ -26,29 +28,22 @@ type Props = {
   /** Page width in pixels. */
   width: number;
   tool: NoteTool;
-  color: string;
+  brush: Brush;
+  eraser: EraserSettings;
+  autoShape: boolean;
+  /** Lasso selection on this page, or `null`. */
+  selection: ReadonlySet<string> | null;
   readMode: boolean;
   engine: NoteEngine;
   active: boolean;
   inputRef?: Ref<ComponentRef<typeof TextInput>>;
   onTextChange: (pageId: string, text: string) => void;
-  onStrokeComplete: (pageId: string, stroke: Stroke) => void;
-  onErase: (pageId: string, strokeIds: ReadonlySet<string>) => void;
+  onInkEdit: (pageId: string, edit: InkEdit) => void;
+  onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
+  onPanScroll?: (phase: PanScrollPhase, dy: number) => void;
   onActivate: (pageId: string) => void;
   onLayout?: (pageId: string, event: LayoutChangeEvent) => void;
 };
-
-function lowestInk(strokes: readonly Stroke[]): number {
-  let max = 0;
-  for (const stroke of strokes) {
-    for (const point of stroke.points) {
-      if (point[1] > max) {
-        max = point[1];
-      }
-    }
-  }
-  return max;
-}
 
 /**
  * One sheet of paper: the keyboard text layer below, the ink layer on top, and a `n/N` counter.
@@ -61,14 +56,18 @@ export function NotePageCard({
   total,
   width,
   tool,
-  color,
+  brush,
+  eraser,
+  autoShape,
+  selection,
   readMode,
   engine,
   active,
   inputRef,
   onTextChange,
-  onStrokeComplete,
-  onErase,
+  onInkEdit,
+  onSelect,
+  onPanScroll,
   onActivate,
   onLayout,
 }: Props) {
@@ -81,7 +80,8 @@ export function NotePageCard({
   const height = Math.max(textHeight + padding * 2, (lowestInk(page.strokes) + PAGE_PADDING) * scale);
 
   const typing = tool === 'keyboard' && !readMode;
-  const inkTool = readMode || tool === 'keyboard' ? null : tool;
+  const inkTool: SketchTool | null =
+    readMode || tool === 'keyboard' ? null : tool === 'highlighter' ? 'pen' : tool;
 
   return (
     <View
@@ -125,10 +125,14 @@ export function NotePageCard({
         width={width}
         height={height}
         tool={inkTool}
-        color={color}
+        brush={brush}
+        eraser={eraser}
+        autoShape={autoShape}
         engine={engine}
-        onStrokeComplete={(stroke) => onStrokeComplete(page.id, stroke)}
-        onErase={(ids) => onErase(page.id, ids)}
+        selection={selection}
+        onInkEdit={(edit) => onInkEdit(page.id, edit)}
+        onSelect={(ids) => onSelect(page.id, ids)}
+        onPanScroll={onPanScroll}
         onActivate={() => onActivate(page.id)}
       />
 

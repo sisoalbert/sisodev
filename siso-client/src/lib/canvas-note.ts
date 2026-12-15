@@ -1,16 +1,26 @@
 /**
- * `canvas_v1`: the multi-page note document. One JSON payload holds every page's keyboard text
- * and pen strokes, so a note drawn with an S Pen on Android renders the same on web and iOS.
+ * The multi-page note document. One JSON payload holds every page's keyboard text and pen
+ * strokes, so a note drawn with an S Pen on Android renders the same on web and iOS.
  *
  * Coordinates are in page units, not pixels: a page is always `PAGE_WIDTH` units wide and at
  * least `PAGE_HEIGHT` tall (A4, 1 : 1.414). Each surface scales by `pixelWidth / PAGE_WIDTH`.
- * The server validates the same shape (`siso-backend/src/lib/validation.ts`).
+ *
+ * Two stored versions exist. `canvas_v1` keeps points as JSON `[x, y, pressure]` arrays and has
+ * one kind of pen. `canvas_v2` (written by this client) adds a pen type per stroke, an optional
+ * snapped shape, and encodes points compactly (`ink-encoding.ts`). Both load into the same
+ * in-memory `CanvasNotePayload`. The server validates both (`siso-backend/src/lib/canvas.ts`).
  */
 
+import { decodePoints, encodePoints } from '@/lib/ink-encoding';
 import { toPlainText } from '@/lib/rich-text';
 
-export const CANVAS_FORMAT = 'canvas_v1';
-export type NoteFormat = 'markdown' | typeof CANVAS_FORMAT;
+export const CANVAS_FORMAT = 'canvas_v2';
+export const LEGACY_CANVAS_FORMAT = 'canvas_v1';
+export type NoteFormat = 'markdown' | typeof LEGACY_CANVAS_FORMAT | typeof CANVAS_FORMAT;
+
+export function isCanvasFormat(format: NoteFormat | undefined): boolean {
+  return format === CANVAS_FORMAT || format === LEGACY_CANVAS_FORMAT;
+}
 
 export const PAGE_WIDTH = 1000;
 export const PAGE_HEIGHT = 1414;
@@ -24,29 +34,80 @@ export const MAX_PAGE_TEXT_LENGTH = 10_000;
 export const MAX_STROKES_PER_PAGE = 5_000;
 export const MAX_POINTS_PER_STROKE = 5_000;
 
+// ---------------------------------------------------------------------------------------------
+// Pens
+
+/** How a stroke is drawn. `highlighter` is translucent and sits under the other ink. */
+export type PenType = 'pen' | 'fountain' | 'pencil' | 'highlighter';
+export const PEN_TYPES: readonly PenType[] = ['pen', 'fountain', 'pencil', 'highlighter'];
+
+/** A stroke snapped to a clean shape by "Auto-fix shapes": drawn with an even width. */
+export type ShapeKind = 'line' | 'rectangle' | 'ellipse' | 'triangle';
+export const SHAPE_KINDS: readonly ShapeKind[] = ['line', 'rectangle', 'ellipse', 'triangle'];
+
+/** The quick swatches on the toolbar, cycled by the S Pen side button. */
 export const INK_COLORS = [
   { label: 'Black', value: '#111111' },
   { label: 'Red', value: '#E5252A' },
   { label: 'Green', value: '#22C55E' },
 ] as const;
-export type InkColor = (typeof INK_COLORS)[number]['value'];
 
-/** Pen width in page units (≈ 2 px on a 600 px wide page). */
+/** The full palette in the pen settings. */
+export const PEN_COLORS = [
+  { label: 'Black', value: '#111111' },
+  { label: 'Grey', value: '#6B7280' },
+  { label: 'Red', value: '#E5252A' },
+  { label: 'Orange', value: '#F97316' },
+  { label: 'Yellow', value: '#EAB308' },
+  { label: 'Green', value: '#22C55E' },
+  { label: 'Teal', value: '#14B8A6' },
+  { label: 'Blue', value: '#2563EB' },
+  { label: 'Purple', value: '#7C3AED' },
+  { label: 'Pink', value: '#EC4899' },
+] as const;
+
+export const HIGHLIGHTER_COLORS = [
+  { label: 'Yellow', value: '#FDE047' },
+  { label: 'Green', value: '#86EFAC' },
+  { label: 'Pink', value: '#F9A8D4' },
+  { label: 'Blue', value: '#93C5FD' },
+  { label: 'Orange', value: '#FDBA74' },
+] as const;
+
+/** Stroke widths offered for each pen, in page units (1000 to a page width). */
+export const PEN_SIZES: Record<PenType, readonly number[]> = {
+  pen: [2.5, 3.5, 5, 8, 12],
+  fountain: [3, 4.5, 6.5, 9, 13],
+  pencil: [2, 3, 4, 6, 9],
+  highlighter: [14, 20, 28, 36, 48],
+};
+
+/** Used for `canvas_v1` strokes, which had one pen of this width. */
 export const PEN_WIDTH = 3.5;
-/** How close (page units) the eraser must pass to a stroke to remove it. */
+
+/** Eraser reach in page units, per size step. */
+export const ERASER_SIZES = [10, 16, 28, 44, 64] as const;
+/** How close (page units) the stroke eraser must pass to a stroke to remove it. */
 export const ERASER_RADIUS = 16;
+
 /** Points closer than this to the previous one are dropped, which keeps payloads small. */
 const MIN_POINT_DISTANCE = 1.5;
+
+// ---------------------------------------------------------------------------------------------
+// Document
 
 /** `[x, y, pressure]`, x and y in page units (integers), pressure 0–1 (two decimals). */
 export type StrokePoint = [number, number, number];
 
 export interface Stroke {
   id: string;
-  /** One of `INK_COLORS` when drawn here; any `#RRGGBB` is accepted from storage. */
+  tool: PenType;
+  /** Any `#RRGGBB`. */
   color: string;
   width: number;
   points: StrokePoint[];
+  /** Set when the stroke was snapped to a shape; its points then trace that shape. */
+  shape?: ShapeKind;
 }
 
 export interface NotePage {
@@ -60,7 +121,7 @@ export interface NotePage {
 export type PageInsertPosition = 'top' | 'bottom';
 
 export interface CanvasNotePayload {
-  version: 1;
+  version: 2;
   insertDefault: PageInsertPosition;
   pages: NotePage[];
 }
@@ -74,7 +135,7 @@ export function createPage(text = ''): NotePage {
 }
 
 export function createEmptyDoc(insertDefault: PageInsertPosition = 'bottom'): CanvasNotePayload {
-  return { version: 1, insertDefault, pages: [createPage()] };
+  return { version: 2, insertDefault, pages: [createPage()] };
 }
 
 /** Splits long text at line breaks so each piece fits on one page. */
@@ -104,19 +165,34 @@ function isPoint(value: unknown): value is StrokePoint {
   );
 }
 
-function sanitizeStroke(value: unknown): Stroke | null {
+function sanitizeStroke(value: unknown, version: 1 | 2): Stroke | null {
   if (typeof value !== 'object' || value === null) {
     return null;
   }
-  const { id, color, width, points } = value as Record<string, unknown>;
+  const { id, tool, color, width, points, shape } = value as Record<string, unknown>;
   if (typeof id !== 'string' || typeof color !== 'string' || typeof width !== 'number') {
     return null;
   }
-  if (!Array.isArray(points)) {
+  let decoded: StrokePoint[] | null = null;
+  if (version === 1 && Array.isArray(points)) {
+    decoded = points.filter(isPoint);
+  } else if (version === 2 && typeof points === 'string') {
+    decoded = decodePoints(points);
+  }
+  if (!decoded || decoded.length === 0) {
     return null;
   }
-  const valid = points.filter(isPoint);
-  return valid.length > 0 ? { id, color, width, points: valid } : null;
+  const stroke: Stroke = {
+    id,
+    tool: PEN_TYPES.includes(tool as PenType) ? (tool as PenType) : 'pen',
+    color,
+    width,
+    points: decoded,
+  };
+  if (SHAPE_KINDS.includes(shape as ShapeKind)) {
+    stroke.shape = shape as ShapeKind;
+  }
+  return stroke;
 }
 
 function sanitizeDoc(value: unknown): CanvasNotePayload | null {
@@ -124,7 +200,8 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
     return null;
   }
   const record = value as Record<string, unknown>;
-  if (record.version !== 1 || !Array.isArray(record.pages)) {
+  const version = record.version;
+  if ((version !== 1 && version !== 2) || !Array.isArray(record.pages)) {
     return null;
   }
   const pages: NotePage[] = [];
@@ -137,12 +214,12 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
       id: typeof id === 'string' && id !== '' ? id : newId(),
       text: typeof text === 'string' ? text : '',
       strokes: Array.isArray(strokes)
-        ? strokes.map(sanitizeStroke).filter((s): s is Stroke => s !== null)
+        ? strokes.map((s) => sanitizeStroke(s, version)).filter((s): s is Stroke => s !== null)
         : [],
     });
   }
   return {
-    version: 1,
+    version: 2,
     insertDefault: record.insertDefault === 'top' ? 'top' : 'bottom',
     pages: pages.length > 0 ? pages : [createPage()],
   };
@@ -150,11 +227,12 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
 
 /**
  * Reads a stored note into a canvas document. Markdown notes (and anything unreadable) become
- * text pages, so older notes open in the canvas editor and are saved as `canvas_v1` on the
- * first edit. Markdown markers are kept as typed text, so nothing is lost.
+ * text pages, so older notes open in the canvas editor and are saved as `canvas_v2` on the
+ * first edit. Markdown markers are kept as typed text, so nothing is lost. `canvas_v1` notes
+ * load as they are and are rewritten as `canvas_v2` on their first edit.
  */
 export function parseNoteContent(content: string, format: NoteFormat | undefined): CanvasNotePayload {
-  if (format === CANVAS_FORMAT) {
+  if (isCanvasFormat(format)) {
     try {
       const doc = sanitizeDoc(JSON.parse(content));
       if (doc) {
@@ -164,11 +242,32 @@ export function parseNoteContent(content: string, format: NoteFormat | undefined
       // Fall through and keep the raw text visible rather than losing it.
     }
   }
-  return { version: 1, insertDefault: 'bottom', pages: splitIntoPages(content) };
+  return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content) };
 }
 
+/** The `canvas_v2` JSON for a document. */
 export function serializeDoc(doc: CanvasNotePayload): string {
-  return JSON.stringify(doc);
+  return JSON.stringify({
+    version: 2,
+    insertDefault: doc.insertDefault,
+    pages: doc.pages.map((page) => ({
+      id: page.id,
+      text: page.text,
+      strokes: page.strokes.map((stroke) => {
+        const stored: Record<string, unknown> = {
+          id: stroke.id,
+          tool: stroke.tool,
+          color: stroke.color,
+          width: Math.round(stroke.width * 100) / 100,
+          points: encodePoints(stroke.points),
+        };
+        if (stroke.shape) {
+          stored.shape = stroke.shape;
+        }
+        return stored;
+      }),
+    })),
+  });
 }
 
 /** All typed text, page by page: what the AI summary reads. */
@@ -187,9 +286,9 @@ export function isDocEmpty(doc: CanvasNotePayload): boolean {
   return doc.pages.every((page) => page.text.trim() === '' && page.strokes.length === 0);
 }
 
-/** Plain-text list preview for a note's stored content, in either format. */
+/** Plain-text list preview for a note's stored content, in any format. */
 export function notePreview(content: string, format: NoteFormat | undefined, length = 200): string {
-  if (format === CANVAS_FORMAT) {
+  if (isCanvasFormat(format)) {
     return parseNoteContent(content, format)
       .pages.map((page) => page.text.trim())
       .filter((text) => text !== '')
@@ -201,7 +300,7 @@ export function notePreview(content: string, format: NoteFormat | undefined, len
 
 /** Display text for a list preview. Markdown previews lose their markers; canvas ones are plain. */
 export function previewText(preview: string, format: NoteFormat | undefined): string {
-  return format === CANVAS_FORMAT ? preview.replace(/\s+/g, ' ').trim() : toPlainText(preview);
+  return isCanvasFormat(format) ? preview.replace(/\s+/g, ' ').trim() : toPlainText(preview);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -246,31 +345,56 @@ function updatePage(
   pageId: string,
   update: (page: NotePage) => NotePage
 ): CanvasNotePayload {
-  return {
-    ...doc,
-    pages: doc.pages.map((page) => (page.id === pageId ? update(page) : page)),
-  };
+  let changed = false;
+  const pages = doc.pages.map((page) => {
+    if (page.id !== pageId) {
+      return page;
+    }
+    const next = update(page);
+    changed = next !== page;
+    return next;
+  });
+  return changed ? { ...doc, pages } : doc;
 }
 
 export function setPageText(doc: CanvasNotePayload, pageId: string, text: string): CanvasNotePayload {
   return updatePage(doc, pageId, (page) => ({ ...page, text: text.slice(0, MAX_PAGE_TEXT_LENGTH) }));
 }
 
-export function addStroke(doc: CanvasNotePayload, pageId: string, stroke: Stroke): CanvasNotePayload {
-  return updatePage(doc, pageId, (page) =>
-    page.strokes.length >= MAX_STROKES_PER_PAGE ? page : { ...page, strokes: [...page.strokes, stroke] }
-  );
-}
+/**
+ * One change to a page's ink, from one gesture or one selection action (one undo step):
+ * `remove` these strokes, then `add` these (new strokes, or edited copies with new ids), and
+ * optionally replace the page text (handwriting converted to text).
+ */
+export type InkEdit = {
+  remove?: ReadonlySet<string>;
+  add?: readonly Stroke[];
+  /** Replaces strokes in place, keeping their order (move, recolour, straighten). */
+  replace?: ReadonlyMap<string, Stroke>;
+  text?: string;
+};
 
-export function removeStrokes(
-  doc: CanvasNotePayload,
-  pageId: string,
-  strokeIds: ReadonlySet<string>
-): CanvasNotePayload {
-  return updatePage(doc, pageId, (page) => ({
-    ...page,
-    strokes: page.strokes.filter((stroke) => !strokeIds.has(stroke.id)),
-  }));
+export function applyInkEdit(doc: CanvasNotePayload, pageId: string, edit: InkEdit): CanvasNotePayload {
+  return updatePage(doc, pageId, (page) => {
+    let strokes = page.strokes;
+    if (edit.replace && edit.replace.size > 0) {
+      strokes = strokes.map((stroke) => edit.replace?.get(stroke.id) ?? stroke);
+    }
+    if (edit.remove && edit.remove.size > 0) {
+      strokes = strokes.filter((stroke) => !edit.remove?.has(stroke.id));
+    }
+    if (edit.add && edit.add.length > 0) {
+      const room = MAX_STROKES_PER_PAGE - strokes.length;
+      if (room > 0) {
+        strokes = [...strokes, ...edit.add.slice(0, room)];
+      }
+    }
+    const text = edit.text === undefined ? page.text : edit.text.slice(0, MAX_PAGE_TEXT_LENGTH);
+    if (strokes === page.strokes && text === page.text) {
+      return page;
+    }
+    return { ...page, strokes, text };
+  });
 }
 
 export function setInsertDefault(
@@ -281,7 +405,7 @@ export function setInsertDefault(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Stroke geometry, shared by the web canvas and the native SVG renderer.
+// Input helpers, shared by the web canvas and the native surfaces.
 
 /** Converts a pixel position on a page of `pixelWidth` to a stored point. */
 export function toStrokePoint(
@@ -308,128 +432,7 @@ export function appendPoint(points: StrokePoint[], point: StrokePoint): boolean 
   return true;
 }
 
-function distanceToSegment(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSq = dx * dx + dy * dy;
-  const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-/** Stroke-level eraser: true when (x, y) in page units touches the stroke. */
-export function strokeHit(stroke: Stroke, x: number, y: number, radius = ERASER_RADIUS): boolean {
-  const reach = radius + stroke.width / 2;
-  const { points } = stroke;
-  if (points.length === 1) {
-    return Math.hypot(points[0][0] - x, points[0][1] - y) <= reach;
-  }
-  for (let i = 1; i < points.length; i += 1) {
-    const a = points[i - 1];
-    const b = points[i];
-    if (distanceToSegment(x, y, a[0], a[1], b[0], b[1]) <= reach) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function strokesHitBy(
-  strokes: readonly Stroke[],
-  x: number,
-  y: number,
-  skip: ReadonlySet<string>
-): string[] {
-  const hits: string[] = [];
-  for (const stroke of strokes) {
-    if (!skip.has(stroke.id) && strokeHit(stroke, x, y)) {
-      hits.push(stroke.id);
-    }
-  }
-  return hits;
-}
-
-const round = (n: number) => Math.round(n * 10) / 10;
-
-/**
- * SVG path data for a stroke scaled by `scale` (pixels per page unit), smoothed with quadratic
- * curves through segment midpoints. The web canvas traces the same curve.
- */
-export function strokePath(points: readonly StrokePoint[], scale: number): string {
-  if (points.length === 0) {
-    return '';
-  }
-  const [first] = points;
-  if (points.length === 1) {
-    // A dot: a zero-length line with round caps.
-    const x = round(first[0] * scale);
-    const y = round(first[1] * scale);
-    return `M${x} ${y}L${x + 0.1} ${y}`;
-  }
-  let d = `M${round(first[0] * scale)} ${round(first[1] * scale)}`;
-  for (let i = 1; i < points.length - 1; i += 1) {
-    const [x1, y1] = points[i];
-    const [x2, y2] = points[i + 1];
-    d += `Q${round(x1 * scale)} ${round(y1 * scale)} ${round(((x1 + x2) / 2) * scale)} ${round(((y1 + y2) / 2) * scale)}`;
-  }
-  const last = points[points.length - 1];
-  d += `L${round(last[0] * scale)} ${round(last[1] * scale)}`;
-  return d;
-}
-
 /** Height of a page in page units: A4, or taller when its text runs past the bottom. */
 export function pageHeightUnits(textHeightUnits: number): number {
   return Math.max(PAGE_HEIGHT, Math.ceil(textHeightUnits + PAGE_PADDING * 2));
-}
-
-// ---------------------------------------------------------------------------------------------
-// SVG image of a page's ink (native renders it with expo-image; no SVG native module needed).
-
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-/** Base64 of an ASCII string (SVG markup built here is always ASCII). */
-function base64Ascii(text: string): string {
-  const native = (globalThis as { btoa?: (data: string) => string }).btoa;
-  if (native) {
-    return native(text);
-  }
-  let out = '';
-  for (let i = 0; i < text.length; i += 3) {
-    const a = text.charCodeAt(i);
-    const b = i + 1 < text.length ? text.charCodeAt(i + 1) : NaN;
-    const c = i + 2 < text.length ? text.charCodeAt(i + 2) : NaN;
-    const n = (a << 16) | ((b || 0) << 8) | (c || 0);
-    out += BASE64[(n >> 18) & 63] + BASE64[(n >> 12) & 63];
-    out += Number.isNaN(b) ? '=' : BASE64[(n >> 6) & 63];
-    out += Number.isNaN(c) ? '=' : BASE64[n & 63];
-  }
-  return out;
-}
-
-const SAFE_COLOR = /^#[0-9a-fA-F]{6}$/;
-
-/**
- * A `data:` URI of an SVG with the given strokes, in page units (`viewBox` 1000 wide), so the
- * URI only changes when the ink changes, never with the screen size. Base64 because Android's
- * image loader only reads base64 data URIs.
- */
-export function strokesSvgUri(strokes: readonly Stroke[], heightUnits: number): string {
-  const height = Math.max(1, Math.ceil(heightUnits));
-  let paths = '';
-  for (const stroke of strokes) {
-    const color = SAFE_COLOR.test(stroke.color) ? stroke.color : '#111111';
-    const width = Math.max(0.5, Math.min(100, stroke.width));
-    paths += `<path d="${strokePath(stroke.points, 1)}" stroke="${color}" stroke-width="${width}"/>`;
-  }
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE_WIDTH}" height="${height}" ` +
-    `viewBox="0 0 ${PAGE_WIDTH} ${height}" preserveAspectRatio="none">` +
-    `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${paths}</g></svg>`;
-  return `data:image/svg+xml;base64,${base64Ascii(svg)}`;
 }

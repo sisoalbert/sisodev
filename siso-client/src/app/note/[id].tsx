@@ -1,5 +1,5 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,25 +12,33 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
-import { type NoteTool, NoteSideToolbar } from '@/components/notes/note-side-toolbar';
+import {
+  type ConfigurableTool,
+  type NoteTool,
+  NoteSideToolbar,
+} from '@/components/notes/note-side-toolbar';
+import { PenSettingsSheet } from '@/components/notes/pen-settings-sheet';
 import { PageSorterModal } from '@/components/notes/page-sorter-modal';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
-import { summariseNote } from '@/lib/ai-api';
+import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
 import {
   addPage,
-  addStroke,
+  applyInkEdit,
   CANVAS_FORMAT,
   type CanvasNotePayload,
   createEmptyDoc,
   createPage,
   docPlainText,
+  HIGHLIGHTER_COLORS,
+  type InkEdit,
   INK_COLORS,
   MAX_PAGES,
   movePage,
@@ -38,12 +46,12 @@ import {
   type PageInsertPosition,
   parseNoteContent,
   removePage,
-  removeStrokes,
   serializeDoc,
   setInsertDefault,
   setPageText,
-  type Stroke,
 } from '@/lib/canvas-note';
+import { strokesToPngDataUrl } from '@/lib/ink-raster';
+import { straightenStrokes } from '@/lib/ink-shapes';
 import {
   getNote,
   MAX_NOTE_CONTENT_LENGTH,
@@ -51,6 +59,12 @@ import {
   type NoteInput,
   updateNote,
 } from '@/lib/notes-api';
+import {
+  brushFor,
+  type PenSettings,
+  rememberedPenSettings,
+  rememberPenSettings,
+} from '@/lib/pen-settings';
 import { useNotesStore } from '@/store/notes-store';
 
 const AUTOSAVE_DELAY_MS = 700;
@@ -73,6 +87,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
 type HistoryEntry = { doc: CanvasNotePayload; pageId: string | null };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
 type ChangeKind = 'text' | 'edit' | 'setting';
+type Selection = { pageId: string; ids: ReadonlySet<string> };
 
 export default function NoteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -92,7 +107,10 @@ export default function NoteScreen() {
   const [activePageId, setActivePageId] = useState<string | null>(null);
   /** `null` until the user picks a tool: then the S Pen state decides (see `tool`). */
   const [toolChoice, setToolChoice] = useState<NoteTool | null>(null);
-  const [color, setColor] = useState<string>(INK_COLORS[0].value);
+  const [penSettings, setPenSettingsState] = useState<PenSettings>(rememberedPenSettings);
+  const [settingsTool, setSettingsTool] = useState<ConfigurableTool | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [isConverting, setIsConverting] = useState(false);
   const [readMode, setReadMode] = useState(false);
   const [sorterOpen, setSorterOpen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -117,13 +135,38 @@ export default function NoteScreen() {
     },
     // The S Pen side button cycles the ink, as in Samsung Notes.
     onPenButton: () =>
-      setColor((current) => {
-        const index = INK_COLORS.findIndex((ink) => ink.value === current);
-        return INK_COLORS[(index + 1) % INK_COLORS.length].value;
+      setPenSettingsState((current) => {
+        const index = INK_COLORS.findIndex((ink) => ink.value === current.pen.color);
+        const next = { ...current, pen: { ...current.pen, color: INK_COLORS[(index + 1) % INK_COLORS.length].value } };
+        rememberPenSettings(next);
+        return next;
       }),
   });
   const tool: NoteTool =
     toolChoice ?? (engine === 'spen' && spen.insertionState === 'detached' ? 'pen' : 'keyboard');
+  const isHighlighter = tool === 'highlighter';
+  const brush = useMemo(() => brushFor(penSettings, isHighlighter), [penSettings, isHighlighter]);
+  const eraser = useMemo(
+    () => ({ mode: penSettings.eraser.mode, size: penSettings.eraser.size }),
+    [penSettings.eraser.mode, penSettings.eraser.size]
+  );
+  const color = isHighlighter ? penSettings.highlighter.color : penSettings.pen.color;
+  const swatches = isHighlighter ? HIGHLIGHTER_COLORS.slice(0, 3) : INK_COLORS;
+
+  const setPenSettings = useCallback((next: PenSettings) => {
+    rememberPenSettings(next);
+    setPenSettingsState(next);
+  }, []);
+
+  /** The lasso selection, minus strokes that are gone (erased, undone); `null` when empty. */
+  const activeSelection = useMemo<Selection | null>(() => {
+    if (!selection || tool !== 'lasso') {
+      return null;
+    }
+    const page = doc.pages.find((p) => p.id === selection.pageId);
+    const ids = new Set(page?.strokes.filter((stroke) => selection.ids.has(stroke.id)).map((stroke) => stroke.id));
+    return ids.size > 0 ? { pageId: selection.pageId, ids } : null;
+  }, [selection, tool, doc]);
 
   useEffect(() => {
     if (!session || !id) {
@@ -323,16 +366,100 @@ export default function NoteScreen() {
     [change]
   );
 
-  const handleStrokeComplete = useCallback(
-    (pageId: string, stroke: Stroke) => change(pageId, (d) => addStroke(d, pageId, stroke), 'edit'),
+  const handleInkEdit = useCallback(
+    (pageId: string, edit: InkEdit) => change(pageId, (d) => applyInkEdit(d, pageId, edit), 'edit'),
     [change]
   );
 
-  const handleErase = useCallback(
-    (pageId: string, strokeIds: ReadonlySet<string>) =>
-      change(pageId, (d) => removeStrokes(d, pageId, strokeIds), 'edit'),
-    [change]
+  const handleSelect = useCallback((pageId: string, ids: ReadonlySet<string> | null) => {
+    setSelection(ids && ids.size > 0 ? { pageId, ids } : null);
+  }, []);
+
+  // --- Lasso selection actions ---
+
+  const selectedStrokes = useCallback(() => {
+    if (!activeSelection) {
+      return null;
+    }
+    const page = docRef.current.pages.find((p) => p.id === activeSelection.pageId);
+    return page ? { page, strokes: page.strokes.filter((stroke) => activeSelection.ids.has(stroke.id)) } : null;
+  }, [activeSelection]);
+
+  const handleDeleteSelection = useCallback(() => {
+    if (activeSelection) {
+      handleInkEdit(activeSelection.pageId, { remove: activeSelection.ids });
+      setSelection(null);
+    }
+  }, [activeSelection, handleInkEdit]);
+
+  const handleRecolorSelection = useCallback(
+    (next: string) => {
+      const picked = selectedStrokes();
+      if (picked) {
+        handleInkEdit(picked.page.id, {
+          replace: new Map(
+            picked.strokes
+              .filter((stroke) => stroke.tool !== 'highlighter')
+              .map((stroke) => [stroke.id, { ...stroke, color: next }])
+          ),
+        });
+      }
+    },
+    [selectedStrokes, handleInkEdit]
   );
+
+  const handleStraightenSelection = useCallback(() => {
+    const picked = selectedStrokes();
+    if (!picked) {
+      return;
+    }
+    const replace = straightenStrokes(picked.strokes);
+    if (replace.size === 0) {
+      setNotice('This writing is already level');
+      return;
+    }
+    handleInkEdit(picked.page.id, { replace });
+  }, [selectedStrokes, handleInkEdit]);
+
+  /**
+   * Handwriting to text: the selected strokes are rendered to a black-and-white PNG and read by
+   * a vision model on the server. The text is added to the page's typed text and the handwriting
+   * is removed, in one undo step.
+   */
+  const handleConvertSelection = useCallback(async () => {
+    const picked = selectedStrokes();
+    if (!session || !picked || isConverting) {
+      return;
+    }
+    const image = strokesToPngDataUrl(picked.strokes);
+    if (!image) {
+      return;
+    }
+    setIsConverting(true);
+    setNotice(null);
+    try {
+      const { text } = await transcribeHandwriting(session, image);
+      const typed = text.trim();
+      if (typed === '') {
+        setNotice('No writing found in the selection');
+        return;
+      }
+      const page = docRef.current.pages.find((p) => p.id === picked.page.id);
+      if (!page) {
+        return;
+      }
+      const separator = page.text === '' || page.text.endsWith('\n') ? '' : '\n';
+      handleInkEdit(page.id, {
+        remove: new Set(picked.strokes.map((stroke) => stroke.id)),
+        text: `${page.text}${separator}${typed}`,
+      });
+      setSelection(null);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not read the handwriting');
+    } finally {
+      setIsConverting(false);
+    }
+  }, [session, selectedStrokes, isConverting, handleInkEdit]);
 
   const insertPage = useCallback(
     (position: PageInsertPosition, page: NotePage = createPage()) => {
@@ -375,6 +502,9 @@ export default function NoteScreen() {
   const handleToolChange = useCallback(
     (next: NoteTool) => {
       setToolChoice(next);
+      if (next !== 'lasso') {
+        setSelection(null);
+      }
       if (next === 'keyboard') {
         const target = activePageId ?? docRef.current.pages[0]?.id;
         if (target) {
@@ -388,12 +518,16 @@ export default function NoteScreen() {
 
   const handleColorChange = useCallback(
     (next: string) => {
-      setColor(next);
+      if (tool === 'highlighter') {
+        setPenSettings({ ...penSettings, highlighter: { ...penSettings.highlighter, color: next } });
+        return;
+      }
+      setPenSettings({ ...penSettings, pen: { ...penSettings.pen, color: next } });
       if (tool !== 'pen') {
-        setToolChoice('pen');
+        handleToolChange('pen');
       }
     },
-    [tool]
+    [tool, penSettings, setPenSettings, handleToolChange]
   );
 
   // --- Note actions ---
@@ -459,6 +593,11 @@ export default function NoteScreen() {
     <KeyboardAvoidingView
       style={[styles.screen, { backgroundColor: theme.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {/*
+        From iOS 26 a swipe anywhere on the screen goes back, which would steal horizontal pen
+        and finger strokes. While a drawing tool is in hand only the edge swipe goes back.
+      */}
+      <Stack.Screen options={{ fullScreenGestureEnabled: readMode || tool === 'keyboard' }} />
       <NoteHeader
         title={title}
         onTitleChange={setTitle}
@@ -504,10 +643,12 @@ export default function NoteScreen() {
                 orientation="horizontal"
                 tool={tool}
                 color={color}
+                swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
+                onOpenSettings={setSettingsTool}
                 onUndo={undo}
                 onRedo={redo}
               />
@@ -532,7 +673,10 @@ export default function NoteScreen() {
               pages={doc.pages}
               activePageId={activePageId}
               tool={tool}
-              color={color}
+              brush={brush}
+              eraser={eraser}
+              autoShape={penSettings.autoShape}
+              selection={activeSelection}
               readMode={readMode}
               engine={engine}
               canAddPage={canAddPage}
@@ -540,9 +684,22 @@ export default function NoteScreen() {
               onAddPage={(position) => insertPage(position)}
               onActivePageChange={setActivePageId}
               onTextChange={handleTextChange}
-              onStrokeComplete={handleStrokeComplete}
-              onErase={handleErase}
+              onInkEdit={handleInkEdit}
+              onSelect={handleSelect}
             />
+
+            {activeSelection && !readMode ? (
+              <InkSelectionBar
+                count={activeSelection.ids.size}
+                bottom={insets.bottom + Spacing.three}
+                converting={isConverting}
+                onConvertToText={handleConvertSelection}
+                onStraighten={handleStraightenSelection}
+                onRecolor={handleRecolorSelection}
+                onDelete={handleDeleteSelection}
+                onDone={() => setSelection(null)}
+              />
+            ) : null}
 
             {readMode ? (
               <Pressable
@@ -570,10 +727,12 @@ export default function NoteScreen() {
                 orientation="vertical"
                 tool={tool}
                 color={color}
+                swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
+                onOpenSettings={setSettingsTool}
                 onUndo={undo}
                 onRedo={redo}
               />
@@ -581,6 +740,13 @@ export default function NoteScreen() {
           ) : null}
         </View>
       )}
+
+      <PenSettingsSheet
+        tool={settingsTool}
+        settings={penSettings}
+        onChange={setPenSettings}
+        onClose={() => setSettingsTool(null)}
+      />
 
       <PageSorterModal
         visible={sorterOpen}

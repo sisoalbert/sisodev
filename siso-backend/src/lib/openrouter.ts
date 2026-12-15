@@ -40,8 +40,23 @@ type OpenRouterChatResponse = {
 };
 
 type AttemptResult =
-  | { ok: true; summary: string; model: string }
+  | { ok: true; text: string; model: string }
   | { ok: false; status: 429 | 502; error: string; retryable: boolean };
+
+/** User-facing errors for one kind of request. */
+type ErrorLabels = { failed: string; empty: string };
+
+const SUMMARY_ERRORS: ErrorLabels = {
+  failed: "Could not summarise note right now",
+  empty: "AI provider returned an empty summary",
+};
+
+const HANDWRITING_ERRORS: ErrorLabels = {
+  failed: "Could not read the handwriting right now",
+  empty: "AI provider returned no text",
+};
+
+type ClientParams = { apiKey: string; siteUrl?: string; siteName?: string };
 
 function truncate(value: unknown): string | undefined {
   if (value === undefined || value === null) {
@@ -76,11 +91,12 @@ function buildRequestBody(params: SummariseNoteParams): string {
   });
 }
 
-async function attemptSummary(
-  params: SummariseNoteParams,
+async function attemptChat(
+  params: ClientParams,
   body: string,
   signal: AbortSignal,
-  attempt: number
+  attempt: number,
+  labels: ErrorLabels
 ): Promise<AttemptResult> {
   let response: Response;
   try {
@@ -126,7 +142,7 @@ async function attemptSummary(
     return {
       ok: false,
       status: 502,
-      error: "Could not summarise note right now",
+      error: labels.failed,
       retryable: response.status >= 500,
     };
   }
@@ -146,11 +162,11 @@ async function attemptSummary(
   const model =
     typeof data.model === "string" && data.model.trim() ? data.model.trim() : OPENROUTER_FREE_MODEL;
   const rawContent = choice?.message?.content;
-  const summary = typeof rawContent === "string" ? rawContent.trim() : "";
+  const text = typeof rawContent === "string" ? rawContent.trim() : "";
   // OpenRouter can report a provider failure inside a 200 response.
   const upstreamError = data.error ?? choice?.error;
 
-  if (upstreamError || !summary) {
+  if (upstreamError || !text) {
     // Metadata only: never log the note or the model's output.
     logError(upstreamError ? "openrouter_upstream_error" : "openrouter_empty_summary", {
       attempt,
@@ -166,14 +182,26 @@ async function attemptSummary(
     return {
       ok: false,
       status: 502,
-      error: upstreamError
-        ? "Could not summarise note right now"
-        : "AI provider returned an empty summary",
+      error: upstreamError ? labels.failed : labels.empty,
       retryable: true,
     };
   }
 
-  return { ok: true, summary, model };
+  return { ok: true, text, model };
+}
+
+/** Sends one chat completion, retrying once when the routed model fails or returns nothing. */
+async function chat(params: ClientParams, body: string, labels: ErrorLabels): Promise<AttemptResult> {
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  let result: AttemptResult | undefined;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    result = await attemptChat(params, body, signal, attempt, labels);
+    if (result.ok || !result.retryable || signal.aborted) {
+      break;
+    }
+  }
+  // MAX_ATTEMPTS >= 1, so the loop always assigns a result.
+  return result as AttemptResult;
 }
 
 /**
@@ -183,21 +211,55 @@ async function attemptSummary(
 export async function summariseNoteWithOpenRouter(
   params: SummariseNoteParams
 ): Promise<SummariseNoteResult> {
-  const body = buildRequestBody(params);
-  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-
-  let result: AttemptResult | undefined;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    result = await attemptSummary(params, body, signal, attempt);
-    if (result.ok || !result.retryable || signal.aborted) {
-      break;
-    }
+  const result = await chat(params, buildRequestBody(params), SUMMARY_ERRORS);
+  if (result.ok) {
+    return { ok: true, summary: result.text, model: result.model };
   }
+  return { ok: false, status: result.status, error: result.error };
+}
 
-  // MAX_ATTEMPTS >= 1, so the loop always assigns a result.
-  const final = result as AttemptResult;
-  if (final.ok) {
-    return final;
+export type TranscribeHandwritingParams = ClientParams & {
+  /** A `data:image/png;base64,…` URL of the handwriting, black on white. */
+  image: string;
+};
+
+export type TranscribeHandwritingResult =
+  | { ok: true; text: string; model: string }
+  | { ok: false; status: 429 | 502; error: string };
+
+/** The model's whole answer is the transcription; strip a code fence some models add. */
+function cleanTranscription(text: string): string {
+  const fenced = /^```[a-z]*\n([\s\S]*?)\n```$/i.exec(text.trim());
+  return (fenced ? fenced[1] : text).trim();
+}
+
+/**
+ * Reads handwriting from an image with a vision model. `openrouter/free` routes requests that
+ * carry an image to a free model that accepts images.
+ */
+export async function transcribeHandwritingWithOpenRouter(
+  params: TranscribeHandwritingParams
+): Promise<TranscribeHandwritingResult> {
+  const body = JSON.stringify({
+    model: OPENROUTER_FREE_MODEL,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You transcribe handwriting. Reply with exactly the text written in the image, keeping its line breaks. Do not describe the image, translate, correct spelling or add anything. If there is no readable writing, reply with an empty line.",
+      },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Transcribe this handwriting." },
+          { type: "image_url", image_url: { url: params.image } },
+        ],
+      },
+    ],
+  });
+  const result = await chat(params, body, HANDWRITING_ERRORS);
+  if (result.ok) {
+    return { ok: true, text: cleanTranscription(result.text), model: result.model };
   }
-  return { ok: false, status: final.status, error: final.error };
+  return { ok: false, status: result.status, error: result.error };
 }

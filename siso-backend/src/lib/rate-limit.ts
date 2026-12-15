@@ -28,6 +28,7 @@ export const RATE_LIMITS = {
   openDirectChat: { limit: 30, windowSeconds: 60 },
   wsUpgradeFailIp: { limit: 30, windowSeconds: 60 },
   aiSummariseUser: { limit: 20, windowSeconds: 15 * 60 },
+  aiHandwritingUser: { limit: 30, windowSeconds: 15 * 60 },
 } as const;
 
 /**

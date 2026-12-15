@@ -55,6 +55,48 @@ const STROKE = {
   ],
 };
 
+const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** The client's `canvas_v2` point encoding (siso-client/src/lib/ink-encoding.ts). */
+function encodeV2Points(points: Array<[number, number, number]>): string {
+  let out = "";
+  let prev = [0, 0, 0];
+  for (const [x, y, p] of points) {
+    const next = [x, y, Math.round(p * 100)];
+    for (let i = 0; i < 3; i += 1) {
+      const delta = next[i] - prev[i];
+      let vlq = delta < 0 ? (-delta << 1) | 1 : delta << 1;
+      do {
+        let digit = vlq & 31;
+        vlq >>>= 5;
+        if (vlq > 0) digit |= 32;
+        out += VLQ[digit];
+      } while (vlq > 0);
+    }
+    prev = next;
+  }
+  return out;
+}
+
+const V2_STROKE = {
+  id: "s1",
+  tool: "pen",
+  color: "#111111",
+  width: 3.5,
+  points: encodeV2Points([
+    [10, 20, 0.5],
+    [30, 40, 0.62],
+  ]),
+};
+
+function canvasV2Doc(pages: Array<{ text: string; strokes?: unknown[] }>, version = 2) {
+  return JSON.stringify({
+    version,
+    insertDefault: "top",
+    pages: pages.map((page, index) => ({ id: `p${index}`, text: page.text, strokes: page.strokes ?? [] })),
+  });
+}
+
 describe("notes", () => {
   beforeEach(async () => {
     ipCounter = 0;
@@ -232,5 +274,72 @@ describe("notes", () => {
     expect((await post(canvasDoc([{ text: "x", strokes: [{ ...STROKE, points: [[1, 2]] }] }]))).status).toBe(400);
     expect((await post(canvasDoc([{ text: "ok" }]), "rtf")).status).toBe(400);
     expect((await call(token, "", "POST", { format: "canvas_v1" })).status).toBe(400);
+  });
+
+  it("stores canvas_v2 notes with pen types, shapes and encoded points", async () => {
+    const token = await register("notes-v2@example.com");
+    const content = canvasV2Doc([
+      {
+        text: "Ink page",
+        strokes: [
+          { ...V2_STROKE },
+          { ...V2_STROKE, id: "s2", tool: "highlighter", color: "#FDE047", width: 20 },
+          { ...V2_STROKE, id: "s3", shape: "rectangle", points: encodeV2Points([[0, 0, 0.5], [100, 0, 0.5], [100, 80, 0.5], [0, 80, 0.5], [0, 0, 0.5]]) },
+        ],
+      },
+    ]);
+    const created = await call(token, "", "POST", { title: "v2", content, format: "canvas_v2" });
+    expect(created.status).toBe(201);
+    const { note } = (await created.json()) as { note: Note };
+    expect(note.format).toBe("canvas_v2");
+    expect(note.content).toBe(content);
+
+    const list = (await (await call(token, "")).json()) as { notes: Summary[] };
+    expect(list.notes[0]).toMatchObject({ format: "canvas_v2", preview: "Ink page" });
+  });
+
+  it("rejects malformed canvas_v2 notes", async () => {
+    const token = await register("notes-v2-bad@example.com");
+    const post = (pages: Array<{ text: string; strokes?: unknown[] }>, version = 2) =>
+      call(token, "", "POST", { content: canvasV2Doc(pages, version), format: "canvas_v2" });
+
+    expect((await post([{ text: "ok" }])).status).toBe(201);
+    expect((await post([{ text: "ok" }], 1)).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, tool: "crayon" }] }])).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, tool: undefined }] }])).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, shape: "star" }] }])).status).toBe(400);
+    // v1-style point arrays, broken VLQ, a partial point and out-of-range pressure.
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, points: STROKE.points }] }])).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, points: "!!" }] }])).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, points: "AAg" }] }])).status).toBe(400);
+    expect((await post([{ text: "x", strokes: [{ ...V2_STROKE, points: "AA" }] }])).status).toBe(400);
+    expect(
+      (await post([{ text: "x", strokes: [{ ...V2_STROKE, points: encodeV2Points([[1, 1, 2]]) }] }])).status
+    ).toBe(400);
+  });
+
+  it("refuses to overwrite a canvas_v2 note with an older format", async () => {
+    const token = await register("notes-v2-guard@example.com");
+    const created = await call(token, "", "POST", {
+      content: canvasV2Doc([{ text: "New ink", strokes: [V2_STROKE] }]),
+      format: "canvas_v2",
+    });
+    const { note } = (await created.json()) as { note: Note };
+
+    const asV1 = await call(token, `/${note.id}`, "PATCH", { content: canvasDoc([{ text: "{raw" }]), format: "canvas_v1" });
+    expect(asV1.status).toBe(409);
+    const asMarkdown = await call(token, `/${note.id}`, "PATCH", { content: "raw JSON as text" });
+    expect(asMarkdown.status).toBe(409);
+
+    // Renaming and saving as canvas_v2 still work; a missing note is still a 404.
+    expect((await call(token, `/${note.id}`, "PATCH", { title: "Renamed" })).status).toBe(200);
+    const v2 = await call(token, `/${note.id}`, "PATCH", {
+      content: canvasV2Doc([{ text: "Edited" }]),
+      format: "canvas_v2",
+    });
+    expect(v2.status).toBe(200);
+    const stored = (await (await call(token, `/${note.id}`)).json()) as { note: Note };
+    expect(stored.note).toMatchObject({ title: "Renamed", format: "canvas_v2" });
+    expect((await call(token, "/missing-id", "PATCH", { content: "x" })).status).toBe(404);
   });
 });

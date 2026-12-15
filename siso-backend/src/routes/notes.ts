@@ -150,6 +150,9 @@ notesRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
             preview = COALESCE(?6, preview),
             updated_at = ?7
       WHERE id = ?1 AND user_id = ?2
+        -- An app that predates canvas_v2 opens such a note as raw text; never let it save
+        -- that over the real document.
+        AND NOT (format = 'canvas_v2' AND ?5 IS NOT NULL AND ?5 <> 'canvas_v2')
       RETURNING ${NOTE_COLUMNS}`
   )
     .bind(
@@ -164,6 +167,15 @@ notesRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
     .first<NoteRow>();
 
   if (!row) {
+    const exists = await c.env.DB.prepare("SELECT 1 FROM notes WHERE id = ?1 AND user_id = ?2")
+      .bind(c.req.param("id"), user.id)
+      .first();
+    if (exists) {
+      return c.json(
+        { error: "This note was saved by a newer version of the app. Update the app to edit it" },
+        409
+      );
+    }
     return c.json({ error: "Note not found" }, 404);
   }
   return c.json({ note: toNote(row) }, 200);

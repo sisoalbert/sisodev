@@ -15,7 +15,15 @@ export type NoteIconName =
   | 'up'
   | 'down'
   | 'trash'
-  | 'sparkle';
+  | 'sparkle'
+  | 'highlighter'
+  | 'lasso'
+  | 'toText'
+  | 'straighten'
+  | 'palette'
+  | 'check'
+  | 'tune'
+  | 'shapes';
 
 /**
  * SF Symbols on iOS, Material Symbols on Android and web. `expo-symbols` is already in the
@@ -38,6 +46,14 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   down: { ios: 'chevron.down', android: 'keyboard_arrow_down', web: 'keyboard_arrow_down' },
   trash: { ios: 'trash', android: 'delete', web: 'delete' },
   sparkle: { ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' },
+  highlighter: { ios: 'highlighter', android: 'ink_highlighter', web: 'ink_highlighter' },
+  lasso: { ios: 'lasso', android: 'lasso_select', web: 'lasso_select' },
+  toText: { ios: 'character.textbox', android: 'text_fields', web: 'text_fields' },
+  straighten: { ios: 'ruler', android: 'straighten', web: 'straighten' },
+  palette: { ios: 'paintpalette', android: 'palette', web: 'palette' },
+  check: { ios: 'checkmark', android: 'check', web: 'check' },
+  tune: { ios: 'slider.horizontal.3', android: 'tune', web: 'tune' },
+  shapes: { ios: 'square.on.circle', android: 'interests', web: 'interests' },
 };
 
 type Props = { name: NoteIconName; size?: number; color: string };
