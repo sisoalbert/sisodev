@@ -1,61 +1,81 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
-  TextInput,
-  type TextInputSelectionChangeEvent,
+  Text,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Icon } from '@/components/icon';
-import { NoteSketchPad } from '@/components/note-sketch-pad';
-import { type FormatAction, NoteToolbar } from '@/components/note-toolbar';
-import { RichTextView } from '@/components/rich-text-view';
+import { NoteHeader } from '@/components/notes/note-header';
+import { NoteIcon } from '@/components/notes/note-icons';
+import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
+import { type NoteTool, NoteSideToolbar } from '@/components/notes/note-side-toolbar';
+import { PageSorterModal } from '@/components/notes/page-sorter-modal';
 import { ThemedText } from '@/components/themed-text';
-import { Fonts, MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
+import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
-import { useContentWidth } from '@/hooks/use-content-width';
-import { useSpen } from '@/hooks/use-spen';
+import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote } from '@/lib/ai-api';
 import {
+  addPage,
+  addStroke,
+  CANVAS_FORMAT,
+  type CanvasNotePayload,
+  createEmptyDoc,
+  createPage,
+  docPlainText,
+  INK_COLORS,
+  MAX_PAGES,
+  movePage,
+  type NotePage,
+  type PageInsertPosition,
+  parseNoteContent,
+  removePage,
+  removeStrokes,
+  serializeDoc,
+  setInsertDefault,
+  setPageText,
+  type Stroke,
+} from '@/lib/canvas-note';
+import {
   getNote,
   MAX_NOTE_CONTENT_LENGTH,
-  MAX_NOTE_TITLE_LENGTH,
+  MAX_SUMMARY_INPUT_LENGTH,
+  type NoteInput,
   updateNote,
 } from '@/lib/notes-api';
-import {
-  cycleHeading,
-  type EditResult,
-  type Selection,
-  toggleBullet,
-  toggleInline,
-} from '@/lib/rich-text';
 import { useNotesStore } from '@/store/notes-store';
 
 const AUTOSAVE_DELAY_MS = 700;
+/** Consecutive typing on one page within this window is a single undo step. */
+const TEXT_UNDO_WINDOW_MS = 1200;
+const MAX_HISTORY = 100;
 
-type SaveState = 'idle' | 'saving' | 'saved' | 'error';
-type Mode = 'read' | 'edit' | 'draw';
+type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'tooLarge';
 
 const SAVE_LABEL: Record<SaveState, string> = {
   idle: '',
   saving: 'Saving…',
   saved: 'Saved',
   error: 'Not saved. Retrying on next edit',
+  tooLarge: 'Too large to save. Remove some ink or pages',
 };
+
+/** A document state to return to, and the page the change touched (to bring it into view). */
+type HistoryEntry = { doc: CanvasNotePayload; pageId: string | null };
+type History = { past: HistoryEntry[]; future: HistoryEntry[] };
+type ChangeKind = 'text' | 'edit' | 'setting';
 
 export default function NoteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const theme = useTheme();
-  const contentWidth = useContentWidth();
   const { session } = useSession();
   const applySaved = useNotesStore((state) => state.applySaved);
   const removeFromStore = useNotesStore((state) => state.remove);
@@ -63,25 +83,43 @@ export default function NoteScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [mode, setMode] = useState<Mode>('read');
-  // `selectionRef` tracks the caret; `forcedSelection` is passed to the input only briefly after a
-  // toolbar edit, because a permanently controlled selection makes the caret jump while typing.
-  const selectionRef = useRef<Selection>({ start: 0, end: 0 });
-  const bodyRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const [forcedSelection, setForcedSelection] = useState<Selection | null>(null);
-  const [bodyHeight, setBodyHeight] = useState(320);
+  const [doc, setDoc] = useState<CanvasNotePayload>(createEmptyDoc);
+  const [history, setHistory] = useState<History>({ past: [], future: [] });
+  const [activePageId, setActivePageId] = useState<string | null>(null);
+  /** `null` until the user picks a tool: then the S Pen state decides (see `tool`). */
+  const [toolChoice, setToolChoice] = useState<NoteTool | null>(null);
+  const [color, setColor] = useState<string>(INK_COLORS[0].value);
+  const [readMode, setReadMode] = useState(false);
+  const [sorterOpen, setSorterOpen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isSummarising, setIsSummarising] = useState(false);
-  const [summariseError, setSummariseError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const latest = useRef({ title, content });
-  const saved = useRef({ title: '', content: '' });
+  const listRef = useRef<NotePageListHandle>(null);
+  const docRef = useRef(doc);
+  const lastTextEdit = useRef<{ pageId: string; at: number } | null>(null);
+  const latest = useRef({ title, doc });
+  /** What the server has: the title, and the document object last loaded or saved. */
+  const saved = useRef<{ title: string; doc: CanvasNotePayload | null }>({ title: '', doc: null });
   const loadedRef = useRef(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
+
+  const { engine, spen } = useNoteEngine({
+    enabled: loaded,
+    onPenDetached: () => {
+      setReadMode(false);
+      setToolChoice('pen');
+    },
+    // The S Pen side button cycles the ink, as in Samsung Notes.
+    onPenButton: () =>
+      setColor((current) => {
+        const index = INK_COLORS.findIndex((ink) => ink.value === current);
+        return INK_COLORS[(index + 1) % INK_COLORS.length].value;
+      }),
+  });
+  const tool: NoteTool =
+    toolChoice ?? (engine === 'spen' && spen.insertionState === 'detached' ? 'pen' : 'keyboard');
 
   useEffect(() => {
     if (!session || !id) {
@@ -93,11 +131,13 @@ export default function NoteScreen() {
         if (cancelled) {
           return;
         }
-        saved.current = { title: note.title, content: note.content };
+        const parsed = parseNoteContent(note.content, note.format);
+        saved.current = { title: note.title, doc: parsed };
+        docRef.current = parsed;
         loadedRef.current = true;
         setTitle(note.title);
-        setContent(note.content);
-        setMode(note.content.trim() === '' ? 'edit' : 'read');
+        setDoc(parsed);
+        setActivePageId(parsed.pages[0]?.id ?? null);
         setLoaded(true);
       })
       .catch((e: unknown) => {
@@ -121,23 +161,36 @@ export default function NoteScreen() {
       }
       const current = latest.current;
       const trimmedTitle = current.title.trim();
-      const patch: { title?: string; content?: string } = {};
+      const patch: NoteInput = {};
       if (trimmedTitle !== '' && trimmedTitle !== saved.current.title) {
         patch.title = trimmedTitle;
       }
-      if (current.content !== saved.current.content) {
-        patch.content = current.content;
+      let tooLarge = false;
+      if (current.doc !== saved.current.doc) {
+        const content = serializeDoc(current.doc);
+        if (content.length > MAX_NOTE_CONTENT_LENGTH) {
+          tooLarge = true;
+        } else {
+          patch.content = content;
+          patch.format = CANVAS_FORMAT;
+        }
       }
       if (patch.title === undefined && patch.content === undefined) {
+        if (tooLarge) {
+          setSaveState('tooLarge');
+        }
         return;
       }
 
       setSaveState('saving');
       try {
         const note = await updateNote(session, id, patch);
-        saved.current = { title: note.title, content: note.content };
+        saved.current = {
+          title: note.title,
+          doc: patch.content !== undefined ? current.doc : saved.current.doc,
+        };
         applySaved(note);
-        setSaveState('saved');
+        setSaveState(tooLarge ? 'tooLarge' : 'saved');
       } catch {
         setSaveState('error');
       }
@@ -148,7 +201,7 @@ export default function NoteScreen() {
   const flushRef = useRef(flush);
 
   useEffect(() => {
-    latest.current = { title, content };
+    latest.current = { title, doc };
     flushRef.current = flush;
   });
 
@@ -158,10 +211,188 @@ export default function NoteScreen() {
     }
     const timer = setTimeout(() => void flush(), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [title, content, loaded, flush]);
+  }, [title, doc, loaded, flush]);
 
   // Persist whatever is pending when leaving the screen.
   useEffect(() => () => void flushRef.current(), []);
+
+  /**
+   * Applies an edit to the document and records the previous state for undo. Typing on the
+   * same page in quick succession folds into one undo step; settings are not undoable.
+   */
+  const change = useCallback(
+    (pageId: string | null, update: (current: CanvasNotePayload) => CanvasNotePayload, kind: ChangeKind) => {
+      const previous = docRef.current;
+      const next = update(previous);
+      if (next === previous) {
+        return;
+      }
+      const now = Date.now();
+      const last = lastTextEdit.current;
+      const folds =
+        kind === 'text' && last !== null && last.pageId === pageId && now - last.at < TEXT_UNDO_WINDOW_MS;
+      lastTextEdit.current = kind === 'text' && pageId ? { pageId, at: now } : null;
+      if (kind !== 'setting' && !folds) {
+        setHistory((h) => ({
+          past: [...h.past.slice(-(MAX_HISTORY - 1)), { doc: previous, pageId }],
+          future: [],
+        }));
+      }
+      docRef.current = next;
+      setDoc(next);
+    },
+    []
+  );
+
+  const restore = useCallback((entry: HistoryEntry) => {
+    lastTextEdit.current = null;
+    docRef.current = entry.doc;
+    setDoc(entry.doc);
+    if (entry.pageId && entry.doc.pages.some((page) => page.id === entry.pageId)) {
+      setActivePageId(entry.pageId);
+      listRef.current?.scrollToPage(entry.pageId);
+    }
+  }, []);
+
+  const undo = useCallback(() => {
+    const entry = history.past[history.past.length - 1];
+    if (!entry) {
+      return;
+    }
+    setHistory({
+      past: history.past.slice(0, -1),
+      future: [...history.future, { doc: docRef.current, pageId: entry.pageId }],
+    });
+    restore(entry);
+  }, [history, restore]);
+
+  const redo = useCallback(() => {
+    const entry = history.future[history.future.length - 1];
+    if (!entry) {
+      return;
+    }
+    setHistory({
+      past: [...history.past, { doc: docRef.current, pageId: entry.pageId }],
+      future: history.future.slice(0, -1),
+    });
+    restore(entry);
+  }, [history, restore]);
+
+  // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl+Y on web, outside text fields (they have their own).
+  const shortcuts = useRef({ undo, redo });
+  useEffect(() => {
+    shortcuts.current = { undo, redo };
+  });
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey)) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          shortcuts.current.redo();
+        } else {
+          shortcuts.current.undo();
+        }
+      } else if (key === 'y') {
+        event.preventDefault();
+        shortcuts.current.redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // --- Page edits ---
+
+  const handleTextChange = useCallback(
+    (pageId: string, text: string) => change(pageId, (d) => setPageText(d, pageId, text), 'text'),
+    [change]
+  );
+
+  const handleStrokeComplete = useCallback(
+    (pageId: string, stroke: Stroke) => change(pageId, (d) => addStroke(d, pageId, stroke), 'edit'),
+    [change]
+  );
+
+  const handleErase = useCallback(
+    (pageId: string, strokeIds: ReadonlySet<string>) =>
+      change(pageId, (d) => removeStrokes(d, pageId, strokeIds), 'edit'),
+    [change]
+  );
+
+  const insertPage = useCallback(
+    (position: PageInsertPosition, page: NotePage = createPage()) => {
+      if (docRef.current.pages.length >= MAX_PAGES) {
+        setNotice(`A note can have at most ${MAX_PAGES} pages`);
+        return;
+      }
+      change(page.id, (d) => addPage(d, position, page), 'edit');
+      setActivePageId(page.id);
+      listRef.current?.scrollToPage(page.id);
+    },
+    [change]
+  );
+
+  const handleDeletePage = useCallback(
+    (pageId: string) => {
+      const pages = docRef.current.pages;
+      const index = pages.findIndex((page) => page.id === pageId);
+      change(pageId, (d) => removePage(d, pageId), 'edit');
+      if (activePageId === pageId) {
+        const neighbour = pages[index + 1] ?? pages[index - 1];
+        setActivePageId(neighbour?.id ?? null);
+      }
+    },
+    [change, activePageId]
+  );
+
+  const handleMovePage = useCallback(
+    (pageId: string, offset: number) => change(pageId, (d) => movePage(d, pageId, offset), 'edit'),
+    [change]
+  );
+
+  const handleSetInsertDefault = useCallback(
+    (position: PageInsertPosition) => change(null, (d) => setInsertDefault(d, position), 'setting'),
+    [change]
+  );
+
+  // --- Tools ---
+
+  const handleToolChange = useCallback(
+    (next: NoteTool) => {
+      setToolChoice(next);
+      if (next === 'keyboard') {
+        const target = activePageId ?? docRef.current.pages[0]?.id;
+        if (target) {
+          // Wait a frame so the text layer accepts touches again before focusing it.
+          requestAnimationFrame(() => listRef.current?.focusPageText(target));
+        }
+      }
+    },
+    [activePageId]
+  );
+
+  const handleColorChange = useCallback(
+    (next: string) => {
+      setColor(next);
+      if (tool !== 'pen') {
+        setToolChoice('pen');
+      }
+    },
+    [tool]
+  );
+
+  // --- Note actions ---
 
   const handleBack = useCallback(async () => {
     await flush();
@@ -172,102 +403,36 @@ export default function NoteScreen() {
     }
   }, [flush]);
 
-  const applyEdit = useCallback((result: EditResult) => {
-    setContent(result.text);
-    selectionRef.current = result.selection;
-    setForcedSelection(result.selection);
-    // Tapping a toolbar button can blur the field (web); keep typing where the caret is.
-    bodyRef.current?.focus();
-  }, []);
-
-  /**
-   * The caret as the user sees it. On web, `onSelectionChange` only fires for `select` events,
-   * not while typing or moving the caret, so read it straight from the textarea instead.
-   */
-  const readSelection = useCallback((): Selection => {
-    const node = bodyRef.current as unknown as {
-      selectionStart?: number;
-      selectionEnd?: number;
-    } | null;
-    if (Platform.OS === 'web' && typeof node?.selectionStart === 'number') {
-      return { start: node.selectionStart, end: node.selectionEnd ?? node.selectionStart };
-    }
-    return selectionRef.current;
-  }, []);
-
-  const handleFormat = useCallback(
-    (action: FormatAction) => {
-      const current = readSelection();
-      switch (action) {
-        case 'bold':
-          applyEdit(toggleInline(content, current, '**'));
-          break;
-        case 'italic':
-          applyEdit(toggleInline(content, current, '*'));
-          break;
-        case 'heading':
-          applyEdit(cycleHeading(content, current));
-          break;
-        case 'bullet':
-          applyEdit(toggleBullet(content, current));
-          break;
-      }
-    },
-    [content, applyEdit, readSelection]
-  );
-
-  const handleSelectionChange = useCallback(
-    (event: TextInputSelectionChangeEvent) => {
-      const next = event.nativeEvent.selection;
-      selectionRef.current = next;
-      setForcedSelection((forced) =>
-        forced && forced.start === next.start && forced.end === next.end ? null : forced
-      );
-    },
-    []
-  );
-
   const handleSummarise = useCallback(async () => {
     if (!session || !id || isSummarising) {
       return;
     }
-    const { title: currentTitle, content: currentContent } = latest.current;
-    if (currentContent.trim() === '') {
+    const text = docPlainText(docRef.current);
+    if (text === '') {
       return;
     }
-
     setIsSummarising(true);
-    setSummariseError(null);
+    setNotice(null);
     try {
       const { summary } = await summariseNote(session, {
-        title: currentTitle.trim() || undefined,
-        content: currentContent,
+        title: latest.current.title.trim() || undefined,
+        content: text.slice(0, MAX_SUMMARY_INPUT_LENGTH),
       });
-      const summaryBlock = `## Summary\n${summary.trim()}`;
-      const nextContent = `${summaryBlock}\n\n${latest.current.content}`.slice(
-        0,
-        MAX_NOTE_CONTENT_LENGTH
-      );
-      latest.current = { ...latest.current, content: nextContent };
-      setContent(nextContent);
-      void flush();
+      // The summary goes on a new first page, so no page's own text is pushed around.
+      insertPage('top', createPage(`Summary\n\n${summary.trim()}`));
     } catch (e) {
-      setSummariseError(e instanceof Error ? e.message : 'Could not summarise this note');
+      setNotice(e instanceof Error ? e.message : 'Could not summarise this note');
     } finally {
       setIsSummarising(false);
     }
-  }, [session, id, isSummarising, flush]);
+  }, [session, id, isSummarising, insertPage]);
 
   const handleDelete = useCallback(async () => {
     if (!session || !id) {
       return;
     }
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
     setIsDeleting(true);
-    setDeleteError(null);
+    setNotice(null);
     try {
       loadedRef.current = false; // nothing left to autosave
       await removeFromStore(session, id);
@@ -278,96 +443,39 @@ export default function NoteScreen() {
       }
     } catch (e) {
       loadedRef.current = true;
-      setDeleteError(e instanceof Error ? e.message : 'Could not delete the note');
-      setConfirmDelete(false);
+      setNotice(e instanceof Error ? e.message : 'Could not delete the note');
       setIsDeleting(false);
     }
-  }, [session, id, confirmDelete, removeFromStore]);
+  }, [session, id, removeFromStore]);
 
-  const isEditing = mode === 'edit';
-  const isDrawing = mode === 'draw';
-  const showLabel = saveState === 'saving' || saveState === 'saved' || saveState === 'error';
-
-  useSpen({
-    enabled: loaded,
-    onPenDetached: () => setMode('draw'),
-  });
+  const showLabel = saveState !== 'idle';
+  const canAddPage = doc.pages.length < MAX_PAGES;
 
   return (
     <KeyboardAvoidingView
       style={[styles.screen, { backgroundColor: theme.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: Math.max(insets.top, Spacing.three),
-            paddingLeft: Math.max(Spacing.three, insets.left),
-            paddingRight: Math.max(Spacing.three, insets.right),
-            borderBottomColor: theme.backgroundSelected,
-          },
-        ]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={handleBack}
-          style={({ pressed }) => [styles.iconButton, { borderColor: theme.text }, pressed && styles.pressed]}>
-          <Icon name="arrow-left" size={20} color={theme.text} />
-        </Pressable>
-
-        <ThemedText
-          accessibilityLiveRegion="polite"
-          themeColor="textSecondary"
-          type="small"
-          style={[styles.saveLabel, saveState === 'error' && styles.errorText]}>
-          {showLabel ? SAVE_LABEL[saveState] : ''}
-        </ThemedText>
-
-        {loaded ? (
-          <View style={styles.headerActions}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Summarise note"
-              disabled={isSummarising || isDrawing || content.trim() === ''}
-              onPress={handleSummarise}
-              style={({ pressed }) => [
-                styles.modeButton,
-                { borderColor: theme.text },
-                (pressed || isSummarising || isDrawing || content.trim() === '') && styles.pressed,
-              ]}>
-              {isSummarising ? (
-                <ActivityIndicator size="small" color={theme.text} />
-              ) : (
-                <ThemedText type="smallBold">Summarise</ThemedText>
-              )}
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={isDrawing ? 'Exit S Pen drawing' : 'Draw with S Pen'}
-              accessibilityState={{ selected: isDrawing }}
-              onPress={() => setMode(isDrawing ? 'read' : 'draw')}
-              style={({ pressed }) => [
-                styles.modeButton,
-                { borderColor: theme.text },
-                isDrawing && { backgroundColor: theme.backgroundSelected },
-                pressed && styles.pressed,
-              ]}>
-              <ThemedText type="smallBold">{isDrawing ? 'Done' : 'Draw'}</ThemedText>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setMode(isEditing ? 'read' : 'edit')}
-              style={({ pressed }) => [
-                styles.modeButton,
-                { borderColor: theme.text },
-                isEditing && { backgroundColor: theme.backgroundSelected },
-                pressed && styles.pressed,
-              ]}>
-              <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
+      <NoteHeader
+        title={title}
+        onTitleChange={setTitle}
+        onTitleBlur={() => title.trim() === '' && setTitle(saved.current.title)}
+        saveLabel={showLabel ? SAVE_LABEL[saveState] : ''}
+        saveError={saveState === 'error' || saveState === 'tooLarge'}
+        loaded={loaded}
+        readMode={readMode}
+        onToggleReadMode={() => setReadMode((value) => !value)}
+        insertDefault={doc.insertDefault}
+        canAddPage={canAddPage}
+        onAddPage={(position) => insertPage(position)}
+        onSetInsertDefault={handleSetInsertDefault}
+        onOpenSorter={() => setSorterOpen(true)}
+        canSummarise={docPlainText(doc) !== ''}
+        isSummarising={isSummarising}
+        onSummarise={handleSummarise}
+        isDeleting={isDeleting}
+        onDelete={handleDelete}
+        onBack={handleBack}
+      />
 
       {loadError ? (
         <View style={styles.centered}>
@@ -375,126 +483,96 @@ export default function NoteScreen() {
             {loadError}
           </ThemedText>
         </View>
-      ) : !loaded ? (
+      ) : !loaded || isDeleting ? (
         <View style={styles.centered}>
           <ActivityIndicator color={theme.text} />
         </View>
       ) : (
-        <>
-          {isEditing ? (
+        <View style={styles.body}>
+          <View style={styles.main}>
+            {notice ? (
+              <Pressable
+                accessibilityRole="alert"
+                accessibilityHint="Dismisses the message"
+                onPress={() => setNotice(null)}
+                style={[styles.notice, { backgroundColor: theme.backgroundElement }]}>
+                <ThemedText type="small" style={styles.errorText}>
+                  {notice}
+                </ThemedText>
+              </Pressable>
+            ) : null}
+
+            <NotePageList
+              ref={listRef}
+              pages={doc.pages}
+              activePageId={activePageId}
+              tool={tool}
+              color={color}
+              readMode={readMode}
+              engine={engine}
+              canAddPage={canAddPage}
+              bottomInset={insets.bottom + (readMode ? 72 : 0)}
+              onAddPage={(position) => insertPage(position)}
+              onActivePageChange={setActivePageId}
+              onTextChange={handleTextChange}
+              onStrokeComplete={handleStrokeComplete}
+              onErase={handleErase}
+            />
+
+            {readMode ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setReadMode(false)}
+                style={({ pressed }) => [
+                  styles.exitReading,
+                  { bottom: insets.bottom + Spacing.four },
+                  pressed && styles.pressed,
+                ]}>
+                <NoteIcon name="pen" size={15} color="#222222" />
+                <Text style={styles.exitReadingText}>Return to edit mode</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {!readMode ? (
             <View
-              style={[
-                styles.toolbarRow,
-                contentWidth !== undefined && { width: contentWidth },
-                {
-                  paddingLeft: Math.max(Spacing.four, insets.left),
-                  paddingRight: Math.max(Spacing.four, insets.right),
-                },
-              ]}>
-              <NoteToolbar onAction={handleFormat} />
+              style={{
+                paddingRight: insets.right,
+                paddingBottom: insets.bottom,
+                backgroundColor: theme.background,
+              }}>
+              <NoteSideToolbar
+                tool={tool}
+                color={color}
+                canUndo={history.past.length > 0}
+                canRedo={history.future.length > 0}
+                onToolChange={handleToolChange}
+                onColorChange={handleColorChange}
+                onUndo={undo}
+                onRedo={redo}
+              />
             </View>
           ) : null}
-
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={[
-              styles.scrollContent,
-              contentWidth !== undefined && { width: contentWidth },
-              {
-                paddingBottom: Spacing.four + insets.bottom,
-                paddingLeft: Math.max(Spacing.four, insets.left),
-                paddingRight: Math.max(Spacing.four, insets.right),
-              },
-            ]}>
-            <View
-              style={[
-                styles.page,
-                { borderColor: theme.text, backgroundColor: theme.backgroundElement },
-              ]}>
-              {isDrawing ? (
-                <NoteSketchPad />
-              ) : isEditing ? (
-                <TextInput
-                  accessibilityLabel="Note title"
-                  value={title}
-                  onChangeText={setTitle}
-                  onBlur={() => title.trim() === '' && setTitle(saved.current.title)}
-                  maxLength={MAX_NOTE_TITLE_LENGTH}
-                  placeholder="Title"
-                  selectTextOnFocus
-                  placeholderTextColor={theme.textSecondary}
-                  returnKeyType="done"
-                  style={[styles.titleInput, { color: theme.text }]}
-                />
-              ) : (
-                <ThemedText accessibilityRole="header" style={styles.titleText}>
-                  {title}
-                </ThemedText>
-              )}
-              <View style={[styles.rule, { backgroundColor: theme.textSecondary }]} />
-
-              {isDrawing ? (
-                <NoteSketchPad />
-              ) : isEditing ? (
-                <TextInput
-                  ref={bodyRef}
-                  accessibilityLabel="Note content"
-                  value={content}
-                  onChangeText={(text) => {
-                    setForcedSelection(null);
-                    setContent(text);
-                  }}
-                  selection={forcedSelection ?? undefined}
-                  onSelectionChange={handleSelectionChange}
-                  onContentSizeChange={(e) => setBodyHeight(e.nativeEvent.contentSize.height)}
-                  maxLength={MAX_NOTE_CONTENT_LENGTH}
-                  multiline
-                  scrollEnabled={false}
-                  autoFocus={content === ''}
-                  textAlignVertical="top"
-                  placeholder="Start writing…"
-                  placeholderTextColor={theme.textSecondary}
-                  style={[styles.bodyInput, { color: theme.text, height: Math.max(320, bodyHeight) }]}
-                />
-              ) : content.trim() === '' ? (
-                <ThemedText themeColor="textSecondary">This page is empty. Tap Edit to write.</ThemedText>
-              ) : (
-                <RichTextView content={content} />
-              )}
-            </View>
-
-            {summariseError ? (
-              <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
-                {summariseError}
-              </ThemedText>
-            ) : null}
-
-            {deleteError ? (
-              <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
-                {deleteError}
-              </ThemedText>
-            ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={isDeleting}
-              onPress={handleDelete}
-              style={({ pressed }) => [
-                styles.deleteButton,
-                confirmDelete && styles.deleteButtonConfirm,
-                (pressed || isDeleting) && styles.pressed,
-              ]}>
-              {isDeleting ? (
-                <ActivityIndicator color="#e5484d" />
-              ) : (
-                <ThemedText type="smallBold" style={confirmDelete ? styles.deleteLabelConfirm : styles.errorText}>
-                  {confirmDelete ? 'Tap again to delete this note' : 'Delete note'}
-                </ThemedText>
-              )}
-            </Pressable>
-          </ScrollView>
-        </>
+        </View>
       )}
+
+      <PageSorterModal
+        visible={sorterOpen}
+        pages={doc.pages}
+        activePageId={activePageId}
+        insertDefault={doc.insertDefault}
+        engine={engine}
+        canAddPage={canAddPage}
+        onClose={() => setSorterOpen(false)}
+        onSelect={(pageId) => {
+          setSorterOpen(false);
+          setActivePageId(pageId);
+          listRef.current?.scrollToPage(pageId);
+        }}
+        onMove={handleMovePage}
+        onDelete={handleDeletePage}
+        onAddPage={(position) => insertPage(position)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -502,49 +580,13 @@ export default function NoteScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    alignItems: 'center',
   },
-  header: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingHorizontal: Spacing.three,
-    paddingBottom: Spacing.three,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  iconButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.two,
-  },
-  modeButton: {
-    height: 40,
-    minWidth: 64,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: Spacing.three,
-  },
-  saveLabel: {
+  body: {
     flex: 1,
-    textAlign: 'center',
-    fontWeight: '400',
+    flexDirection: 'row',
   },
-  pressed: {
-    opacity: 0.65,
-  },
-  errorText: {
-    color: '#e5484d',
+  main: {
+    flex: 1,
   },
   centered: {
     flex: 1,
@@ -552,64 +594,33 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: Spacing.four,
   },
-  toolbarRow: {
-    width: '100%',
-    maxWidth: MaxContentWidth,
-    paddingHorizontal: Spacing.four,
-    paddingTop: Spacing.three,
+  errorText: {
+    color: '#e5484d',
   },
-  scrollContent: {
-    width: '100%',
-    maxWidth: MaxContentWidth,
-    alignSelf: 'center',
-    padding: Spacing.four,
-    gap: Spacing.three,
-  },
-  page: {
-    borderWidth: 1.5,
-    borderRadius: 14,
-    padding: Spacing.four,
-    gap: Spacing.three,
-    minHeight: 420,
-  },
-  titleInput: {
-    fontFamily: Fonts.serif,
-    fontSize: 30,
-    lineHeight: 38,
-    fontWeight: '700',
-    padding: 0,
-    ...WebNoOutlineStyle,
-  },
-  titleText: {
-    fontFamily: Fonts.serif,
-    fontSize: 30,
-    lineHeight: 38,
-    fontWeight: '700',
-  },
-  rule: {
-    height: StyleSheet.hairlineWidth,
-    width: '100%',
-  },
-  bodyInput: {
-    fontFamily: Fonts.serif,
-    fontSize: 17,
-    lineHeight: 26,
-    padding: 0,
-    ...WebNoOutlineStyle,
-  },
-  deleteButton: {
-    alignSelf: 'center',
+  notice: {
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
   },
-  deleteButtonConfirm: {
-    backgroundColor: '#e5484d',
-    borderColor: '#e5484d',
+  exitReading: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#D5D8DD',
+    boxShadow: '0 6px 16px rgba(0, 0, 0, 0.12)',
   },
-  deleteLabelConfirm: {
-    color: '#ffffff',
+  exitReadingText: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: '#222222',
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

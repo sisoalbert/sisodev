@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import {
   MAX_NOTE_BODY_BYTES,
+  type NoteFormat,
   readBoundedJson,
   validateNoteInput,
 } from "../lib/validation.ts";
@@ -10,12 +11,13 @@ import type { AppEnv } from "../types.ts";
 
 export const MAX_NOTES_PER_USER = 200;
 const DEFAULT_TITLE = "Untitled";
-const PREVIEW_LENGTH = 200;
+const NOTE_COLUMNS = "id, title, content, format, created_at, updated_at";
 
 type NoteRow = {
   id: string;
   title: string;
   content: string;
+  format: NoteFormat;
   created_at: string;
   updated_at: string;
 };
@@ -27,6 +29,7 @@ function toNote(row: NoteRow) {
     id: row.id,
     title: row.title,
     content: row.content,
+    format: row.format,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -37,6 +40,7 @@ function toSummary(row: NoteSummaryRow) {
     id: row.id,
     title: row.title,
     preview: row.preview,
+    format: row.format,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -50,10 +54,10 @@ notesRoutes.use("*", requireAuth);
 notesRoutes.get("/", async (c) => {
   const user = c.get("user");
   const { results } = await c.env.DB.prepare(
-    `SELECT id, title, substr(content, 1, ?2) AS preview, created_at, updated_at
-       FROM notes WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT ?3`
+    `SELECT id, title, preview, format, created_at, updated_at
+       FROM notes WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT ?2`
   )
-    .bind(user.id, PREVIEW_LENGTH, MAX_NOTES_PER_USER)
+    .bind(user.id, MAX_NOTES_PER_USER)
     .all<NoteSummaryRow>();
 
   return c.json({ notes: results.map(toSummary) }, 200);
@@ -84,15 +88,25 @@ notesRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     id: crypto.randomUUID(),
     title: validated.title ?? DEFAULT_TITLE,
     content: validated.content ?? "",
+    format: validated.format ?? "markdown",
     created_at: now,
     updated_at: now,
   };
 
   await c.env.DB.prepare(
-    `INSERT INTO notes (id, user_id, title, content, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+    `INSERT INTO notes (id, user_id, title, content, format, preview, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
   )
-    .bind(row.id, user.id, row.title, row.content, row.created_at, row.updated_at)
+    .bind(
+      row.id,
+      user.id,
+      row.title,
+      row.content,
+      row.format,
+      validated.preview ?? "",
+      row.created_at,
+      row.updated_at
+    )
     .run();
 
   return c.json({ note: toNote(row) }, 201);
@@ -101,7 +115,7 @@ notesRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
 notesRoutes.get("/:id", async (c) => {
   const user = c.get("user");
   const row = await c.env.DB.prepare(
-    "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ?1 AND user_id = ?2"
+    `SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?1 AND user_id = ?2`
   )
     .bind(c.req.param("id"), user.id)
     .first<NoteRow>();
@@ -132,15 +146,19 @@ notesRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
     `UPDATE notes
         SET title = COALESCE(?3, title),
             content = COALESCE(?4, content),
-            updated_at = ?5
+            format = COALESCE(?5, format),
+            preview = COALESCE(?6, preview),
+            updated_at = ?7
       WHERE id = ?1 AND user_id = ?2
-      RETURNING id, title, content, created_at, updated_at`
+      RETURNING ${NOTE_COLUMNS}`
   )
     .bind(
       c.req.param("id"),
       user.id,
       validated.title ?? null,
       validated.content ?? null,
+      validated.format ?? null,
+      validated.preview ?? null,
       new Date().toISOString()
     )
     .first<NoteRow>();

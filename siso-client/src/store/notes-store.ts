@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { notePreview } from '@/lib/canvas-note';
 import {
   createNote,
   deleteNote,
@@ -27,7 +28,8 @@ function summarize(note: Note): NoteSummary {
   return {
     id: note.id,
     title: note.title,
-    preview: note.content.slice(0, 200),
+    preview: notePreview(note.content, note.format),
+    format: note.format,
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
   };

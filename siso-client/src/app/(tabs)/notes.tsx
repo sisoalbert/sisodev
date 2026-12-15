@@ -9,7 +9,7 @@ import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
-import { toPlainText } from '@/lib/rich-text';
+import { previewText } from '@/lib/canvas-note';
 import { useNotesStore } from '@/store/notes-store';
 
 const SPINE_COLORS = ['#3c87f7', '#e5484d', '#30a46c', '#f5a524', '#8e4ec6', '#12a594'];
@@ -145,7 +145,7 @@ export default function NotesScreen() {
 
       <View style={styles.grid}>
         {notes.map((note) => {
-          const preview = toPlainText(note.preview);
+          const preview = previewText(note.preview, note.format);
           return (
             <Pressable
               key={note.id}

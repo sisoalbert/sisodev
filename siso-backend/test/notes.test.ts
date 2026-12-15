@@ -34,7 +34,26 @@ function call(token: string | null, path: string, method = "GET", body?: unknown
   });
 }
 
-type Note = { id: string; title: string; content: string; updatedAt: string };
+type Note = { id: string; title: string; content: string; format: string; updatedAt: string };
+type Summary = { id: string; title: string; preview: string; format: string };
+
+function canvasDoc(pages: Array<{ text: string; strokes?: unknown[] }>) {
+  return JSON.stringify({
+    version: 1,
+    insertDefault: "bottom",
+    pages: pages.map((page, index) => ({ id: `p${index}`, text: page.text, strokes: page.strokes ?? [] })),
+  });
+}
+
+const STROKE = {
+  id: "s1",
+  color: "#111111",
+  width: 3,
+  points: [
+    [10, 20, 0.5],
+    [30, 40, 0.6],
+  ],
+};
 
 describe("notes", () => {
   beforeEach(async () => {
@@ -121,7 +140,7 @@ describe("notes", () => {
     expect((await call(token, "", "POST", { title: "   " })).status).toBe(400);
     expect((await call(token, "", "POST", { title: "x".repeat(121) })).status).toBe(400);
     expect((await call(token, "", "POST", { content: 5 })).status).toBe(400);
-    expect((await call(token, "", "POST", { content: "x".repeat(50_001) })).status).toBe(400);
+    expect((await call(token, "", "POST", { content: "x".repeat(250_001) })).status).toBe(400);
 
     const { note } = (await (await call(token, "", "POST", { title: "ok" })).json()) as {
       note: Note;
@@ -133,11 +152,11 @@ describe("notes", () => {
 
   it("accepts large note bodies but rejects oversized payloads", async () => {
     const token = await register("notes-size@example.com");
-    const big = "a".repeat(50_000);
+    const big = "a".repeat(250_000);
     expect((await call(token, "", "POST", { title: "big", content: big })).status).toBe(201);
-    expect((await call(token, "", "POST", { title: "huge", content: "a".repeat(300_000) })).status).toBe(
-      413
-    );
+    expect(
+      (await call(token, "", "POST", { title: "huge", content: "a".repeat(1_100_000) })).status
+    ).toBe(413);
   });
 
   it("deletes a user's notes when the account is deleted", async () => {
@@ -153,5 +172,65 @@ describe("notes", () => {
 
     const row = await env.DB.prepare("SELECT COUNT(*) AS count FROM notes").first<{ count: number }>();
     expect(row?.count).toBe(0);
+  });
+
+  it("stores canvas notes and lists a plain-text preview", async () => {
+    const token = await register("notes-canvas@example.com");
+    const content = canvasDoc([
+      { text: "First page", strokes: [STROKE] },
+      { text: "" },
+      { text: "Third page" },
+    ]);
+
+    const created = await call(token, "", "POST", { title: "Sketch", content, format: "canvas_v1" });
+    expect(created.status).toBe(201);
+    const { note } = (await created.json()) as { note: Note };
+    expect(note.format).toBe("canvas_v1");
+    expect(note.content).toBe(content);
+
+    const read = (await (await call(token, `/${note.id}`)).json()) as { note: Note };
+    expect(read.note.format).toBe("canvas_v1");
+
+    const list = (await (await call(token, "")).json()) as { notes: Summary[] };
+    expect(list.notes[0]).toMatchObject({ format: "canvas_v1", preview: "First page\nThird page" });
+  });
+
+  it("keeps markdown as the default format and switches format with content", async () => {
+    const token = await register("notes-format@example.com");
+    const { note } = (await (await call(token, "", "POST", { content: "# Hello" })).json()) as {
+      note: Note;
+    };
+    expect(note.format).toBe("markdown");
+
+    const toCanvas = await call(token, `/${note.id}`, "PATCH", {
+      content: canvasDoc([{ text: "Converted" }]),
+      format: "canvas_v1",
+    });
+    expect(((await toCanvas.json()) as { note: Note }).note.format).toBe("canvas_v1");
+
+    // A title-only update keeps the canvas format.
+    const renamed = await call(token, `/${note.id}`, "PATCH", { title: "Renamed" });
+    expect(((await renamed.json()) as { note: Note }).note.format).toBe("canvas_v1");
+
+    // Content without a format is Markdown, as older clients send it.
+    const back = await call(token, `/${note.id}`, "PATCH", { content: "plain" });
+    expect(((await back.json()) as { note: Note }).note.format).toBe("markdown");
+
+    const list = (await (await call(token, "")).json()) as { notes: Summary[] };
+    expect(list.notes[0]).toMatchObject({ format: "markdown", preview: "plain" });
+  });
+
+  it("rejects malformed canvas notes", async () => {
+    const token = await register("notes-canvas-bad@example.com");
+    const post = (content: string, format = "canvas_v1") =>
+      call(token, "", "POST", { content, format });
+
+    expect((await post("not json")).status).toBe(400);
+    expect((await post(JSON.stringify({ version: 2, insertDefault: "top", pages: [] }))).status).toBe(400);
+    expect((await post(canvasDoc([]))).status).toBe(400);
+    expect((await post(canvasDoc([{ text: "x", strokes: [{ ...STROKE, color: "red" }] }]))).status).toBe(400);
+    expect((await post(canvasDoc([{ text: "x", strokes: [{ ...STROKE, points: [[1, 2]] }] }]))).status).toBe(400);
+    expect((await post(canvasDoc([{ text: "ok" }]), "rtf")).status).toBe(400);
+    expect((await call(token, "", "POST", { format: "canvas_v1" })).status).toBe(400);
   });
 });

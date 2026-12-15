@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { OPENROUTER_FREE_MODEL, summariseNoteWithOpenRouter } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
 import {
-  MAX_NOTE_BODY_BYTES,
+  MAX_SUMMARISE_BODY_BYTES,
   readBoundedJson,
   validateSummariseInput,
 } from "../lib/validation.ts";
@@ -33,7 +33,7 @@ aiRoutes.post("/summarise", requireAuth, requireCsrfForCookieAuth, async (c) => 
     return c.json({ error: "AI service is not configured" }, 503);
   }
 
-  const parsed = await readBoundedJson(c.req.raw, MAX_NOTE_BODY_BYTES);
+  const parsed = await readBoundedJson(c.req.raw, MAX_SUMMARISE_BODY_BYTES);
   if (!parsed.ok) {
     return c.json({ error: parsed.error }, parsed.status);
   }
