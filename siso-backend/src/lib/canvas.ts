@@ -6,12 +6,17 @@
  * - `canvas_v1`: points are JSON `[x, y, pressure]` arrays; one kind of pen.
  * - `canvas_v2`: each stroke has a pen `tool` and optional `shape`, and its points are one
  *   base64-VLQ string of delta-encoded integers (`siso-client/src/lib/ink-encoding.ts`).
+ *   A page's `text` is always the plain text. Newer clients also store the rich text of the
+ *   page as `markdown`; `text` then stays as its plain mirror, so older apps still show the words
+ *   (without formatting) and the list preview never has to parse Markdown.
  */
 
 export type CanvasFormat = "canvas_v1" | "canvas_v2";
 
 export const MAX_CANVAS_PAGES = 100;
 export const MAX_CANVAS_PAGE_TEXT_LENGTH = 10_000;
+/** Markdown carries formatting markers on top of the plain text, so it gets more room. */
+export const MAX_CANVAS_PAGE_MARKDOWN_LENGTH = 20_000;
 export const MAX_CANVAS_STROKES_PER_PAGE = 5_000;
 export const MAX_CANVAS_POINTS_PER_STROKE = 5_000;
 /** Page units: a page is 1000 wide; a long page can be several A4 heights. */
@@ -138,13 +143,21 @@ export function validateCanvasContent(
     if (typeof page !== "object" || page === null || Array.isArray(page)) {
       return invalid("each page must be an object");
     }
-    const { id, text, strokes } = page as Record<string, unknown>;
+    const { id, text, markdown, strokes } = page as Record<string, unknown>;
     if (typeof id !== "string" || !CANVAS_ID_REGEX.test(id) || pageIds.has(id)) {
       return invalid("each page needs a unique id");
     }
     pageIds.add(id);
     if (typeof text !== "string" || text.length > MAX_CANVAS_PAGE_TEXT_LENGTH) {
       return invalid(`page text must be a string of at most ${MAX_CANVAS_PAGE_TEXT_LENGTH} characters`);
+    }
+    if (
+      markdown !== undefined &&
+      (version === 1 || typeof markdown !== "string" || markdown.length > MAX_CANVAS_PAGE_MARKDOWN_LENGTH)
+    ) {
+      return invalid(
+        `page markdown must be a string of at most ${MAX_CANVAS_PAGE_MARKDOWN_LENGTH} characters (canvas_v2 only)`
+      );
     }
     if (!Array.isArray(strokes) || strokes.length > MAX_CANVAS_STROKES_PER_PAGE) {
       return invalid(`each page holds at most ${MAX_CANVAS_STROKES_PER_PAGE} strokes`);

@@ -2,6 +2,7 @@ import { Image } from 'expo-image';
 import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { type GestureResponderEvent, PixelRatio, StyleSheet, View } from 'react-native';
 
+import { NoteSkiaInk } from '@/components/note-skia-ink';
 import type { NoteSketchPadProps } from '@/components/note-sketch-pad.types';
 import { SpenCanvasView } from '@/components/spen-canvas';
 import { useInkInput } from '@/hooks/use-ink-input';
@@ -133,6 +134,7 @@ export function NoteSketchPad({
   eraser,
   autoShape,
   engine,
+  skia = false,
   selection,
   onInkEdit,
   onSelect,
@@ -177,18 +179,19 @@ export function NoteSketchPad({
   const heightUnits = scale > 0 ? Math.ceil(height / scale) : 0;
   const pending = useMemo(
     () =>
-      base.length === 0 || heightUnits === 0
+      skia || base.length === 0 || heightUnits === 0
         ? null
         : { uri: strokesSvgUri(base, heightUnits), ids: new Set(base.map((s) => s.id)) },
-    [base, heightUnits]
+    [base, heightUnits, skia]
   );
   const unrendered = useMemo(
     () => (imageFailed ? base : base.filter((stroke) => !shown?.ids.has(stroke.id))),
     [base, shown, imageFailed]
   );
   const selectionUri = useMemo(
-    () => (selectedStrokes.length > 0 && heightUnits > 0 ? strokesSvgUri(selectedStrokes, heightUnits) : null),
-    [selectedStrokes, heightUnits]
+    () =>
+      !skia && selectedStrokes.length > 0 && heightUnits > 0 ? strokesSvgUri(selectedStrokes, heightUnits) : null,
+    [selectedStrokes, heightUnits, skia]
   );
   const liveStrokes = useMemo(() => (preview.live ? [preview.live] : []), [preview.live]);
 
@@ -282,6 +285,24 @@ export function NoteSketchPad({
         StyleSheet.absoluteFill,
         { width, height, pointerEvents: interactive ? 'box-none' : 'none' },
       ]}>
+      {skia ? (
+        <NoteSkiaInk
+          // Changing tool changes the page layout (format bar, keyboard) and the pad's touch
+          // handling; a Skia surface that is laid out again without its scene changing stays
+          // blank until the next stroke, so start a fresh canvas with each tool.
+          key={tool ?? 'idle'}
+          width={width}
+          height={height}
+          scale={scale}
+          strokes={base}
+          live={preview.live}
+          selected={selectedStrokes}
+          selectionBox={selectionBox}
+          offset={preview.offset}
+          lasso={preview.lasso}
+        />
+      ) : (
+        <>
       {!imageFailed && shown && base.length > 0 ? (
         <Image
           source={{ uri: shown.uri }}
@@ -346,6 +367,8 @@ export function NoteSketchPad({
           <LassoTrail points={preview.lasso} scale={scale} />
         </View>
       ) : null}
+        </>
+      )}
 
       {interactive && engine === 'spen' ? (
         // Input only. The native canvas paints an opaque background of its own

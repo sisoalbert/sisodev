@@ -7,6 +7,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
+import { markdownToPlainText } from '@/lib/markdown-text';
 import {
   type NotePage,
   PAGE_HEIGHT,
@@ -116,7 +117,7 @@ export function PageSorterModal({
                           lineHeight: Math.max(3, TEXT_LINE_HEIGHT * scale),
                         },
                       ]}>
-                      {page.text}
+                      {markdownToPlainText(page.markdown)}
                     </Text>
                     <NoteSketchPad
                       strokes={page.strokes}

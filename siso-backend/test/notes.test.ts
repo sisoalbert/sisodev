@@ -89,11 +89,16 @@ const V2_STROKE = {
   ]),
 };
 
-function canvasV2Doc(pages: Array<{ text: string; strokes?: unknown[] }>, version = 2) {
+function canvasV2Doc(pages: Array<{ text: string; markdown?: unknown; strokes?: unknown[] }>, version = 2) {
   return JSON.stringify({
     version,
     insertDefault: "top",
-    pages: pages.map((page, index) => ({ id: `p${index}`, text: page.text, strokes: page.strokes ?? [] })),
+    pages: pages.map((page, index) => ({
+      id: `p${index}`,
+      text: page.text,
+      ...(page.markdown === undefined ? {} : { markdown: page.markdown }),
+      strokes: page.strokes ?? [],
+    })),
   });
 }
 
@@ -296,6 +301,25 @@ describe("notes", () => {
 
     const list = (await (await call(token, "")).json()) as { notes: Summary[] };
     expect(list.notes[0]).toMatchObject({ format: "canvas_v2", preview: "Ink page" });
+  });
+
+  it("stores page markdown next to its plain text, and previews the plain text", async () => {
+    const token = await register("notes-v2-md@example.com");
+    const content = canvasV2Doc([{ text: "Title and bold", markdown: "# Title\n\nand **bold**" }]);
+    const created = await call(token, "", "POST", { content, format: "canvas_v2" });
+    expect(created.status).toBe(201);
+    const { note } = (await created.json()) as { note: Note };
+    expect(note.content).toBe(content);
+    const list = (await (await call(token, "")).json()) as { notes: Summary[] };
+    expect(list.notes[0].preview).toBe("Title and bold");
+
+    const post = (pages: Array<{ text: string; markdown?: unknown }>, version = 2, format = "canvas_v2") =>
+      call(token, "", "POST", { content: canvasV2Doc(pages, version), format });
+    expect((await post([{ text: "x", markdown: 5 }])).status).toBe(400);
+    expect((await post([{ text: "x", markdown: "a".repeat(20_001) }])).status).toBe(400);
+    expect((await post([{ text: "x", markdown: "a".repeat(20_000) }])).status).toBe(201);
+    // canvas_v1 pages never had markdown.
+    expect((await post([{ text: "x", markdown: "x" }], 1, "canvas_v1")).status).toBe(400);
   });
 
   it("rejects malformed canvas_v2 notes", async () => {

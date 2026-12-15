@@ -16,6 +16,8 @@ import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
+import type { StyleState } from '@/components/notes/rich-page-editor';
+import { type FormatAction, RichTextBar } from '@/components/notes/rich-text-bar';
 import {
   type ConfigurableTool,
   type NoteTool,
@@ -26,6 +28,7 @@ import { PageSorterModal } from '@/components/notes/page-sorter-modal';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
+import { plainTextToMarkdown } from '@/lib/markdown-text';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
@@ -48,7 +51,7 @@ import {
   removePage,
   serializeDoc,
   setInsertDefault,
-  setPageText,
+  setPageMarkdown,
 } from '@/lib/canvas-note';
 import { strokesToPngDataUrl } from '@/lib/ink-raster';
 import { straightenStrokes } from '@/lib/ink-shapes';
@@ -377,9 +380,26 @@ export default function NoteScreen() {
 
   // --- Page edits ---
 
-  const handleTextChange = useCallback(
-    (pageId: string, text: string) => change(pageId, (d) => setPageText(d, pageId, text), 'text'),
+  const handleMarkdownChange = useCallback(
+    (pageId: string, markdown: string) =>
+      change(pageId, (d) => setPageMarkdown(d, pageId, markdown), 'text'),
     [change]
+  );
+
+  /** Formatting at the caret of the page being typed on; drives the format bar's highlights. */
+  const [formatState, setFormatState] = useState<{ pageId: string; state: StyleState } | null>(null);
+  const handleFormatState = useCallback(
+    (pageId: string, state: StyleState) => setFormatState({ pageId, state }),
+    []
+  );
+  const handleFormat = useCallback(
+    (action: FormatAction) => {
+      const target = activePageId ?? docRef.current.pages[0]?.id;
+      if (target) {
+        listRef.current?.formatPage(target, action);
+      }
+    },
+    [activePageId]
   );
 
   const handleInkEdit = useCallback(
@@ -464,10 +484,10 @@ export default function NoteScreen() {
       if (!page) {
         return;
       }
-      const separator = page.text === '' || page.text.endsWith('\n') ? '' : '\n';
+      const separator = page.markdown === '' || page.markdown.endsWith('\n') ? '' : '\n\n';
       handleInkEdit(page.id, {
         remove: new Set(picked.strokes.map((stroke) => stroke.id)),
-        text: `${page.text}${separator}${typed}`,
+        markdown: `${page.markdown}${separator}${plainTextToMarkdown(typed)}`,
       });
       setSelection(null);
     } catch (e) {
@@ -573,7 +593,7 @@ export default function NoteScreen() {
         content: text.slice(0, MAX_SUMMARY_INPUT_LENGTH),
       });
       // The summary goes on a new first page, so no page's own text is pushed around.
-      insertPage('top', createPage(`Summary\n\n${summary.trim()}`));
+      insertPage('top', createPage(`# Summary\n\n${summary.trim()}`));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not summarise this note');
     } finally {
@@ -699,7 +719,8 @@ export default function NoteScreen() {
               bottomInset={insets.bottom + (readMode ? 72 : 0)}
               onAddPage={(position) => insertPage(position)}
               onActivePageChange={setActivePageId}
-              onTextChange={handleTextChange}
+              onMarkdownChange={handleMarkdownChange}
+              onFormatState={handleFormatState}
               onInkEdit={handleInkEdit}
               onSelect={handleSelect}
             />
@@ -714,6 +735,13 @@ export default function NoteScreen() {
                 onRecolor={handleRecolorSelection}
                 onDelete={handleDeleteSelection}
                 onDone={() => setSelection(null)}
+              />
+            ) : null}
+
+            {!readMode && tool === 'keyboard' ? (
+              <RichTextBar
+                state={formatState?.pageId === activePageId ? formatState.state : null}
+                onFormat={handleFormat}
               />
             ) : null}
 

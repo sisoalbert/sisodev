@@ -1,5 +1,5 @@
 /**
- * The multi-page note document. One JSON payload holds every page's keyboard text and pen
+ * The multi-page note document. One JSON payload holds every page's rich text (Markdown) and pen
  * strokes, so a note drawn with an S Pen on Android renders the same on web and iOS.
  *
  * Coordinates are in page units, not pixels: a page is always `PAGE_WIDTH` units wide and at
@@ -12,6 +12,7 @@
  */
 
 import { decodePoints, encodePoints } from '@/lib/ink-encoding';
+import { markdownToPlainText, plainTextToMarkdown } from '@/lib/markdown-text';
 import { toPlainText } from '@/lib/rich-text';
 
 export const CANVAS_FORMAT = 'canvas_v2';
@@ -30,7 +31,10 @@ export const TEXT_FONT_SIZE = 34;
 export const TEXT_LINE_HEIGHT = 50;
 
 export const MAX_PAGES = 100;
+/** Plain-text mirror of a page (`text` in the stored JSON). */
 export const MAX_PAGE_TEXT_LENGTH = 10_000;
+/** Rich text of a page: formatting markers take room on top of the words. */
+export const MAX_PAGE_MARKDOWN_LENGTH = 20_000;
 export const MAX_STROKES_PER_PAGE = 5_000;
 export const MAX_POINTS_PER_STROKE = 5_000;
 
@@ -112,8 +116,8 @@ export interface Stroke {
 
 export interface NotePage {
   id: string;
-  /** Keyboard text layer. */
-  text: string;
+  /** Keyboard text layer, as Markdown. Stored next to a plain-text mirror (`text`). */
+  markdown: string;
   /** Pen ink layer, drawn on top of the text. */
   strokes: Stroke[];
 }
@@ -130,23 +134,23 @@ export function newId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function createPage(text = ''): NotePage {
-  return { id: newId(), text, strokes: [] };
+export function createPage(markdown = ''): NotePage {
+  return { id: newId(), markdown, strokes: [] };
 }
 
 export function createEmptyDoc(insertDefault: PageInsertPosition = 'bottom'): CanvasNotePayload {
   return { version: 2, insertDefault, pages: [createPage()] };
 }
 
-/** Splits long text at line breaks so each piece fits on one page. */
+/** Splits long Markdown at line breaks so each piece fits on one page. */
 function splitIntoPages(text: string): NotePage[] {
-  if (text.length <= MAX_PAGE_TEXT_LENGTH) {
+  if (text.length <= MAX_PAGE_MARKDOWN_LENGTH) {
     return [createPage(text)];
   }
   const pages: NotePage[] = [];
   let rest = text;
   while (rest.length > 0 && pages.length < MAX_PAGES) {
-    let cut = MAX_PAGE_TEXT_LENGTH;
+    let cut = MAX_PAGE_MARKDOWN_LENGTH;
     if (rest.length > cut) {
       const lineBreak = rest.lastIndexOf('\n', cut);
       cut = lineBreak > cut / 2 ? lineBreak + 1 : cut;
@@ -209,10 +213,17 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
     if (typeof raw !== 'object' || raw === null) {
       continue;
     }
-    const { id, text, strokes } = raw as Record<string, unknown>;
+    const { id, text, markdown, strokes } = raw as Record<string, unknown>;
     pages.push({
       id: typeof id === 'string' && id !== '' ? id : newId(),
-      text: typeof text === 'string' ? text : '',
+      // Pages saved by an app without rich text only have the plain `text`; its characters
+      // are escaped so none of them turns into formatting.
+      markdown:
+        typeof markdown === 'string'
+          ? markdown
+          : typeof text === 'string'
+            ? plainTextToMarkdown(text)
+            : '',
       strokes: Array.isArray(strokes)
         ? strokes.map((s) => sanitizeStroke(s, version)).filter((s): s is Stroke => s !== null)
         : [],
@@ -226,10 +237,10 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
 }
 
 /**
- * Reads a stored note into a canvas document. Markdown notes (and anything unreadable) become
- * text pages, so older notes open in the canvas editor and are saved as `canvas_v2` on the
- * first edit. Markdown markers are kept as typed text, so nothing is lost. `canvas_v1` notes
- * load as they are and are rewritten as `canvas_v2` on their first edit.
+ * Reads a stored note into a canvas document. Markdown notes become pages of rich text (the
+ * old Markdown subset is valid Markdown), and unreadable canvas content becomes text pages, so
+ * older notes open in the canvas editor and are saved as `canvas_v2` on the first edit.
+ * `canvas_v1` notes load as they are and are rewritten as `canvas_v2` on their first edit.
  */
 export function parseNoteContent(content: string, format: NoteFormat | undefined): CanvasNotePayload {
   if (isCanvasFormat(format)) {
@@ -241,6 +252,11 @@ export function parseNoteContent(content: string, format: NoteFormat | undefined
     } catch {
       // Fall through and keep the raw text visible rather than losing it.
     }
+    return {
+      version: 2,
+      insertDefault: 'bottom',
+      pages: splitIntoPages(plainTextToMarkdown(content)),
+    };
   }
   return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content) };
 }
@@ -252,7 +268,9 @@ export function serializeDoc(doc: CanvasNotePayload): string {
     insertDefault: doc.insertDefault,
     pages: doc.pages.map((page) => ({
       id: page.id,
-      text: page.text,
+      markdown: page.markdown,
+      // The plain words of the page, for the list preview and apps that predate rich text.
+      text: markdownToPlainText(page.markdown).slice(0, MAX_PAGE_TEXT_LENGTH),
       strokes: page.strokes.map((stroke) => {
         const stored: Record<string, unknown> = {
           id: stroke.id,
@@ -270,10 +288,10 @@ export function serializeDoc(doc: CanvasNotePayload): string {
   });
 }
 
-/** All typed text, page by page: what the AI summary reads. */
+/** All typed text, page by page, without formatting markers: what the AI summary reads. */
 export function docPlainText(doc: CanvasNotePayload): string {
   return doc.pages
-    .map((page) => page.text.trim())
+    .map((page) => markdownToPlainText(page.markdown))
     .filter((text) => text !== '')
     .join('\n\n');
 }
@@ -283,14 +301,14 @@ export function docHasInk(doc: CanvasNotePayload): boolean {
 }
 
 export function isDocEmpty(doc: CanvasNotePayload): boolean {
-  return doc.pages.every((page) => page.text.trim() === '' && page.strokes.length === 0);
+  return doc.pages.every((page) => page.markdown.trim() === '' && page.strokes.length === 0);
 }
 
 /** Plain-text list preview for a note's stored content, in any format. */
 export function notePreview(content: string, format: NoteFormat | undefined, length = 200): string {
   if (isCanvasFormat(format)) {
     return parseNoteContent(content, format)
-      .pages.map((page) => page.text.trim())
+      .pages.map((page) => markdownToPlainText(page.markdown))
       .filter((text) => text !== '')
       .join('\n')
       .slice(0, length);
@@ -357,21 +375,24 @@ function updatePage(
   return changed ? { ...doc, pages } : doc;
 }
 
-export function setPageText(doc: CanvasNotePayload, pageId: string, text: string): CanvasNotePayload {
-  return updatePage(doc, pageId, (page) => ({ ...page, text: text.slice(0, MAX_PAGE_TEXT_LENGTH) }));
+export function setPageMarkdown(doc: CanvasNotePayload, pageId: string, markdown: string): CanvasNotePayload {
+  return updatePage(doc, pageId, (page) => ({
+    ...page,
+    markdown: markdown.slice(0, MAX_PAGE_MARKDOWN_LENGTH),
+  }));
 }
 
 /**
  * One change to a page's ink, from one gesture or one selection action (one undo step):
  * `remove` these strokes, then `add` these (new strokes, or edited copies with new ids), and
- * optionally replace the page text (handwriting converted to text).
+ * optionally replace the page's Markdown (handwriting converted to text).
  */
 export type InkEdit = {
   remove?: ReadonlySet<string>;
   add?: readonly Stroke[];
   /** Replaces strokes in place, keeping their order (move, recolour, straighten). */
   replace?: ReadonlyMap<string, Stroke>;
-  text?: string;
+  markdown?: string;
 };
 
 export function applyInkEdit(doc: CanvasNotePayload, pageId: string, edit: InkEdit): CanvasNotePayload {
@@ -389,11 +410,12 @@ export function applyInkEdit(doc: CanvasNotePayload, pageId: string, edit: InkEd
         strokes = [...strokes, ...edit.add.slice(0, room)];
       }
     }
-    const text = edit.text === undefined ? page.text : edit.text.slice(0, MAX_PAGE_TEXT_LENGTH);
-    if (strokes === page.strokes && text === page.text) {
+    const markdown =
+      edit.markdown === undefined ? page.markdown : edit.markdown.slice(0, MAX_PAGE_MARKDOWN_LENGTH);
+    if (strokes === page.strokes && markdown === page.markdown) {
       return page;
     }
-    return { ...page, strokes, text };
+    return { ...page, strokes, markdown };
   });
 }
 

@@ -27,6 +27,11 @@ export type NoteSketchPadProps = {
   /** Snap pen strokes that look like lines, rectangles, triangles or ellipses. */
   autoShape: boolean;
   engine: NoteEngine;
+  /**
+   * Draw with a Skia canvas (native only). A Skia canvas is a GPU surface, so only pages near
+   * the one being used get it; the rest, and thumbnails, use the cheaper SVG image.
+   */
+  skia?: boolean;
   /** Stroke ids selected with the lasso on this page, or `null`. */
   selection: ReadonlySet<string> | null;
   /** A gesture changed the ink (one undo step). */

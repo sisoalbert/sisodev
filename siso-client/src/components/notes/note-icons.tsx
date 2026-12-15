@@ -23,7 +23,9 @@ export type NoteIconName =
   | 'palette'
   | 'check'
   | 'tune'
-  | 'shapes';
+  | 'shapes'
+  | 'bullets'
+  | 'numbers';
 
 /**
  * SF Symbols on iOS, Material Symbols on Android and web. `expo-symbols` is already in the
@@ -54,6 +56,8 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   check: { ios: 'checkmark', android: 'check', web: 'check' },
   tune: { ios: 'slider.horizontal.3', android: 'tune', web: 'tune' },
   shapes: { ios: 'square.on.circle', android: 'interests', web: 'interests' },
+  bullets: { ios: 'list.bullet', android: 'format_list_bulleted', web: 'format_list_bulleted' },
+  numbers: { ios: 'list.number', android: 'format_list_numbered', web: 'format_list_numbered' },
 };
 
 type Props = { name: NoteIconName; size?: number; color: string };

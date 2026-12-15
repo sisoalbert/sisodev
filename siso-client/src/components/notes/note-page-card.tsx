@@ -1,14 +1,13 @@
-import { type ComponentRef, type Ref, useState } from 'react';
-import { type LayoutChangeEvent, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useState } from 'react';
+import { type LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 
 import { type Brush, type EraserSettings, NoteSketchPad, type SketchTool } from '@/components/note-sketch-pad';
 import type { PanScrollPhase } from '@/components/note-sketch-pad.types';
+import { type PageEditorInstance, RichPageEditor, type StyleState } from '@/components/notes/rich-page-editor';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
-import { Fonts, WebNoOutlineStyle } from '@/constants/theme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import {
   type InkEdit,
-  MAX_PAGE_TEXT_LENGTH,
   type NotePage,
   PAGE_HEIGHT,
   PAGE_PADDING,
@@ -36,8 +35,12 @@ type Props = {
   readMode: boolean;
   engine: NoteEngine;
   active: boolean;
-  inputRef?: Ref<ComponentRef<typeof TextInput>>;
-  onTextChange: (pageId: string, text: string) => void;
+  /** Draw this page's ink with Skia (pages near the one in use). */
+  skia: boolean;
+  /** Hands the page's rich text editor to the list (null on unmount) so the format bar can use it. */
+  onEditorReady: (pageId: string, editor: PageEditorInstance | null) => void;
+  onFormatState: (pageId: string, state: StyleState) => void;
+  onMarkdownChange: (pageId: string, markdown: string) => void;
   onInkEdit: (pageId: string, edit: InkEdit) => void;
   onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
   onPanScroll?: (phase: PanScrollPhase, dy: number) => void;
@@ -63,8 +66,10 @@ export function NotePageCard({
   readMode,
   engine,
   active,
-  inputRef,
-  onTextChange,
+  skia,
+  onEditorReady,
+  onFormatState,
+  onMarkdownChange,
   onInkEdit,
   onSelect,
   onPanScroll,
@@ -76,6 +81,7 @@ export function NotePageCard({
   const minTextHeight = PAGE_HEIGHT * scale - padding * 2;
   const [contentHeight, setContentHeight] = useState(0);
 
+  // The editor sizes itself to its text; the box around it never gets shorter than a blank A4.
   const textHeight = Math.max(minTextHeight, contentHeight);
   const height = Math.max(textHeight + padding * 2, (lowestInk(page.strokes) + PAGE_PADDING) * scale);
 
@@ -92,33 +98,32 @@ export function NotePageCard({
         { width, height },
         active && total > 1 && !readMode && styles.activePage,
       ]}>
-      <TextInput
-        ref={inputRef}
-        accessibilityLabel={`Page ${index + 1} text`}
-        value={page.text}
-        onChangeText={(text) => onTextChange(page.id, text)}
-        onFocus={() => onActivate(page.id)}
-        onContentSizeChange={(event) => setContentHeight(event.nativeEvent.contentSize.height)}
-        editable={!readMode}
-        multiline
-        scrollEnabled={false}
-        maxLength={MAX_PAGE_TEXT_LENGTH}
-        textAlignVertical="top"
-        placeholder={index === 0 && typing ? 'Start writing…' : undefined}
-        placeholderTextColor="#9E9E9E"
+      <View
+        onLayout={(event) => setContentHeight(event.nativeEvent.layout.height)}
         style={[
           styles.text,
           {
             top: padding,
             left: padding,
             right: padding,
-            height: textHeight,
-            fontSize: TEXT_FONT_SIZE * scale,
-            lineHeight: TEXT_LINE_HEIGHT * scale,
+            minHeight: minTextHeight,
             pointerEvents: typing ? 'auto' : 'none',
           },
-        ]}
-      />
+        ]}>
+        <RichPageEditor
+          markdown={page.markdown}
+          onChangeMarkdown={(markdown) => onMarkdownChange(page.id, markdown)}
+          onChangeState={(state) => onFormatState(page.id, state)}
+          onFocus={() => onActivate(page.id)}
+          onReady={(editor) => onEditorReady(page.id, editor)}
+          editable={!readMode}
+          placeholder={index === 0 && typing ? 'Start writing…' : undefined}
+          fontSize={TEXT_FONT_SIZE * scale}
+          lineHeight={TEXT_LINE_HEIGHT * scale}
+          color={PAPER_INK}
+          style={{ minHeight: minTextHeight }}
+        />
+      </View>
 
       <NoteSketchPad
         strokes={page.strokes}
@@ -129,6 +134,7 @@ export function NotePageCard({
         eraser={eraser}
         autoShape={autoShape}
         engine={engine}
+        skia={skia}
         selection={selection}
         onInkEdit={(edit) => onInkEdit(page.id, edit)}
         onSelect={(ids) => onSelect(page.id, ids)}
@@ -156,10 +162,6 @@ const styles = StyleSheet.create({
   },
   text: {
     position: 'absolute',
-    color: PAPER_INK,
-    fontFamily: Platform.OS === 'web' ? Fonts.sans : undefined,
-    padding: 0,
-    ...WebNoOutlineStyle,
   },
   counter: {
     position: 'absolute',

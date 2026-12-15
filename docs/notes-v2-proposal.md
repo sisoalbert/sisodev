@@ -1,6 +1,6 @@
 # Notes v2 proposal: rich text + S Pen ink + files
 
-Status: **Phase 1 done and deployed** (2026-12-15, see §6); Phases 2–3 are planned. `docs/notes.md` describes what exists now.
+Status: **Phase 1 done and deployed** (2026-12-15, see §6); Phase 2 is in progress (branch `feat/notes-phase-2`); Phase 3 is planned. `docs/notes.md` describes what exists now.
 
 Goal: a Samsung Notes–style editor where typed text is real rich text (headings, bold, lists, links), the S Pen and Apple Pencil can write anywhere with pressure, handwriting becomes searchable text, and images and PDFs live inside notes.
 
@@ -114,7 +114,7 @@ Ship order chosen so each phase is useful on its own, and everything that can go
 | Phase | What | Ships as | Status |
 | :--- | :--- | :--- | :--- |
 | 1 | `canvas_v2` format, pressure pens, highlighter, erasers, lasso, shape auto-fix, straighten, handwriting to text | Backend deploy + OTA update + web deploy | **Done** (2026-12-15) |
-| 2 | Rich text (`react-native-enriched-markdown`), Skia ink, sketch blocks, images and files in R2 | New binary (bump `runtimeVersion`) | Not started |
+| 2 | Rich text (`react-native-enriched-markdown`), Skia ink, sketch blocks, images and files in R2 | New binary (bump `runtimeVersion`) | In progress: rich text done, rest not started |
 | 3 | On-device handwriting and shapes (ML Kit), PDF import and annotation, anchored ink, search | New binary (Expo module) | Not started |
 
 **Deploy order (every phase that changes the format):** backend first (`bun --cwd siso-backend db:migrate:remote` when there are new migrations, then `bun backend:deploy`), then the OTA app update, then the web client. An app that writes `canvas_v2` against an older backend has every save rejected.
@@ -140,9 +140,12 @@ Differences from the original plan:
 
 ### Phase 2 — new binary (bump `runtimeVersion` / app version)
 
-- [ ] `npx expo install react-native-skia expo-build-properties` (Android minSdk 26) and `react-native-enriched-markdown` once `insertImage` is in a stable release (§8).
-- [ ] Text layer → `EnrichedMarkdownTextInput` + formatting bar, pages split into segments at sketch lines (§3); inactive pages render with `EnrichedMarkdownText`; preview and summary read Markdown. Format: `markdown` replaces `text` per page.
-- [ ] Native ink → Skia with the same `ink-render.ts` outlines and gesture-handler `stylusData` input; `react-native-s-pen` kept for the button, eraser tip, Air actions and insertion; retire the `spen` engine in `use-note-engine.ts`.
+- [x] Installed `@shopify/react-native-skia` 2.14.0, `expo-build-properties` (Android minSdk 26) and `react-native-enriched-markdown` 1.2.0 (stable, no images in the input, which the segmented design does not need); app version bumped to 1.1.0 so `runtimeVersion` changes; `package.json` has `"enriched-markdown": { enableCodeHighlight: false, enableMath: false }`.
+- [x] Format: each page has `markdown` plus a plain-text mirror `text` (`lib/markdown-text.ts`); the server accepts the optional `markdown` (≤ 20,000 chars) in `canvas_v2`. Pages written by an older app (only `text`) load with their characters escaped, so words are never lost. Preview, summary and page sorter read the plain text.
+- [x] Text layer → `EnrichedMarkdownTextInput` (`components/notes/rich-page-editor.tsx`) + formatting bar (`rich-text-bar.tsx`: H1, H2, bold, italic, underline, strikethrough, bullets, numbers). The editor is uncontrolled, so document changes from elsewhere (undo, handwriting to text) go in through `setValue`.
+- [ ] Not done yet: pages split into segments at sketch lines (§3); inactive pages rendered with `EnrichedMarkdownText` (today every page mounts an editor); editor caret/format checks on a device (only the web bundle build and typecheck/lint were run).
+- [x] Native ink rendering → Skia (`components/note-skia-ink.tsx`): saved strokes, the stroke being drawn, the lasso selection group and the lasso loop, all from the same `ink-render.ts` outlines (an SVG path string loaded with `Skia.Path.MakeFromSVGString`, cached per stroke). One GPU canvas per page is heavy, so only pages within 2 of the active one use Skia; farther pages and the page-sorter thumbnails keep the SVG image (`skia` prop of `NoteSketchPad`). Checked on the iOS simulator: pen, highlighter, lasso select and drag, and a real S Pen note.
+- [ ] Not done yet: input through gesture-handler `stylusData` (pressure, tilt, hover, palm rejection); `react-native-s-pen` limited to the button, eraser tip, Air actions and insertion; retire the `spen` engine in `use-note-engine.ts` (needs a Galaxy to test).
 - [ ] Sketch blocks (`siso-ink://`), private R2 bucket + signed URLs for images and files.
 
 ### Phase 3
