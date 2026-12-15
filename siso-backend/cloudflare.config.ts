@@ -57,6 +57,8 @@ export default defineConfig(({ mode }) => {
         ),
         // Resend API key. Local: .dev.vars. Production: `cf workers secrets update RESEND_API_KEY`.
         RESEND_API_KEY: bindings.secret(),
+        // OpenRouter API key for AI routes. Local: .dev.vars. Production: `cf workers secrets update OPENROUTER_API_KEY --type secret_text`.
+        OPENROUTER_API_KEY: bindings.secret(),
         // Public Web OAuth 2.0 Client ID from Firebase/GCP project `sisodv`, used to verify
         // Google Sign-In ID tokens (`aud` claim) from iOS, Android and Web clients.
         GOOGLE_WEB_CLIENT_ID: bindings.text(

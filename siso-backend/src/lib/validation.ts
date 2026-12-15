@@ -509,3 +509,45 @@ export function validateWsTicketInput(body: unknown): WsTicketValidationResult {
 
   return { ok: false, error: "scope must be 'inbox' or 'room'" };
 }
+
+export type SummariseInputValidationResult =
+  | { ok: true; content: string; title?: string }
+  | { ok: false; error: string };
+
+export function validateSummariseInput(body: unknown): SummariseInputValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.content !== "string") {
+    return { ok: false, error: "Note content is required" };
+  }
+
+  const content = record.content.trim();
+  if (content.length === 0) {
+    return { ok: false, error: "Note content cannot be empty" };
+  }
+  if (record.content.length > MAX_NOTE_CONTENT_LENGTH) {
+    return {
+      ok: false,
+      error: `Content must be at most ${MAX_NOTE_CONTENT_LENGTH} characters`,
+    };
+  }
+
+  let title: string | undefined;
+  if (record.title !== undefined) {
+    if (typeof record.title !== "string") {
+      return { ok: false, error: "Title must be a string" };
+    }
+    const trimmedTitle = record.title.trim();
+    if (trimmedTitle.length > MAX_NOTE_TITLE_LENGTH) {
+      return { ok: false, error: `Title must be at most ${MAX_NOTE_TITLE_LENGTH} characters` };
+    }
+    if (trimmedTitle.length > 0) {
+      title = trimmedTitle;
+    }
+  }
+
+  return { ok: true, content, title };
+}

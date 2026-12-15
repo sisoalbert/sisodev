@@ -14,13 +14,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/icon';
+import { NoteSketchPad } from '@/components/note-sketch-pad';
 import { type FormatAction, NoteToolbar } from '@/components/note-toolbar';
 import { RichTextView } from '@/components/rich-text-view';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
+import { useSpen } from '@/hooks/use-spen';
 import { useTheme } from '@/hooks/use-theme';
+import { summariseNote } from '@/lib/ai-api';
 import {
   getNote,
   MAX_NOTE_CONTENT_LENGTH,
@@ -39,7 +42,7 @@ import { useNotesStore } from '@/store/notes-store';
 const AUTOSAVE_DELAY_MS = 700;
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
-type Mode = 'read' | 'edit';
+type Mode = 'read' | 'edit' | 'draw';
 
 const SAVE_LABEL: Record<SaveState, string> = {
   idle: '',
@@ -72,6 +75,8 @@ export default function NoteScreen() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isSummarising, setIsSummarising] = useState(false);
+  const [summariseError, setSummariseError] = useState<string | null>(null);
 
   const latest = useRef({ title, content });
   const saved = useRef({ title: '', content: '' });
@@ -222,6 +227,37 @@ export default function NoteScreen() {
     []
   );
 
+  const handleSummarise = useCallback(async () => {
+    if (!session || !id || isSummarising) {
+      return;
+    }
+    const { title: currentTitle, content: currentContent } = latest.current;
+    if (currentContent.trim() === '') {
+      return;
+    }
+
+    setIsSummarising(true);
+    setSummariseError(null);
+    try {
+      const { summary } = await summariseNote(session, {
+        title: currentTitle.trim() || undefined,
+        content: currentContent,
+      });
+      const summaryBlock = `## Summary\n${summary.trim()}`;
+      const nextContent = `${summaryBlock}\n\n${latest.current.content}`.slice(
+        0,
+        MAX_NOTE_CONTENT_LENGTH
+      );
+      latest.current = { ...latest.current, content: nextContent };
+      setContent(nextContent);
+      void flush();
+    } catch (e) {
+      setSummariseError(e instanceof Error ? e.message : 'Could not summarise this note');
+    } finally {
+      setIsSummarising(false);
+    }
+  }, [session, id, isSummarising, flush]);
+
   const handleDelete = useCallback(async () => {
     if (!session || !id) {
       return;
@@ -249,7 +285,13 @@ export default function NoteScreen() {
   }, [session, id, confirmDelete, removeFromStore]);
 
   const isEditing = mode === 'edit';
+  const isDrawing = mode === 'draw';
   const showLabel = saveState === 'saving' || saveState === 'saved' || saveState === 'error';
+
+  useSpen({
+    enabled: loaded,
+    onPenDetached: () => setMode('draw'),
+  });
 
   return (
     <KeyboardAvoidingView
@@ -282,12 +324,48 @@ export default function NoteScreen() {
         </ThemedText>
 
         {loaded ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setMode(isEditing ? 'read' : 'edit')}
-            style={({ pressed }) => [styles.modeButton, { borderColor: theme.text }, pressed && styles.pressed]}>
-            <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Summarise note"
+              disabled={isSummarising || isDrawing || content.trim() === ''}
+              onPress={handleSummarise}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                (pressed || isSummarising || isDrawing || content.trim() === '') && styles.pressed,
+              ]}>
+              {isSummarising ? (
+                <ActivityIndicator size="small" color={theme.text} />
+              ) : (
+                <ThemedText type="smallBold">Summarise</ThemedText>
+              )}
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isDrawing ? 'Exit S Pen drawing' : 'Draw with S Pen'}
+              accessibilityState={{ selected: isDrawing }}
+              onPress={() => setMode(isDrawing ? 'read' : 'draw')}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                isDrawing && { backgroundColor: theme.backgroundSelected },
+                pressed && styles.pressed,
+              ]}>
+              <ThemedText type="smallBold">{isDrawing ? 'Done' : 'Draw'}</ThemedText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMode(isEditing ? 'read' : 'edit')}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                isEditing && { backgroundColor: theme.backgroundSelected },
+                pressed && styles.pressed,
+              ]}>
+              <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
+            </Pressable>
+          </View>
         ) : null}
       </View>
 
@@ -333,7 +411,9 @@ export default function NoteScreen() {
                 styles.page,
                 { borderColor: theme.text, backgroundColor: theme.backgroundElement },
               ]}>
-              {isEditing ? (
+              {isDrawing ? (
+                <NoteSketchPad />
+              ) : isEditing ? (
                 <TextInput
                   accessibilityLabel="Note title"
                   value={title}
@@ -353,7 +433,9 @@ export default function NoteScreen() {
               )}
               <View style={[styles.rule, { backgroundColor: theme.textSecondary }]} />
 
-              {isEditing ? (
+              {isDrawing ? (
+                <NoteSketchPad />
+              ) : isEditing ? (
                 <TextInput
                   ref={bodyRef}
                   accessibilityLabel="Note content"
@@ -380,6 +462,12 @@ export default function NoteScreen() {
                 <RichTextView content={content} />
               )}
             </View>
+
+            {summariseError ? (
+              <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
+                {summariseError}
+              </ThemedText>
+            ) : null}
 
             {deleteError ? (
               <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
@@ -432,6 +520,11 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
   },
   modeButton: {
     height: 40,

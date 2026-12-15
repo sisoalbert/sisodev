@@ -27,6 +27,7 @@ export const RATE_LIMITS = {
   userSearch: { limit: 60, windowSeconds: 60 },
   openDirectChat: { limit: 30, windowSeconds: 60 },
   wsUpgradeFailIp: { limit: 30, windowSeconds: 60 },
+  aiSummariseUser: { limit: 20, windowSeconds: 15 * 60 },
 } as const;
 
 /**

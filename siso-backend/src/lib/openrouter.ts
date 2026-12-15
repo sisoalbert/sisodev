@@ -1,0 +1,203 @@
+export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+export const OPENROUTER_FREE_MODEL = "openrouter/free";
+const DEFAULT_SITE_URL = "https://sisodev.com";
+const DEFAULT_SITE_NAME = "Siso";
+/** Budget for all attempts together, so a retry cannot double the wait. */
+const REQUEST_TIMEOUT_MS = 25_000;
+/** `openrouter/free` picks a model per call, so one retry often lands on a working one. */
+const MAX_ATTEMPTS = 2;
+const LOG_TEXT_LIMIT = 300;
+
+export type SummariseNoteParams = {
+  apiKey: string;
+  content: string;
+  title?: string;
+  siteUrl?: string;
+  siteName?: string;
+};
+
+export type SummariseNoteResult =
+  | { ok: true; summary: string; model: string }
+  | { ok: false; status: 429 | 502; error: string };
+
+type OpenRouterError = {
+  code?: unknown;
+  message?: unknown;
+};
+
+type OpenRouterChatResponse = {
+  model?: unknown;
+  error?: OpenRouterError;
+  choices?: Array<{
+    finish_reason?: unknown;
+    native_finish_reason?: unknown;
+    error?: OpenRouterError;
+    message?: {
+      content?: unknown;
+      reasoning?: unknown;
+    };
+  }>;
+};
+
+type AttemptResult =
+  | { ok: true; summary: string; model: string }
+  | { ok: false; status: 429 | 502; error: string; retryable: boolean };
+
+function truncate(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > LOG_TEXT_LIMIT ? `${text.slice(0, LOG_TEXT_LIMIT)}…` : text;
+}
+
+function logError(event: string, fields: Record<string, unknown>): void {
+  console.error(JSON.stringify({ event, ...fields }));
+}
+
+function buildRequestBody(params: SummariseNoteParams): string {
+  const userMessage = params.title
+    ? `Title: ${params.title}\n\n${params.content}`
+    : params.content;
+
+  return JSON.stringify({
+    model: OPENROUTER_FREE_MODEL,
+    messages: [
+      {
+        role: "system",
+        content:
+          "Summarise the user's note concisely in 2-4 sentences or short bullet points. Use plain text or basic Markdown (**bold**, *italic*, `-` bullets). Do not include a heading or preamble like 'Summary:'.",
+      },
+      {
+        role: "user",
+        content: userMessage,
+      },
+    ],
+  });
+}
+
+async function attemptSummary(
+  params: SummariseNoteParams,
+  body: string,
+  signal: AbortSignal,
+  attempt: number
+): Promise<AttemptResult> {
+  let response: Response;
+  try {
+    response = await fetch(OPENROUTER_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        "HTTP-Referer": params.siteUrl ?? DEFAULT_SITE_URL,
+        "X-Title": params.siteName ?? DEFAULT_SITE_NAME,
+        "Content-Type": "application/json",
+      },
+      body,
+      signal,
+    });
+  } catch (error) {
+    logError("openrouter_request_failed", {
+      attempt,
+      message: error instanceof Error ? error.message : "unknown_error",
+    });
+    // A timeout has used the whole budget; anything else is a transient network failure.
+    return {
+      ok: false,
+      status: 502,
+      error: "Could not reach AI provider",
+      retryable: !signal.aborted,
+    };
+  }
+
+  if (!response.ok) {
+    logError("openrouter_http_error", {
+      attempt,
+      status: response.status,
+      body: truncate(await response.text().catch(() => undefined)),
+    });
+    if (response.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        error: "AI provider is busy. Please try again shortly",
+        retryable: false,
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      error: "Could not summarise note right now",
+      retryable: response.status >= 500,
+    };
+  }
+
+  let data: OpenRouterChatResponse;
+  try {
+    data = (await response.json()) as OpenRouterChatResponse;
+  } catch (error) {
+    logError("openrouter_invalid_json", {
+      attempt,
+      message: error instanceof Error ? error.message : "unknown_error",
+    });
+    return { ok: false, status: 502, error: "Invalid response from AI provider", retryable: true };
+  }
+
+  const choice = data.choices?.[0];
+  const model =
+    typeof data.model === "string" && data.model.trim() ? data.model.trim() : OPENROUTER_FREE_MODEL;
+  const rawContent = choice?.message?.content;
+  const summary = typeof rawContent === "string" ? rawContent.trim() : "";
+  // OpenRouter can report a provider failure inside a 200 response.
+  const upstreamError = data.error ?? choice?.error;
+
+  if (upstreamError || !summary) {
+    // Metadata only: never log the note or the model's output.
+    logError(upstreamError ? "openrouter_upstream_error" : "openrouter_empty_summary", {
+      attempt,
+      model,
+      choices: data.choices?.length ?? 0,
+      finishReason: truncate(choice?.finish_reason),
+      nativeFinishReason: truncate(choice?.native_finish_reason),
+      contentType: rawContent === null ? "null" : typeof rawContent,
+      hasReasoning: typeof choice?.message?.reasoning === "string" && choice.message.reasoning !== "",
+      errorCode: truncate(upstreamError?.code),
+      errorMessage: truncate(upstreamError?.message),
+    });
+    return {
+      ok: false,
+      status: 502,
+      error: upstreamError
+        ? "Could not summarise note right now"
+        : "AI provider returned an empty summary",
+      retryable: true,
+    };
+  }
+
+  return { ok: true, summary, model };
+}
+
+/**
+ * Calls OpenRouter's Free Models Router (`openrouter/free`) to summarise a note,
+ * retrying once when the routed model fails or returns nothing.
+ */
+export async function summariseNoteWithOpenRouter(
+  params: SummariseNoteParams
+): Promise<SummariseNoteResult> {
+  const body = buildRequestBody(params);
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+
+  let result: AttemptResult | undefined;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    result = await attemptSummary(params, body, signal, attempt);
+    if (result.ok || !result.retryable || signal.aborted) {
+      break;
+    }
+  }
+
+  // MAX_ATTEMPTS >= 1, so the loop always assigns a result.
+  const final = result as AttemptResult;
+  if (final.ok) {
+    return final;
+  }
+  return { ok: false, status: final.status, error: final.error };
+}

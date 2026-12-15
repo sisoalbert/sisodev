@@ -14,6 +14,7 @@ export default defineConfig(async () => {
           bindings: {
             TEST_MIGRATIONS: migrations,
             RESEND_API_KEY: "re_test_key",
+            OPENROUTER_API_KEY: "or_test_key",
           },
         },
       }),
