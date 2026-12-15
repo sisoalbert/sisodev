@@ -14,12 +14,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/icon';
+import { NoteSketchPad } from '@/components/note-sketch-pad';
 import { type FormatAction, NoteToolbar } from '@/components/note-toolbar';
 import { RichTextView } from '@/components/rich-text-view';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
+import { useSpen } from '@/hooks/use-spen';
 import { useTheme } from '@/hooks/use-theme';
 import {
   getNote,
@@ -39,7 +41,7 @@ import { useNotesStore } from '@/store/notes-store';
 const AUTOSAVE_DELAY_MS = 700;
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
-type Mode = 'read' | 'edit';
+type Mode = 'read' | 'edit' | 'draw';
 
 const SAVE_LABEL: Record<SaveState, string> = {
   idle: '',
@@ -249,7 +251,13 @@ export default function NoteScreen() {
   }, [session, id, confirmDelete, removeFromStore]);
 
   const isEditing = mode === 'edit';
+  const isDrawing = mode === 'draw';
   const showLabel = saveState === 'saving' || saveState === 'saved' || saveState === 'error';
+
+  useSpen({
+    enabled: loaded,
+    onPenDetached: () => setMode('draw'),
+  });
 
   return (
     <KeyboardAvoidingView
@@ -282,12 +290,32 @@ export default function NoteScreen() {
         </ThemedText>
 
         {loaded ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setMode(isEditing ? 'read' : 'edit')}
-            style={({ pressed }) => [styles.modeButton, { borderColor: theme.text }, pressed && styles.pressed]}>
-            <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isDrawing ? 'Exit S Pen drawing' : 'Draw with S Pen'}
+              accessibilityState={{ selected: isDrawing }}
+              onPress={() => setMode(isDrawing ? 'read' : 'draw')}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                isDrawing && { backgroundColor: theme.backgroundSelected },
+                pressed && styles.pressed,
+              ]}>
+              <ThemedText type="smallBold">{isDrawing ? 'Done' : 'Draw'}</ThemedText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMode(isEditing ? 'read' : 'edit')}
+              style={({ pressed }) => [
+                styles.modeButton,
+                { borderColor: theme.text },
+                isEditing && { backgroundColor: theme.backgroundSelected },
+                pressed && styles.pressed,
+              ]}>
+              <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
+            </Pressable>
+          </View>
         ) : null}
       </View>
 
@@ -333,7 +361,9 @@ export default function NoteScreen() {
                 styles.page,
                 { borderColor: theme.text, backgroundColor: theme.backgroundElement },
               ]}>
-              {isEditing ? (
+              {isDrawing ? (
+                <NoteSketchPad />
+              ) : isEditing ? (
                 <TextInput
                   accessibilityLabel="Note title"
                   value={title}
@@ -353,7 +383,9 @@ export default function NoteScreen() {
               )}
               <View style={[styles.rule, { backgroundColor: theme.textSecondary }]} />
 
-              {isEditing ? (
+              {isDrawing ? (
+                <NoteSketchPad />
+              ) : isEditing ? (
                 <TextInput
                   ref={bodyRef}
                   accessibilityLabel="Note content"
@@ -432,6 +464,11 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
   },
   modeButton: {
     height: 40,
