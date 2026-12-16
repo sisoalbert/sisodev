@@ -1,0 +1,63 @@
+# Mirrors .gitignore for EAS Build, but allows siso-client/config/firebase/
+# and siso-client/config/spen/ to be included in build archives.
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# app
+ios/
+android/
+.env
+# Native
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+.env
+
+# typescript
+*.tsbuildinfo
+
+app-example
+.vercel
+
+# build
+**.ipa
+**.apk
+build-*.aab
+
+# Samsung S Pen Remote SDK (raw archives)
+SpenRemoteSDK_v1.0.1/
+SpenRemoteSDK_v1.0.1.zip
+
+# Cloudflare
+.cloudflare/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+
+# local curl cookie jars (contain session tokens)
+cookies.txt
