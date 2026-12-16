@@ -9,6 +9,8 @@
  *   A page's `text` is always the plain text. Newer clients also store the rich text of the
  *   page as `markdown`; `text` then stays as its plain mirror, so older apps still show the words
  *   (without formatting) and the list preview never has to parse Markdown.
+ *   Sketch blocks are stored once per note in `inks` (id → `{ id, height, strokes }`), and a
+ *   page's Markdown points at one with a whole line `![sketch](siso-ink://<id>)`.
  */
 
 export type CanvasFormat = "canvas_v1" | "canvas_v2";
@@ -19,6 +21,10 @@ export const MAX_CANVAS_PAGE_TEXT_LENGTH = 10_000;
 export const MAX_CANVAS_PAGE_MARKDOWN_LENGTH = 20_000;
 export const MAX_CANVAS_STROKES_PER_PAGE = 5_000;
 export const MAX_CANVAS_POINTS_PER_STROKE = 5_000;
+/** Sketch blocks (`inks` in canvas_v2): a drawing box inside a page's text flow. */
+export const MAX_CANVAS_INK_BLOCKS = 100;
+export const MIN_CANVAS_INK_HEIGHT = 120;
+export const MAX_CANVAS_INK_HEIGHT = 6_000;
 /** Page units: a page is 1000 wide; a long page can be several A4 heights. */
 const MAX_COORDINATE = 1_000_000;
 
@@ -102,6 +108,73 @@ function checkLegacyPoints(points: unknown): string | null {
   return null;
 }
 
+/** Checks one stroke of a page or a sketch block; returns an error message or `null`. */
+function checkStroke(stroke: unknown, version: 1 | 2): string | null {
+  if (typeof stroke !== "object" || stroke === null || Array.isArray(stroke)) {
+    return "each stroke must be an object";
+  }
+  const { id: strokeId, color, width, points, tool, shape } = stroke as Record<string, unknown>;
+  if (typeof strokeId !== "string" || !CANVAS_ID_REGEX.test(strokeId)) {
+    return "each stroke needs an id";
+  }
+  if (typeof color !== "string" || !HEX_COLOR_REGEX.test(color)) {
+    return "stroke color must be #RRGGBB";
+  }
+  if (!isFiniteNumber(width) || width <= 0 || width > 100) {
+    return "stroke width must be between 0 and 100";
+  }
+  if (version === 1) {
+    return checkLegacyPoints(points);
+  }
+  if (typeof tool !== "string" || !PEN_TOOLS.has(tool)) {
+    return "stroke tool must be pen, fountain, pencil or highlighter";
+  }
+  if (shape !== undefined && (typeof shape !== "string" || !SHAPES.has(shape))) {
+    return "stroke shape must be line, rectangle, ellipse or triangle";
+  }
+  if (typeof points !== "string") {
+    return "points must be an encoded string";
+  }
+  const checked = checkEncodedPoints(points);
+  return typeof checked === "string" ? checked : null;
+}
+
+/** Checks the `inks` map of a canvas_v2 document; returns an error message or `null`. */
+function checkInks(inks: unknown): string | null {
+  if (inks === undefined) {
+    return null;
+  }
+  if (typeof inks !== "object" || inks === null || Array.isArray(inks)) {
+    return "inks must be an object";
+  }
+  const entries = Object.entries(inks as Record<string, unknown>);
+  if (entries.length > MAX_CANVAS_INK_BLOCKS) {
+    return `at most ${MAX_CANVAS_INK_BLOCKS} sketch blocks`;
+  }
+  for (const [key, block] of entries) {
+    if (typeof block !== "object" || block === null || Array.isArray(block)) {
+      return "each sketch block must be an object";
+    }
+    const { id, height, strokes } = block as Record<string, unknown>;
+    if (typeof id !== "string" || !CANVAS_ID_REGEX.test(id) || id !== key) {
+      return "each sketch block needs an id that matches its key";
+    }
+    if (!isFiniteNumber(height) || height < MIN_CANVAS_INK_HEIGHT || height > MAX_CANVAS_INK_HEIGHT) {
+      return `sketch height must be between ${MIN_CANVAS_INK_HEIGHT} and ${MAX_CANVAS_INK_HEIGHT}`;
+    }
+    if (!Array.isArray(strokes) || strokes.length > MAX_CANVAS_STROKES_PER_PAGE) {
+      return `each sketch holds at most ${MAX_CANVAS_STROKES_PER_PAGE} strokes`;
+    }
+    for (const stroke of strokes as unknown[]) {
+      const error = checkStroke(stroke, 2);
+      if (error) {
+        return error;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Checks the shape of a canvas document stored as `format` and returns the plain text of its
  * pages for the list preview.
@@ -137,6 +210,14 @@ export function validateCanvasContent(
     return invalid(`at most ${MAX_CANVAS_PAGES} pages`);
   }
 
+  if (version === 1 && record.inks !== undefined) {
+    return invalid("canvas_v1 has no sketch blocks");
+  }
+  const inksError = checkInks(record.inks);
+  if (inksError) {
+    return invalid(inksError);
+  }
+
   const texts: string[] = [];
   const pageIds = new Set<string>();
   for (const page of record.pages as unknown[]) {
@@ -163,38 +244,9 @@ export function validateCanvasContent(
       return invalid(`each page holds at most ${MAX_CANVAS_STROKES_PER_PAGE} strokes`);
     }
     for (const stroke of strokes as unknown[]) {
-      if (typeof stroke !== "object" || stroke === null || Array.isArray(stroke)) {
-        return invalid("each stroke must be an object");
-      }
-      const { id: strokeId, color, width, points, tool, shape } = stroke as Record<string, unknown>;
-      if (typeof strokeId !== "string" || !CANVAS_ID_REGEX.test(strokeId)) {
-        return invalid("each stroke needs an id");
-      }
-      if (typeof color !== "string" || !HEX_COLOR_REGEX.test(color)) {
-        return invalid("stroke color must be #RRGGBB");
-      }
-      if (!isFiniteNumber(width) || width <= 0 || width > 100) {
-        return invalid("stroke width must be between 0 and 100");
-      }
-      if (version === 1) {
-        const error = checkLegacyPoints(points);
-        if (error) {
-          return invalid(error);
-        }
-        continue;
-      }
-      if (typeof tool !== "string" || !PEN_TOOLS.has(tool)) {
-        return invalid("stroke tool must be pen, fountain, pencil or highlighter");
-      }
-      if (shape !== undefined && (typeof shape !== "string" || !SHAPES.has(shape))) {
-        return invalid("stroke shape must be line, rectangle, ellipse or triangle");
-      }
-      if (typeof points !== "string") {
-        return invalid("points must be an encoded string");
-      }
-      const checked = checkEncodedPoints(points);
-      if (typeof checked === "string") {
-        return invalid(checked);
+      const error = checkStroke(stroke, version);
+      if (error) {
+        return invalid(error);
       }
     }
     if (text.trim() !== "") {

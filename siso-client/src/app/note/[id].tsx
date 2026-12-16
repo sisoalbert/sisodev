@@ -18,6 +18,7 @@ import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
 import type { StyleState } from '@/components/notes/rich-page-editor';
 import { type FormatAction, RichTextBar } from '@/components/notes/rich-text-bar';
+import type { SketchActions } from '@/components/notes/sketch-block';
 import {
   type ConfigurableTool,
   type NoteTool,
@@ -34,7 +35,12 @@ import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
 import {
   addPage,
+  applyBlockInkEdit,
   applyInkEdit,
+  deleteSketch,
+  INK_HEIGHT_STEP,
+  insertSketch,
+  setInkHeight,
   CANVAS_FORMAT,
   type CanvasNotePayload,
   createEmptyDoc,
@@ -90,7 +96,8 @@ const SAVE_LABEL: Record<SaveState, string> = {
 type HistoryEntry = { doc: CanvasNotePayload; pageId: string | null };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
 type ChangeKind = 'text' | 'edit' | 'setting';
-type Selection = { pageId: string; ids: ReadonlySet<string> };
+/** A lasso selection: strokes of a page's own ink, or (with `inkId`) of one of its sketch blocks. */
+type Selection = { pageId: string; inkId?: string; ids: ReadonlySet<string> };
 
 export default function NoteScreen() {
   const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
@@ -114,6 +121,8 @@ export default function NoteScreen() {
   const [penSettings, setPenSettingsState] = useState<PenSettings>(rememberedPenSettings);
   const [settingsTool, setSettingsTool] = useState<ConfigurableTool | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** The sketch block open for drawing, if any. */
+  const [editingInk, setEditingInk] = useState<{ pageId: string; inkId: string } | null>(null);
   const [isConverting, setIsConverting] = useState(false);
   const noteKey = `${id ?? ''}:${isNewNote ? '1' : '0'}`;
   const [readModeState, setReadModeState] = useState<{ key: string; value: boolean }>({
@@ -183,8 +192,9 @@ export default function NoteScreen() {
       return null;
     }
     const page = doc.pages.find((p) => p.id === selection.pageId);
-    const ids = new Set(page?.strokes.filter((stroke) => selection.ids.has(stroke.id)).map((stroke) => stroke.id));
-    return ids.size > 0 ? { pageId: selection.pageId, ids } : null;
+    const strokes = selection.inkId ? doc.inks[selection.inkId]?.strokes : page?.strokes;
+    const ids = new Set(strokes?.filter((stroke) => selection.ids.has(stroke.id)).map((stroke) => stroke.id));
+    return ids.size > 0 ? { pageId: selection.pageId, inkId: selection.inkId, ids } : null;
   }, [selection, tool, doc]);
 
   useEffect(() => {
@@ -411,6 +421,82 @@ export default function NoteScreen() {
     setSelection(ids && ids.size > 0 ? { pageId, ids } : null);
   }, []);
 
+  // --- Sketch blocks ---
+
+  const handleBlockEdit = useCallback(
+    (inkId: string, edit: InkEdit) => {
+      const page = docRef.current.pages.find((p) => p.markdown.includes(inkId));
+      change(page?.id ?? null, (d) => applyBlockInkEdit(d, inkId, edit), 'edit');
+    },
+    [change]
+  );
+
+  /** One stroke edit on whatever the selection is in: a page's own ink or a sketch block. */
+  const editSelected = useCallback(
+    (target: { pageId: string; inkId?: string }, edit: InkEdit) =>
+      target.inkId ? handleBlockEdit(target.inkId, edit) : handleInkEdit(target.pageId, edit),
+    [handleBlockEdit, handleInkEdit]
+  );
+
+  // A sketch that is gone (undone, deleted) or hidden by reading mode is not open.
+  const editingInkId =
+    editingInk && !readMode && doc.inks[editingInk.inkId] ? editingInk.inkId : null;
+
+  const sketchActions = useMemo<SketchActions>(
+    () => ({
+      editingInkId,
+      selection: selection?.inkId && tool === 'lasso' ? { inkId: selection.inkId, ids: selection.ids } : null,
+      onEdit: (pageId, inkId) => {
+        setEditingInk({ pageId, inkId });
+        setActivePageId(pageId);
+        setSelection(null);
+        // Tapping a sketch with the keyboard tool opens it with the pen.
+        setToolChoice((current) => (current === null || current === 'keyboard' ? 'pen' : current));
+      },
+      onDone: () => {
+        setEditingInk(null);
+        setSelection(null);
+      },
+      onInkEdit: handleBlockEdit,
+      onSelect: (pageId, inkId, ids) =>
+        setSelection(ids && ids.size > 0 ? { pageId, inkId, ids } : null),
+      onGrow: (inkId) => {
+        const block = docRef.current.inks[inkId];
+        const page = docRef.current.pages.find((p) => p.markdown.includes(inkId));
+        if (block) {
+          change(page?.id ?? null, (d) => setInkHeight(d, inkId, block.height + INK_HEIGHT_STEP), 'edit');
+        }
+      },
+      onDelete: (pageId, inkId) => {
+        change(pageId, (d) => deleteSketch(d, pageId, inkId), 'edit');
+        setEditingInk(null);
+        setSelection(null);
+      },
+    }),
+    [editingInkId, selection, tool, handleBlockEdit, change]
+  );
+
+  /** Insert > Sketch: a new block after the text being typed in, open for drawing. */
+  const handleInsertSketch = useCallback(() => {
+    const pageId = activePageId ?? docRef.current.pages[0]?.id;
+    if (!pageId) {
+      return;
+    }
+    const textIndex = listRef.current?.focusedTextIndex(pageId) ?? 0;
+    const inserted = insertSketch(docRef.current, pageId, textIndex);
+    if (!inserted) {
+      setNotice('This page cannot hold another sketch');
+      return;
+    }
+    change(pageId, () => inserted.doc, 'edit');
+    setActivePageId(pageId);
+    setSelection(null);
+    setEditingInk({ pageId, inkId: inserted.inkId });
+    setToolChoice((current) => (current === null || current === 'keyboard' ? 'pen' : current));
+  }, [activePageId, change]);
+
+
+
   // --- Lasso selection actions ---
 
   const selectedStrokes = useCallback(() => {
@@ -418,30 +504,40 @@ export default function NoteScreen() {
       return null;
     }
     const page = docRef.current.pages.find((p) => p.id === activeSelection.pageId);
-    return page ? { page, strokes: page.strokes.filter((stroke) => activeSelection.ids.has(stroke.id)) } : null;
+    const source = activeSelection.inkId ? docRef.current.inks[activeSelection.inkId]?.strokes : page?.strokes;
+    return page && source
+      ? {
+          page,
+          inkId: activeSelection.inkId,
+          strokes: source.filter((stroke) => activeSelection.ids.has(stroke.id)),
+        }
+      : null;
   }, [activeSelection]);
 
   const handleDeleteSelection = useCallback(() => {
     if (activeSelection) {
-      handleInkEdit(activeSelection.pageId, { remove: activeSelection.ids });
+      editSelected(activeSelection, { remove: activeSelection.ids });
       setSelection(null);
     }
-  }, [activeSelection, handleInkEdit]);
+  }, [activeSelection, editSelected]);
 
   const handleRecolorSelection = useCallback(
     (next: string) => {
       const picked = selectedStrokes();
       if (picked) {
-        handleInkEdit(picked.page.id, {
-          replace: new Map(
-            picked.strokes
-              .filter((stroke) => stroke.tool !== 'highlighter')
-              .map((stroke) => [stroke.id, { ...stroke, color: next }])
-          ),
-        });
+        editSelected(
+          { pageId: picked.page.id, inkId: picked.inkId },
+          {
+            replace: new Map(
+              picked.strokes
+                .filter((stroke) => stroke.tool !== 'highlighter')
+                .map((stroke) => [stroke.id, { ...stroke, color: next }])
+            ),
+          }
+        );
       }
     },
-    [selectedStrokes, handleInkEdit]
+    [selectedStrokes, editSelected]
   );
 
   const handleStraightenSelection = useCallback(() => {
@@ -454,8 +550,8 @@ export default function NoteScreen() {
       setNotice('This writing is already level');
       return;
     }
-    handleInkEdit(picked.page.id, { replace });
-  }, [selectedStrokes, handleInkEdit]);
+    editSelected({ pageId: picked.page.id, inkId: picked.inkId }, { replace });
+  }, [selectedStrokes, editSelected]);
 
   /**
    * Handwriting to text: the selected strokes are rendered to a black-and-white PNG and read by
@@ -485,17 +581,26 @@ export default function NoteScreen() {
         return;
       }
       const separator = page.markdown === '' || page.markdown.endsWith('\n') ? '' : '\n\n';
-      handleInkEdit(page.id, {
-        remove: new Set(picked.strokes.map((stroke) => stroke.id)),
-        markdown: `${page.markdown}${separator}${plainTextToMarkdown(typed)}`,
-      });
+      const remove = new Set(picked.strokes.map((stroke) => stroke.id));
+      const markdown = `${page.markdown}${separator}${plainTextToMarkdown(typed)}`;
+      if (picked.inkId) {
+        // The writing leaves the sketch and its text goes at the end of the page, in one step.
+        const inkId = picked.inkId;
+        change(
+          page.id,
+          (d) => applyInkEdit(applyBlockInkEdit(d, inkId, { remove }), page.id, { markdown }),
+          'edit'
+        );
+      } else {
+        handleInkEdit(page.id, { remove, markdown });
+      }
       setSelection(null);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not read the handwriting');
     } finally {
       setIsConverting(false);
     }
-  }, [session, selectedStrokes, isConverting, handleInkEdit]);
+  }, [session, selectedStrokes, isConverting, handleInkEdit, change]);
 
   const insertPage = useCallback(
     (position: PageInsertPosition, page: NotePage = createPage()) => {
@@ -542,6 +647,7 @@ export default function NoteScreen() {
         setSelection(null);
       }
       if (next === 'keyboard') {
+        setEditingInk(null);
         const target = activePageId ?? docRef.current.pages[0]?.id;
         if (target) {
           // Wait a frame so the text layer accepts touches again before focusing it.
@@ -642,10 +748,14 @@ export default function NoteScreen() {
         saveError={saveState === 'error' || saveState === 'tooLarge'}
         loaded={loaded}
         readMode={readMode}
-        onToggleReadMode={() => setReadMode((value) => !value)}
+        onToggleReadMode={() => {
+          setEditingInk(null);
+          setReadMode((value) => !value);
+        }}
         insertDefault={doc.insertDefault}
         canAddPage={canAddPage}
         onAddPage={(position) => insertPage(position)}
+        onInsertSketch={handleInsertSketch}
         onSetInsertDefault={handleSetInsertDefault}
         onOpenSorter={() => setSorterOpen(true)}
         canSummarise={docPlainText(doc) !== ''}
@@ -707,6 +817,8 @@ export default function NoteScreen() {
             <NotePageList
               ref={listRef}
               pages={doc.pages}
+              inks={doc.inks}
+              sketch={sketchActions}
               activePageId={activePageId}
               tool={tool}
               brush={brush}

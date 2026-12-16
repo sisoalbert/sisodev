@@ -13,6 +13,7 @@
 
 import { decodePoints, encodePoints } from '@/lib/ink-encoding';
 import { markdownToPlainText, plainTextToMarkdown } from '@/lib/markdown-text';
+import { insertSketchAfterText, removeSketch, sketchIds } from '@/lib/sketch-blocks';
 import { toPlainText } from '@/lib/rich-text';
 
 export const CANVAS_FORMAT = 'canvas_v2';
@@ -37,6 +38,14 @@ export const MAX_PAGE_TEXT_LENGTH = 10_000;
 export const MAX_PAGE_MARKDOWN_LENGTH = 20_000;
 export const MAX_STROKES_PER_PAGE = 5_000;
 export const MAX_POINTS_PER_STROKE = 5_000;
+
+/** Sketch blocks: a drawing box inside the text flow, `PAGE_WIDTH` units wide. */
+export const MAX_INK_BLOCKS = 100;
+export const DEFAULT_INK_HEIGHT = 420;
+export const MIN_INK_HEIGHT = 120;
+export const MAX_INK_HEIGHT = 6_000;
+/** How much taller "Add space" makes a sketch block. */
+export const INK_HEIGHT_STEP = 240;
 
 // ---------------------------------------------------------------------------------------------
 // Pens
@@ -122,12 +131,21 @@ export interface NotePage {
   strokes: Stroke[];
 }
 
+/** A sketch block: strokes in the block's own box (1000 wide, `height` tall), in page units. */
+export interface InkBlock {
+  id: string;
+  height: number;
+  strokes: Stroke[];
+}
+
 export type PageInsertPosition = 'top' | 'bottom';
 
 export interface CanvasNotePayload {
   version: 2;
   insertDefault: PageInsertPosition;
   pages: NotePage[];
+  /** Sketch blocks by id; a page's Markdown points at them with `![sketch](siso-ink://<id>)`. */
+  inks: Record<string, InkBlock>;
 }
 
 export function newId(): string {
@@ -139,7 +157,7 @@ export function createPage(markdown = ''): NotePage {
 }
 
 export function createEmptyDoc(insertDefault: PageInsertPosition = 'bottom'): CanvasNotePayload {
-  return { version: 2, insertDefault, pages: [createPage()] };
+  return { version: 2, insertDefault, pages: [createPage()], inks: {} };
 }
 
 /** Splits long Markdown at line breaks so each piece fits on one page. */
@@ -229,10 +247,30 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
         : [],
     });
   }
+  const inks: Record<string, InkBlock> = {};
+  if (version === 2 && typeof record.inks === 'object' && record.inks !== null) {
+    for (const raw of Object.values(record.inks as Record<string, unknown>)) {
+      if (typeof raw !== 'object' || raw === null) {
+        continue;
+      }
+      const { id, height, strokes } = raw as Record<string, unknown>;
+      if (typeof id !== 'string' || id === '' || typeof height !== 'number') {
+        continue;
+      }
+      inks[id] = {
+        id,
+        height: Math.min(MAX_INK_HEIGHT, Math.max(MIN_INK_HEIGHT, height)),
+        strokes: Array.isArray(strokes)
+          ? strokes.map((s) => sanitizeStroke(s, 2)).filter((s): s is Stroke => s !== null)
+          : [],
+      };
+    }
+  }
   return {
     version: 2,
     insertDefault: record.insertDefault === 'top' ? 'top' : 'bottom',
     pages: pages.length > 0 ? pages : [createPage()],
+    inks,
   };
 }
 
@@ -256,13 +294,39 @@ export function parseNoteContent(content: string, format: NoteFormat | undefined
       version: 2,
       insertDefault: 'bottom',
       pages: splitIntoPages(plainTextToMarkdown(content)),
+      inks: {},
     };
   }
-  return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content) };
+  return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content), inks: {} };
 }
 
-/** The `canvas_v2` JSON for a document. */
+function serializeStroke(stroke: Stroke): Record<string, unknown> {
+  const stored: Record<string, unknown> = {
+    id: stroke.id,
+    tool: stroke.tool,
+    color: stroke.color,
+    width: Math.round(stroke.width * 100) / 100,
+    points: encodePoints(stroke.points),
+  };
+  if (stroke.shape) {
+    stored.shape = stroke.shape;
+  }
+  return stored;
+}
+
+/** The `canvas_v2` JSON for a document. Sketch blocks no page points at any more are dropped. */
 export function serializeDoc(doc: CanvasNotePayload): string {
+  const used = new Set(doc.pages.flatMap((page) => sketchIds(page.markdown)));
+  const inks: Record<string, unknown> = {};
+  for (const block of Object.values(doc.inks)) {
+    if (used.has(block.id)) {
+      inks[block.id] = {
+        id: block.id,
+        height: Math.round(block.height),
+        strokes: block.strokes.map(serializeStroke),
+      };
+    }
+  }
   return JSON.stringify({
     version: 2,
     insertDefault: doc.insertDefault,
@@ -271,20 +335,9 @@ export function serializeDoc(doc: CanvasNotePayload): string {
       markdown: page.markdown,
       // The plain words of the page, for the list preview and apps that predate rich text.
       text: markdownToPlainText(page.markdown).slice(0, MAX_PAGE_TEXT_LENGTH),
-      strokes: page.strokes.map((stroke) => {
-        const stored: Record<string, unknown> = {
-          id: stroke.id,
-          tool: stroke.tool,
-          color: stroke.color,
-          width: Math.round(stroke.width * 100) / 100,
-          points: encodePoints(stroke.points),
-        };
-        if (stroke.shape) {
-          stored.shape = stroke.shape;
-        }
-        return stored;
-      }),
+      strokes: page.strokes.map(serializeStroke),
     })),
+    inks,
   });
 }
 
@@ -297,7 +350,10 @@ export function docPlainText(doc: CanvasNotePayload): string {
 }
 
 export function docHasInk(doc: CanvasNotePayload): boolean {
-  return doc.pages.some((page) => page.strokes.length > 0);
+  return (
+    doc.pages.some((page) => page.strokes.length > 0) ||
+    Object.values(doc.inks).some((block) => block.strokes.length > 0)
+  );
 }
 
 export function isDocEmpty(doc: CanvasNotePayload): boolean {
@@ -395,21 +451,27 @@ export type InkEdit = {
   markdown?: string;
 };
 
+/** Applies the stroke part of an edit to a list of strokes. */
+function editStrokes(current: Stroke[], edit: InkEdit): Stroke[] {
+  let strokes = current;
+  if (edit.replace && edit.replace.size > 0) {
+    strokes = strokes.map((stroke) => edit.replace?.get(stroke.id) ?? stroke);
+  }
+  if (edit.remove && edit.remove.size > 0) {
+    strokes = strokes.filter((stroke) => !edit.remove?.has(stroke.id));
+  }
+  if (edit.add && edit.add.length > 0) {
+    const room = MAX_STROKES_PER_PAGE - strokes.length;
+    if (room > 0) {
+      strokes = [...strokes, ...edit.add.slice(0, room)];
+    }
+  }
+  return strokes;
+}
+
 export function applyInkEdit(doc: CanvasNotePayload, pageId: string, edit: InkEdit): CanvasNotePayload {
   return updatePage(doc, pageId, (page) => {
-    let strokes = page.strokes;
-    if (edit.replace && edit.replace.size > 0) {
-      strokes = strokes.map((stroke) => edit.replace?.get(stroke.id) ?? stroke);
-    }
-    if (edit.remove && edit.remove.size > 0) {
-      strokes = strokes.filter((stroke) => !edit.remove?.has(stroke.id));
-    }
-    if (edit.add && edit.add.length > 0) {
-      const room = MAX_STROKES_PER_PAGE - strokes.length;
-      if (room > 0) {
-        strokes = [...strokes, ...edit.add.slice(0, room)];
-      }
-    }
+    const strokes = editStrokes(page.strokes, edit);
     const markdown =
       edit.markdown === undefined ? page.markdown : edit.markdown.slice(0, MAX_PAGE_MARKDOWN_LENGTH);
     if (strokes === page.strokes && markdown === page.markdown) {
@@ -417,6 +479,56 @@ export function applyInkEdit(doc: CanvasNotePayload, pageId: string, edit: InkEd
     }
     return { ...page, strokes, markdown };
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sketch blocks
+
+/** Changes the strokes of a sketch block (`edit.markdown` does not apply to blocks). */
+export function applyBlockInkEdit(doc: CanvasNotePayload, inkId: string, edit: InkEdit): CanvasNotePayload {
+  const block = doc.inks[inkId];
+  if (!block) {
+    return doc;
+  }
+  const strokes = editStrokes(block.strokes, edit);
+  return strokes === block.strokes ? doc : { ...doc, inks: { ...doc.inks, [inkId]: { ...block, strokes } } };
+}
+
+export function setInkHeight(doc: CanvasNotePayload, inkId: string, height: number): CanvasNotePayload {
+  const block = doc.inks[inkId];
+  const next = Math.round(Math.min(MAX_INK_HEIGHT, Math.max(MIN_INK_HEIGHT, height)));
+  return !block || block.height === next
+    ? doc
+    : { ...doc, inks: { ...doc.inks, [inkId]: { ...block, height: next } } };
+}
+
+/**
+ * Adds an empty sketch block after text segment `textIndex` of a page (see `sketch-blocks.ts`).
+ * Returns the new document and the block's id, or `null` when the note is at its block limit.
+ */
+export function insertSketch(
+  doc: CanvasNotePayload,
+  pageId: string,
+  textIndex: number
+): { doc: CanvasNotePayload; inkId: string } | null {
+  const page = doc.pages.find((p) => p.id === pageId);
+  if (!page || Object.keys(doc.inks).length >= MAX_INK_BLOCKS) {
+    return null;
+  }
+  const inkId = newId();
+  const markdown = insertSketchAfterText(page.markdown, textIndex, inkId);
+  if (markdown.length > MAX_PAGE_MARKDOWN_LENGTH) {
+    return null;
+  }
+  const block: InkBlock = { id: inkId, height: DEFAULT_INK_HEIGHT, strokes: [] };
+  const withBlock = { ...doc, inks: { ...doc.inks, [inkId]: block } };
+  return { doc: setPageMarkdown(withBlock, pageId, markdown), inkId };
+}
+
+/** Takes a sketch block out of a page. The block's strokes stay in the document, so undo can restore it. */
+export function deleteSketch(doc: CanvasNotePayload, pageId: string, inkId: string): CanvasNotePayload {
+  const page = doc.pages.find((p) => p.id === pageId);
+  return page ? setPageMarkdown(doc, pageId, removeSketch(page.markdown, inkId)) : doc;
 }
 
 export function setInsertDefault(

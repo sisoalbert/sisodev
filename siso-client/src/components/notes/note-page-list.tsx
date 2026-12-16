@@ -13,13 +13,15 @@ import {
 import { NoteIcon } from '@/components/notes/note-icons';
 import type { Brush, EraserSettings, PanScrollPhase } from '@/components/note-sketch-pad.types';
 import { NotePageCard } from '@/components/notes/note-page-card';
-import type { PageEditorInstance, StyleState } from '@/components/notes/rich-page-editor';
+import type { PageEditorHandle } from '@/components/notes/page-body';
+import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { SketchActions } from '@/components/notes/sketch-block';
 import type { FormatAction } from '@/components/notes/rich-text-bar';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
-import type { InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
+import type { InkBlock, InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
 
 export const WORKSPACE_LIGHT = '#E6E7E9';
 export const WORKSPACE_DARK = '#1C1D20';
@@ -34,18 +36,22 @@ export type NotePageListHandle = {
   focusPageText: (pageId: string) => void;
   /** Applies a formatting button to the page's selection. */
   formatPage: (pageId: string, action: FormatAction) => void;
+  /** Which text segment of the page was typed in last (0-based), for inserting a sketch there. */
+  focusedTextIndex: (pageId: string) => number;
 };
 
 type Props = {
   ref?: Ref<NotePageListHandle>;
   pages: NotePage[];
+  inks: Record<string, InkBlock>;
+  sketch: SketchActions;
   activePageId: string | null;
   tool: NoteTool;
   brush: Brush;
   eraser: EraserSettings;
   autoShape: boolean;
   /** The lasso selection: its page and stroke ids. */
-  selection: { pageId: string; ids: ReadonlySet<string> } | null;
+  selection: { pageId: string; inkId?: string; ids: ReadonlySet<string> } | null;
   readMode: boolean;
   engine: NoteEngine;
   canAddPage: boolean;
@@ -66,6 +72,8 @@ type Props = {
 export function NotePageList({
   ref,
   pages,
+  inks,
+  sketch,
   activePageId,
   tool,
   brush,
@@ -86,7 +94,7 @@ export function NotePageList({
   const scheme = useColorScheme();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const layouts = useRef(new Map<string, { y: number; height: number }>());
-  const editors = useRef(new Map<string, PageEditorInstance>());
+  const editors = useRef(new Map<string, PageEditorHandle>());
   const pendingScroll = useRef<string | null>(null);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
@@ -123,7 +131,7 @@ export function NotePageList({
   const gutter = viewportWidth < 600 ? Spacing.three : Spacing.five;
   const pageWidth = Math.max(0, Math.min(MAX_PAGE_WIDTH, viewportWidth - gutter * 2));
 
-  const registerEditor = useCallback((pageId: string, editor: PageEditorInstance | null) => {
+  const registerEditor = useCallback((pageId: string, editor: PageEditorHandle | null) => {
     if (editor) {
       editors.current.set(pageId, editor);
     } else {
@@ -145,6 +153,7 @@ export function NotePageList({
   useImperativeHandle(ref, () => ({
     scrollToPage: scrollTo,
     focusPageText: (pageId) => editors.current.get(pageId)?.focus(),
+    focusedTextIndex: (pageId) => editors.current.get(pageId)?.focusedTextIndex() ?? 0,
     formatPage: (pageId, action) => {
       const editor = editors.current.get(pageId);
       if (!editor) {
@@ -246,7 +255,9 @@ export function NotePageList({
               brush={brush}
               eraser={eraser}
               autoShape={autoShape}
-              selection={selection?.pageId === page.id ? selection.ids : null}
+              selection={selection?.pageId === page.id && !selection.inkId ? selection.ids : null}
+              inks={inks}
+              sketch={sketch}
               readMode={readMode}
               engine={engine}
               active={page.id === activePageId}

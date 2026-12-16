@@ -89,7 +89,11 @@ const V2_STROKE = {
   ]),
 };
 
-function canvasV2Doc(pages: Array<{ text: string; markdown?: unknown; strokes?: unknown[] }>, version = 2) {
+function canvasV2Doc(
+  pages: Array<{ text: string; markdown?: unknown; strokes?: unknown[] }>,
+  version = 2,
+  inks?: unknown
+) {
   return JSON.stringify({
     version,
     insertDefault: "top",
@@ -99,6 +103,7 @@ function canvasV2Doc(pages: Array<{ text: string; markdown?: unknown; strokes?: 
       ...(page.markdown === undefined ? {} : { markdown: page.markdown }),
       strokes: page.strokes ?? [],
     })),
+    ...(inks === undefined ? {} : { inks }),
   });
 }
 
@@ -320,6 +325,39 @@ describe("notes", () => {
     expect((await post([{ text: "x", markdown: "a".repeat(20_000) }])).status).toBe(201);
     // canvas_v1 pages never had markdown.
     expect((await post([{ text: "x", markdown: "x" }], 1, "canvas_v1")).status).toBe(400);
+  });
+
+  it("stores sketch blocks next to the page that points at them", async () => {
+    const token = await register("notes-v2-sketch@example.com");
+    const inks = { k1: { id: "k1", height: 420, strokes: [{ ...V2_STROKE }] } };
+    const pages = [{ text: "Before", markdown: "Before\n\n![sketch](siso-ink://k1)\n\n" }];
+    const content = canvasV2Doc(pages, 2, inks);
+    const created = await call(token, "", "POST", { content, format: "canvas_v2" });
+    expect(created.status).toBe(201);
+    const { note } = (await created.json()) as { note: Note };
+    expect(note.content).toBe(content);
+    const list = (await (await call(token, "")).json()) as { notes: Summary[] };
+    expect(list.notes[0].preview).toBe("Before");
+
+    const post = (value: unknown, version = 2, format = "canvas_v2") =>
+      call(token, "", "POST", { content: canvasV2Doc(pages, version, value), format });
+    expect((await post({})).status).toBe(201);
+    expect((await post([])).status).toBe(400);
+    expect((await post("x")).status).toBe(400);
+    expect((await post({ k1: { id: "other", height: 420, strokes: [] } })).status).toBe(400);
+    expect((await post({ k1: { id: "k1", height: 50, strokes: [] } })).status).toBe(400);
+    expect((await post({ k1: { id: "k1", height: 6001, strokes: [] } })).status).toBe(400);
+    expect((await post({ k1: { id: "k1", height: 420 } })).status).toBe(400);
+    expect((await post({ k1: { id: "k1", height: 420, strokes: [{ ...V2_STROKE, color: "red" }] } })).status).toBe(400);
+    expect((await post({ k1: { id: "k1", height: 420, strokes: [{ ...V2_STROKE, points: "!!" }] } })).status).toBe(400);
+    // canvas_v1 has no sketch blocks.
+    expect((await post(inks, 1, "canvas_v1")).status).toBe(400);
+
+    const many = Object.fromEntries(
+      Array.from({ length: 101 }, (_, i) => [`b${i}`, { id: `b${i}`, height: 200, strokes: [] }])
+    );
+    expect((await post(many)).status).toBe(400);
+    expect((await post(Object.fromEntries(Object.entries(many).slice(0, 100)))).status).toBe(201);
   });
 
   it("rejects malformed canvas_v2 notes", async () => {

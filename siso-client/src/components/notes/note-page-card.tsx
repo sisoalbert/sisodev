@@ -3,10 +3,13 @@ import { type LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 
 import { type Brush, type EraserSettings, NoteSketchPad, type SketchTool } from '@/components/note-sketch-pad';
 import type { PanScrollPhase } from '@/components/note-sketch-pad.types';
-import { type PageEditorInstance, RichPageEditor, type StyleState } from '@/components/notes/rich-page-editor';
+import { PageBody, type PageEditorHandle } from '@/components/notes/page-body';
+import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { SketchActions } from '@/components/notes/sketch-block';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import {
+  type InkBlock,
   type InkEdit,
   type NotePage,
   PAGE_HEIGHT,
@@ -30,15 +33,18 @@ type Props = {
   brush: Brush;
   eraser: EraserSettings;
   autoShape: boolean;
-  /** Lasso selection on this page, or `null`. */
+  /** Lasso selection on this page's own ink, or `null`. */
   selection: ReadonlySet<string> | null;
+  /** The note's sketch blocks, and what a block can do. */
+  inks: Record<string, InkBlock>;
+  sketch: SketchActions;
   readMode: boolean;
   engine: NoteEngine;
   active: boolean;
   /** Draw this page's ink with Skia (pages near the one in use). */
   skia: boolean;
   /** Hands the page's rich text editor to the list (null on unmount) so the format bar can use it. */
-  onEditorReady: (pageId: string, editor: PageEditorInstance | null) => void;
+  onEditorReady: (pageId: string, editor: PageEditorHandle | null) => void;
   onFormatState: (pageId: string, state: StyleState) => void;
   onMarkdownChange: (pageId: string, markdown: string) => void;
   onInkEdit: (pageId: string, edit: InkEdit) => void;
@@ -63,6 +69,8 @@ export function NotePageCard({
   eraser,
   autoShape,
   selection,
+  inks,
+  sketch,
   readMode,
   engine,
   active,
@@ -88,6 +96,8 @@ export function NotePageCard({
   const typing = tool === 'keyboard' && !readMode;
   const inkTool: SketchTool | null =
     readMode || tool === 'keyboard' ? null : tool === 'highlighter' ? 'pen' : tool;
+  // While a sketch block on this page is open, the pen draws in it and the page layer is off.
+  const editingHere = sketch.editingInkId !== null && page.markdown.includes(sketch.editingInkId);
 
   return (
     <View
@@ -107,21 +117,32 @@ export function NotePageCard({
             left: padding,
             right: padding,
             minHeight: minTextHeight,
-            pointerEvents: typing ? 'auto' : 'none',
+            // Only the text editors and the sketch buttons take touches; the pen layer is above.
+            pointerEvents: 'box-none',
           },
         ]}>
-        <RichPageEditor
-          markdown={page.markdown}
-          onChangeMarkdown={(markdown) => onMarkdownChange(page.id, markdown)}
-          onChangeState={(state) => onFormatState(page.id, state)}
-          onFocus={() => onActivate(page.id)}
-          onReady={(editor) => onEditorReady(page.id, editor)}
-          editable={!readMode}
-          placeholder={index === 0 && typing ? 'Start writing…' : undefined}
+        <PageBody
+          page={page}
+          inks={inks}
+          contentWidth={width - padding * 2}
           fontSize={TEXT_FONT_SIZE * scale}
           lineHeight={TEXT_LINE_HEIGHT * scale}
           color={PAPER_INK}
-          style={{ minHeight: minTextHeight }}
+          typing={typing}
+          readMode={readMode}
+          showPlaceholder={index === 0 && typing}
+          blockTool={inkTool}
+          brush={brush}
+          eraser={eraser}
+          autoShape={autoShape}
+          engine={engine}
+          skia={skia}
+          sketch={sketch}
+          onMarkdownChange={onMarkdownChange}
+          onFormatState={onFormatState}
+          onEditorReady={onEditorReady}
+          onActivate={() => onActivate(page.id)}
+          onPanScroll={onPanScroll}
         />
       </View>
 
@@ -129,7 +150,7 @@ export function NotePageCard({
         strokes={page.strokes}
         width={width}
         height={height}
-        tool={inkTool}
+        tool={editingHere ? null : inkTool}
         brush={brush}
         eraser={eraser}
         autoShape={autoShape}
