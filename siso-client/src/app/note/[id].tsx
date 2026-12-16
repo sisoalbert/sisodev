@@ -2,7 +2,6 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -13,11 +12,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
 import type { StyleState } from '@/components/notes/rich-page-editor';
-import { type FormatAction, RichTextBar } from '@/components/notes/rich-text-bar';
+import { FORMAT_BAR_COLOR, type FormatAction, RichTextBar } from '@/components/notes/rich-text-bar';
 import type { SketchActions } from '@/components/notes/sketch-block';
 import {
   type ConfigurableTool,
@@ -30,6 +30,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { plainTextToMarkdown } from '@/lib/markdown-text';
+import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
@@ -103,6 +104,7 @@ export default function NoteScreen() {
   const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
   const isNewNote = isNew === '1';
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardVisible();
   const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
   const isCompactToolbar = windowWidth > 0 && windowWidth < COMPACT_TOOLBAR_BREAKPOINT;
@@ -732,9 +734,7 @@ export default function NoteScreen() {
   const canAddPage = doc.pages.length < MAX_PAGES;
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.screen, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoider style={[styles.screen, { backgroundColor: theme.background }]}>
       {/*
         From iOS 26 a swipe anywhere on the screen goes back, which would steal horizontal pen
         and finger strokes. While a drawing tool is in hand only the edge swipe goes back.
@@ -851,10 +851,14 @@ export default function NoteScreen() {
             ) : null}
 
             {!readMode && tool === 'keyboard' ? (
-              <RichTextBar
-                state={formatState?.pageId === activePageId ? formatState.state : null}
-                onFormat={handleFormat}
-              />
+              // With the keyboard up it already covers the system bars; without it the bar must
+              // clear them (the Samsung taskbar and the home indicator draw over the screen).
+              <View style={{ backgroundColor: FORMAT_BAR_COLOR, paddingBottom: keyboardVisible ? 0 : insets.bottom }}>
+                <RichTextBar
+                  state={formatState?.pageId === activePageId ? formatState.state : null}
+                  onFormat={handleFormat}
+                />
+              </View>
             ) : null}
 
             {readMode ? (
@@ -921,7 +925,7 @@ export default function NoteScreen() {
         onDelete={handleDeletePage}
         onAddPage={(position) => insertPage(position)}
       />
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

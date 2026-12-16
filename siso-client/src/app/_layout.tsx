@@ -3,10 +3,12 @@ import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { DocumentHead } from '@/components/document-head';
 import { iconsGlyphMap } from '@/components/icon';
+import { KeyboardProvider } from '@/components/keyboard-provider';
 import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
@@ -116,15 +118,23 @@ function RootLayoutContent() {
 
 export default function RootLayout() {
   return (
-    <ThemePreferenceProvider>
-      <SessionProvider>
-        <RootLayoutContent />
-      </SessionProvider>
-    </ThemePreferenceProvider>
+    // gesture-handler only sees touches under this view (the note pages' pen input uses it).
+    <GestureHandlerRootView style={styles.root}>
+      <KeyboardProvider>
+        <ThemePreferenceProvider>
+          <SessionProvider>
+            <RootLayoutContent />
+          </SessionProvider>
+        </ThemePreferenceProvider>
+      </KeyboardProvider>
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',

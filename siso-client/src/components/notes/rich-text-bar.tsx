@@ -3,6 +3,9 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text } from 'react-native'
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import type { StyleState } from '@/components/notes/rich-page-editor';
 
+/** Background of the bar, shared with the padding under it on screens with system bars. */
+export const FORMAT_BAR_COLOR = '#F2F3F5';
+
 export type FormatAction =
   | 'h1'
   | 'h2'
@@ -116,7 +119,7 @@ export function RichTextBar({ state, onFormat }: Props) {
 const styles = StyleSheet.create({
   bar: {
     flexGrow: 0,
-    backgroundColor: '#F2F3F5',
+    backgroundColor: FORMAT_BAR_COLOR,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#D5D8DD',
   },
