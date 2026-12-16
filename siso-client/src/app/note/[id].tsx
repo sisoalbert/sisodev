@@ -17,7 +17,7 @@ import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
 import type { StyleState } from '@/components/notes/rich-page-editor';
-import { FORMAT_BAR_COLOR, type FormatAction, RichTextBar } from '@/components/notes/rich-text-bar';
+import type { FormatAction } from '@/components/notes/format-actions';
 import type { SketchActions } from '@/components/notes/sketch-block';
 import {
   type ConfigurableTool,
@@ -30,7 +30,6 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { plainTextToMarkdown } from '@/lib/markdown-text';
-import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
@@ -104,7 +103,6 @@ export default function NoteScreen() {
   const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
   const isNewNote = isNew === '1';
   const insets = useSafeAreaInsets();
-  const keyboardVisible = useKeyboardVisible();
   const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
   const isCompactToolbar = windowWidth > 0 && windowWidth < COMPACT_TOOLBAR_BREAKPOINT;
@@ -404,6 +402,8 @@ export default function NoteScreen() {
     (pageId: string, state: StyleState) => setFormatState({ pageId, state }),
     []
   );
+  /** Formatting at the caret of the page being typed on (lights the toolbar's format buttons). */
+  const activeFormatState = formatState?.pageId === activePageId ? formatState.state : null;
   const handleFormat = useCallback(
     (action: FormatAction) => {
       const target = activePageId ?? docRef.current.pages[0]?.id;
@@ -792,6 +792,8 @@ export default function NoteScreen() {
                 swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
+                formatState={activeFormatState}
+                onFormat={handleFormat}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
                 onOpenSettings={setSettingsTool}
@@ -850,17 +852,6 @@ export default function NoteScreen() {
               />
             ) : null}
 
-            {!readMode && tool === 'keyboard' ? (
-              // With the keyboard up it already covers the system bars; without it the bar must
-              // clear them (the Samsung taskbar and the home indicator draw over the screen).
-              <View style={{ backgroundColor: FORMAT_BAR_COLOR, paddingBottom: keyboardVisible ? 0 : insets.bottom }}>
-                <RichTextBar
-                  state={formatState?.pageId === activePageId ? formatState.state : null}
-                  onFormat={handleFormat}
-                />
-              </View>
-            ) : null}
-
             {readMode ? (
               <Pressable
                 accessibilityRole="button"
@@ -890,6 +881,8 @@ export default function NoteScreen() {
                 swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
+                formatState={activeFormatState}
+                onFormat={handleFormat}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
                 onOpenSettings={setSettingsTool}

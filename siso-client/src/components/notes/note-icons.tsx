@@ -14,6 +14,7 @@ export type NoteIconName =
   | 'close'
   | 'up'
   | 'down'
+  | 'right'
   | 'trash'
   | 'sparkle'
   | 'highlighter'
@@ -46,6 +47,7 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   close: { ios: 'xmark', android: 'close', web: 'close' },
   up: { ios: 'chevron.up', android: 'keyboard_arrow_up', web: 'keyboard_arrow_up' },
   down: { ios: 'chevron.down', android: 'keyboard_arrow_down', web: 'keyboard_arrow_down' },
+  right: { ios: 'chevron.right', android: 'keyboard_arrow_right', web: 'keyboard_arrow_right' },
   trash: { ios: 'trash', android: 'delete', web: 'delete' },
   sparkle: { ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' },
   highlighter: { ios: 'highlighter', android: 'ink_highlighter', web: 'ink_highlighter' },

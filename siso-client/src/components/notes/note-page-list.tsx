@@ -16,7 +16,7 @@ import { NotePageCard } from '@/components/notes/note-page-card';
 import type { PageEditorHandle } from '@/components/notes/page-body';
 import type { StyleState } from '@/components/notes/rich-page-editor';
 import type { SketchActions } from '@/components/notes/sketch-block';
-import type { FormatAction } from '@/components/notes/rich-text-bar';
+import type { FormatAction } from '@/components/notes/format-actions';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
