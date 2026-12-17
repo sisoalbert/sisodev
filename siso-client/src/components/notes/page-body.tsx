@@ -9,6 +9,7 @@ import {
   type StyleState,
 } from '@/components/notes/rich-page-editor';
 import { ImageBlock, type ImageActions } from '@/components/notes/image-block';
+import { ReadOnlyText } from '@/components/notes/read-only-text';
 import { SketchBlock, type SketchActions } from '@/components/notes/sketch-block';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import type { InkBlock, NotePage } from '@/lib/canvas-note';
@@ -43,6 +44,10 @@ export type PageEditorHandle = Pick<
   | 'toggleHeading'
   | 'toggleUnorderedList'
   | 'toggleOrderedList'
+  | 'selection'
+  | 'applyLink'
+  | 'editLink'
+  | 'unlink'
 > & {
   /** Which text segment (0-based, among the text segments) was typed in last. */
   focusedTextIndex: () => number;
@@ -129,6 +134,10 @@ export function PageBody({
       toggleHeading: (level) => current()?.toggleHeading(level),
       toggleUnorderedList: () => current()?.toggleUnorderedList(),
       toggleOrderedList: () => current()?.toggleOrderedList(),
+      selection: () => current()?.selection() ?? { hasSelection: false, text: '' },
+      applyLink: async (link) => current()?.applyLink(link),
+      editLink: async (oldUrl, newUrl) => current()?.editLink(oldUrl, newUrl),
+      unlink: async (oldUrl) => current()?.unlink(oldUrl),
       focusedTextIndex: () => {
         const index = textKeys(splitSegments(latest.current)).indexOf(focused.current);
         return index < 0 ? 0 : index;
@@ -209,8 +218,17 @@ export function PageBody({
           // Keyed by the sketch above it, so adding a sketch does not remount the editors after it.
           <View
             key={key}
-            pointerEvents={typing ? 'auto' : 'none'}
+            pointerEvents={typing || readMode ? 'auto' : 'none'}
             style={{ flexGrow: isLast ? 1 : 0 }}>
+            {readMode ? (
+              // Reading mode draws the Markdown read-only, so links can be tapped.
+              <ReadOnlyText
+                markdown={segment.text}
+                fontSize={fontSize}
+                lineHeight={lineHeight}
+                color={color}
+              />
+            ) : (
             <RichPageEditor
               markdown={segment.text}
               onChangeMarkdown={(text) => changeText(index, text)}
@@ -233,6 +251,7 @@ export function PageBody({
               color={color}
               style={{ flexGrow: 1, minHeight: lineHeight }}
             />
+            )}
           </View>
         );
       })}

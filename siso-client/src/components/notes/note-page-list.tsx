@@ -38,6 +38,8 @@ export type NotePageListHandle = {
   focusPageText: (pageId: string) => void;
   /** Applies a formatting button to the page's selection. */
   formatPage: (pageId: string, action: FormatAction) => void;
+  /** A page's editor handle (text selection and link actions), if it is mounted. */
+  getEditor: (pageId: string) => PageEditorHandle | undefined;
   /** Which text segment of the page was typed in last (0-based), for inserting a sketch there. */
   focusedTextIndex: (pageId: string) => number;
 };
@@ -160,6 +162,7 @@ export function NotePageList({
     scrollToPage: scrollTo,
     focusPageText: (pageId) => editors.current.get(pageId)?.focus(),
     focusedTextIndex: (pageId) => editors.current.get(pageId)?.focusedTextIndex() ?? 0,
+    getEditor: (pageId) => editors.current.get(pageId),
     formatPage: (pageId, action) => {
       const editor = editors.current.get(pageId);
       if (!editor) {
@@ -182,6 +185,8 @@ export function NotePageList({
           return editor.toggleUnorderedList();
         case 'numbers':
           return editor.toggleOrderedList();
+        case 'link':
+          return; // opens the link card (note screen), which then calls the editor's link actions
       }
     },
   }));

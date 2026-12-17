@@ -15,6 +15,7 @@ import type { ImageActions } from '@/components/notes/image-block';
 import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
 import { NoteAssetsContext } from '@/components/notes/note-assets-context';
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
+import { type LinkDialog, LinkSheet } from '@/components/notes/link-sheet';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
@@ -64,6 +65,7 @@ import {
   setPageMarkdown,
 } from '@/lib/canvas-note';
 import { strokesToPngDataUrl } from '@/lib/ink-raster';
+import { openLink } from '@/lib/open-link';
 import { MAX_ASSETS } from '@/lib/note-assets';
 import { pickNoteImage } from '@/lib/pick-note-image';
 import { straightenStrokes } from '@/lib/ink-shapes';
@@ -424,14 +426,47 @@ export default function NoteScreen() {
   );
   /** Formatting at the caret of the page being typed on (lights the toolbar's format buttons). */
   const activeFormatState = formatState?.pageId === activePageId ? formatState.state : null;
+  const [linkDialog, setLinkDialog] = useState<(LinkDialog & { pageId: string }) | null>(null);
   const handleFormat = useCallback(
     (action: FormatAction) => {
       const target = activePageId ?? docRef.current.pages[0]?.id;
-      if (target) {
-        listRef.current?.formatPage(target, action);
+      if (!target) {
+        return;
+      }
+      if (action === 'link') {
+        // Link card: the selected text is read now, before the card takes the focus.
+        const link = activeFormatState?.link;
+        const selected = listRef.current?.getEditor(target)?.selection();
+        setLinkDialog({
+          pageId: target,
+          mode: link?.isActive ? 'edit' : 'create',
+          hasSelection: selected?.hasSelection ?? false,
+          selectedText: selected?.text ?? '',
+          url: link?.isActive ? link.destination : '',
+        });
+        return;
+      }
+      listRef.current?.formatPage(target, action);
+    },
+    [activePageId, activeFormatState]
+  );
+
+  /** Runs a link action on the page's editor once the card has finished closing. */
+  const withLinkEditor = useCallback(
+    async (
+      dialog: LinkDialog & { pageId: string },
+      run: (editor: NonNullable<ReturnType<NonNullable<typeof listRef.current>['getEditor']>>) => Promise<void>
+    ) => {
+      setLinkDialog(null);
+      if (Platform.OS !== 'web') {
+        await new Promise((resolve) => setTimeout(resolve, MODAL_DISMISS_MS));
+      }
+      const editor = listRef.current?.getEditor(dialog.pageId);
+      if (editor) {
+        await run(editor);
       }
     },
-    [activePageId]
+    []
   );
 
   const handleInkEdit = useCallback(
@@ -978,6 +1013,28 @@ export default function NoteScreen() {
         onChange={setPenSettings}
         onClose={() => setSettingsTool(null)}
       />
+
+      {linkDialog ? (
+        <LinkSheet
+          dialog={linkDialog}
+          onClose={() => setLinkDialog(null)}
+          onOpen={(url) => {
+            openLink(url);
+          }}
+          onRemove={() => void withLinkEditor(linkDialog, (editor) => editor.unlink(linkDialog.url))}
+          onSave={(text, url) =>
+            void withLinkEditor(linkDialog, (editor) =>
+              linkDialog.mode === 'edit'
+                ? editor.editLink(linkDialog.url, url)
+                : editor.applyLink({
+                    text: linkDialog.hasSelection ? linkDialog.selectedText || text : text,
+                    url,
+                    wrapSelection: linkDialog.hasSelection,
+                  })
+            )
+          }
+        />
+      ) : null}
 
       <PageSorterModal
         visible={sorterOpen}

@@ -11,7 +11,8 @@ export type FormatAction =
   | 'underline'
   | 'strikethrough'
   | 'bullets'
-  | 'numbers';
+  | 'numbers'
+  | 'link';
 
 export type FormatItem = {
   action: FormatAction;
@@ -38,6 +39,7 @@ export const FORMAT_ITEMS: readonly FormatItem[] = [
   },
   { action: 'bullets', label: 'Bulleted list', icon: 'bullets' },
   { action: 'numbers', label: 'Numbered list', icon: 'numbers' },
+  { action: 'link', label: 'Link', icon: 'link' },
 ];
 
 /** Whether the formatting at the caret has this action switched on (lights its button). */
@@ -62,6 +64,8 @@ export function isFormatActive(state: StyleState | null, action: FormatAction): 
       return state.unorderedList.isActive;
     case 'numbers':
       return state.orderedList.isActive;
+    case 'link':
+      return state.link.isActive;
   }
 }
 

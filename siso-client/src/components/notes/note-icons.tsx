@@ -30,7 +30,8 @@ export type NoteIconName =
   | 'image'
   | 'cloud'
   | 'warning'
-  | 'refresh';
+  | 'refresh'
+  | 'link';
 
 /**
  * SF Symbols on iOS, Material Symbols on Android and web. `expo-symbols` is already in the
@@ -68,6 +69,7 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   cloud: { ios: 'icloud.and.arrow.up', android: 'cloud_upload', web: 'cloud_upload' },
   warning: { ios: 'exclamationmark.triangle', android: 'warning', web: 'warning' },
   refresh: { ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' },
+  link: { ios: 'link', android: 'link', web: 'link' },
 };
 
 type Props = { name: NoteIconName; size?: number; color: string };
