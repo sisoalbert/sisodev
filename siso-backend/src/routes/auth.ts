@@ -7,6 +7,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from "../lib/crypto.ts";
+import { recordAuditEvent, requestOrigin } from "../lib/audit.ts";
 import { avatarUrl, importGoogleAvatar } from "../lib/avatars.ts";
 import { verifyGoogleIdToken } from "../lib/google-oidc.ts";
 import { assignUsername, isUniqueConstraintError } from "../lib/usernames.ts";
@@ -117,13 +118,25 @@ authRoutes.post("/register", async (c) => {
   const passwordHash = await hashPassword(validated.password);
   const userId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const origin = requestOrigin(c.req.raw);
 
   try {
     await c.env.DB.prepare(
-      `INSERT INTO users (id, email, password_hash, email_verified, created_at, updated_at)
-       VALUES (?1, ?2, ?3, 0, ?4, ?5)`
+      `INSERT INTO users (id, email, password_hash, email_verified, created_at, updated_at,
+         signup_country, signup_city, signup_platform, signup_network)
+       VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9)`
     )
-      .bind(userId, validated.email, passwordHash, nowIso, nowIso)
+      .bind(
+        userId,
+        validated.email,
+        passwordHash,
+        nowIso,
+        nowIso,
+        origin.country,
+        origin.city,
+        origin.platform,
+        origin.network
+      )
       .run();
   } catch (error) {
     if (isUniqueConstraintError(error)) {
@@ -133,6 +146,7 @@ authRoutes.post("/register", async (c) => {
   }
 
   const username = await assignUsername(c.env.DB, userId, validated.email);
+  await recordAuditEvent(c.env.DB, { event: "signup", method: "password", userId, origin });
 
   const session = await createSession(c.env.DB, userId, {
     ipAddress: ip === "unknown" ? null : ip,
@@ -202,6 +216,11 @@ authRoutes.post("/login", async (c) => {
     .bind(validated.email)
     .first<UserRow>();
 
+  const origin = requestOrigin(c.req.raw);
+
+  // Both failure paths do the same work (hash, rate-limit write, audit write) so timing does
+  // not reveal whether the account exists. An unknown email is audited with no user and the
+  // email itself is never stored.
   if (!userRow || !hasPasswordHash(userRow.password_hash)) {
     await dummyVerifyPassword(validated.password);
     await rateLimiter.consume(
@@ -209,6 +228,12 @@ authRoutes.post("/login", async (c) => {
       RATE_LIMITS.loginEmailFailures.limit,
       RATE_LIMITS.loginEmailFailures.windowSeconds
     );
+    await recordAuditEvent(c.env.DB, {
+      event: "login_failed",
+      method: "password",
+      userId: userRow?.id ?? null,
+      origin,
+    });
     return c.json({ error: "Invalid email or password" }, 401);
   }
 
@@ -219,10 +244,22 @@ authRoutes.post("/login", async (c) => {
       RATE_LIMITS.loginEmailFailures.limit,
       RATE_LIMITS.loginEmailFailures.windowSeconds
     );
+    await recordAuditEvent(c.env.DB, {
+      event: "login_failed",
+      method: "password",
+      userId: userRow.id,
+      origin,
+    });
     return c.json({ error: "Invalid email or password" }, 401);
   }
 
   await rateLimiter.reset(emailKey);
+  await recordAuditEvent(c.env.DB, {
+    event: "login",
+    method: "password",
+    userId: userRow.id,
+    origin,
+  });
 
   const session = await createSession(c.env.DB, userRow.id, {
     ipAddress: ip === "unknown" ? null : ip,
@@ -283,6 +320,7 @@ authRoutes.post("/google", async (c) => {
 
   const { identity } = verified;
   const nowIso = new Date().toISOString();
+  const origin = requestOrigin(c.req.raw);
   let isNewUser = false;
   let newlyLinked = false;
 
@@ -383,9 +421,20 @@ authRoutes.post("/google", async (c) => {
       try {
         await c.env.DB.batch([
           c.env.DB.prepare(
-            `INSERT INTO users (id, email, password_hash, email_verified, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 1, ?4, ?5)`
-          ).bind(userId, identity.email, OAUTH_ONLY_PASSWORD_HASH, nowIso, nowIso),
+            `INSERT INTO users (id, email, password_hash, email_verified, created_at, updated_at,
+               signup_country, signup_city, signup_platform, signup_network)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)`
+          ).bind(
+            userId,
+            identity.email,
+            OAUTH_ONLY_PASSWORD_HASH,
+            nowIso,
+            nowIso,
+            origin.country,
+            origin.city,
+            origin.platform,
+            origin.network
+          ),
           c.env.DB.prepare(
             `INSERT INTO oauth_identities (id, user_id, provider, provider_user_id, email, created_at)
              VALUES (?1, ?2, 'google', ?3, ?4, ?5)`
@@ -438,6 +487,12 @@ authRoutes.post("/google", async (c) => {
   }
 
   const username = userRow.username ?? (await assignUsername(c.env.DB, userRow.id, userRow.email));
+  await recordAuditEvent(c.env.DB, {
+    event: isNewUser ? "signup" : newlyLinked ? "google_linked" : "login",
+    method: "google",
+    userId: userRow.id,
+    origin,
+  });
 
   const session = await createSession(c.env.DB, userRow.id, {
     ipAddress: ip === "unknown" ? null : ip,
@@ -466,6 +521,11 @@ authRoutes.post("/google", async (c) => {
 authRoutes.post("/logout", requireAuth, requireCsrfForCookieAuth, async (c) => {
   const session = c.get("session");
   await revokeSessionById(c.env.DB, session.id);
+  await recordAuditEvent(c.env.DB, {
+    event: "logout",
+    userId: c.get("user").id,
+    origin: requestOrigin(c.req.raw),
+  });
 
   if (c.get("authTransport") === "cookie") {
     c.header("Set-Cookie", buildClearSessionCookie(c.env.COOKIE_SECURE === "true"));
@@ -477,6 +537,11 @@ authRoutes.post("/logout", requireAuth, requireCsrfForCookieAuth, async (c) => {
 authRoutes.post("/logout-all", requireAuth, requireCsrfForCookieAuth, async (c) => {
   const user = c.get("user");
   await revokeAllUserSessions(c.env.DB, user.id);
+  await recordAuditEvent(c.env.DB, {
+    event: "logout_all",
+    userId: user.id,
+    origin: requestOrigin(c.req.raw),
+  });
 
   if (c.get("authTransport") === "cookie") {
     c.header("Set-Cookie", buildClearSessionCookie(c.env.COOKIE_SECURE === "true"));
@@ -636,6 +701,8 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     c.env.DB.prepare("DELETE FROM email_tokens WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM oauth_identities WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
+    // The account's event history goes with it; only the `account_deleted` row below remains.
+    c.env.DB.prepare("DELETE FROM audit_events WHERE user_id = ?1").bind(user.id),
     c.env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(user.id),
     c.env.DB.prepare(
       "DELETE FROM rate_limits WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
@@ -652,6 +719,11 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
       `direct-chat:user:${user.id}`
     ),
   ]);
+  await recordAuditEvent(c.env.DB, {
+    event: "account_deleted",
+    userId: user.id,
+    origin: requestOrigin(c.req.raw),
+  });
 
   if (userConversations.length > 0) {
     await Promise.allSettled(
@@ -871,6 +943,11 @@ authRoutes.post("/reset-password", async (c) => {
       `login:email:${emailHash}`
     ),
   ]);
+  await recordAuditEvent(c.env.DB, {
+    event: "password_reset",
+    userId: userRow.id,
+    origin: requestOrigin(c.req.raw),
+  });
 
   return c.body(null, 204);
 });

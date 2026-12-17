@@ -6,6 +6,7 @@ import { aiRoutes } from "./routes/ai.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
+import { pruneAuditEvents } from "./lib/audit.ts";
 import { runDueReminders } from "./lib/reminders.ts";
 import { noteAssetRoutes } from "./routes/note-assets.ts";
 import { notesRoutes } from "./routes/notes.ts";
@@ -60,12 +61,21 @@ app.onError((error, c) => {
 
 /**
  * Cron Trigger handler (schedule in cloudflare.config.ts). Runs the automations that are due:
- * for now, emailing reminders.
+ * emailing reminders every minute, and pruning old audit events once an hour.
  */
 async function scheduled(controller: ScheduledController, env: AppBindings): Promise<void> {
-  const result = await runDueReminders(env, new Date(controller.scheduledTime));
+  const now = new Date(controller.scheduledTime);
+  const result = await runDueReminders(env, now);
   if (result.due > 0) {
     console.log(JSON.stringify({ event: "reminders_run", cron: controller.cron, ...result }));
+  }
+
+  // Housekeeping once an hour, not every minute, to keep D1 reads down.
+  if (now.getUTCMinutes() === 0) {
+    const pruned = await pruneAuditEvents(env.DB, now);
+    if (pruned > 0) {
+      console.log(JSON.stringify({ event: "audit_events_pruned", count: pruned }));
+    }
   }
 }
 

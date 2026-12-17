@@ -1,5 +1,5 @@
 import { type ComponentRef, type RefObject, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import {
   FORMAT_ITEMS,
@@ -7,6 +7,7 @@ import {
   isFormatActive,
   KEEP_EDITOR_FOCUS,
 } from '@/components/notes/format-actions';
+import { type InsertActions, InsertMenu } from '@/components/notes/insert-menu';
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import type { StyleState } from '@/components/notes/rich-page-editor';
 import { Spacing } from '@/constants/theme';
@@ -37,7 +38,13 @@ type Props = {
   onFormat: (action: FormatAction) => void;
   onUndo: () => void;
   onRedo: () => void;
+  /** The Insert (+) menu: sketch, photo and paper. */
+  insert: InsertActions;
 };
+
+/** Room the Insert menu needs below its top edge before it is moved up to stay on screen. */
+const INSERT_MENU_HEIGHT = 340;
+const INSERT_MENU_WIDTH = 240;
 
 /** Pen mode: the tools that share the pen's row of the toolbar. */
 const INK_TOOLS: { tool: NoteTool; icon: NoteIconName; label: string }[] = [
@@ -82,7 +89,7 @@ function useOverflowScroll(ref: RefObject<ComponentRef<typeof ScrollView> | null
  * phones). Two modes, picked at the top:
  * - Keyboard: the text format buttons (headings, bold, italic, underline, strikethrough, lists);
  * - Pen: highlighter, eraser, lasso and the quick colours.
- * Undo and redo stay in both. Tapping the selected pen, highlighter or eraser again opens its
+ * Insert (+: sketch, photo, paper), undo and redo stay in both. Tapping the selected pen, highlighter or eraser again opens its
  * settings, as in Samsung Notes.
  */
 export function NoteSideToolbar({
@@ -99,10 +106,39 @@ export function NoteSideToolbar({
   onFormat,
   onUndo,
   onRedo,
+  insert,
 }: Props) {
   const theme = useTheme();
+  const window = useWindowDimensions();
   const isHorizontal = orientation === 'horizontal';
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const insertButtonRef = useRef<ComponentRef<typeof View>>(null);
+  const [insertAnchor, setInsertAnchor] = useState<{ top: number; left?: number; right?: number } | null>(
+    null
+  );
+
+  // The menu opens below the button on the horizontal bar and to its left on the side bar,
+  // kept inside the window.
+  const openInsertMenu = () => {
+    const button = insertButtonRef.current;
+    if (!button) {
+      return;
+    }
+    button.measureInWindow((x, y, width, height) => {
+      const gap = Spacing.one;
+      if (isHorizontal) {
+        setInsertAnchor({
+          top: y + height + gap,
+          left: Math.max(Spacing.two, Math.min(x, window.width - INSERT_MENU_WIDTH - Spacing.two)),
+        });
+      } else {
+        setInsertAnchor({
+          top: Math.max(Spacing.two, Math.min(y, window.height - INSERT_MENU_HEIGHT - Spacing.two)),
+          right: window.width - x + gap,
+        });
+      }
+    });
+  };
   const scroll = useOverflowScroll(scrollRef, isHorizontal);
   const groupStyle = isHorizontal ? styles.groupHorizontal : styles.group;
   const dividerStyle = isHorizontal ? styles.dividerHorizontal : styles.divider;
@@ -142,6 +178,24 @@ export function NoteSideToolbar({
           ]}>
           <NoteIcon name="pen" size={18} color={theme.text} />
           {tool === 'pen' ? <View style={[styles.settingsDot, { backgroundColor: theme.textSecondary }]} /> : null}
+        </Pressable>
+      </View>
+
+      {divider}
+
+      <View style={groupStyle}>
+        <Pressable
+          ref={insertButtonRef}
+          accessibilityRole="button"
+          accessibilityLabel="Insert"
+          accessibilityState={{ expanded: insertAnchor !== null }}
+          onPress={openInsertMenu}
+          style={({ pressed }) => [
+            styles.toolButton,
+            insertAnchor && { backgroundColor: theme.backgroundSelected },
+            pressed && styles.pressed,
+          ]}>
+          <NoteIcon name="plus" size={18} color={theme.text} />
         </Pressable>
       </View>
 
@@ -284,6 +338,17 @@ export function NoteSideToolbar({
       </Pressable>
     ) : null;
 
+  const insertMenu = (
+    <InsertMenu
+      {...insert}
+      visible={insertAnchor !== null}
+      onClose={() => setInsertAnchor(null)}
+      top={insertAnchor?.top ?? 0}
+      left={insertAnchor?.left}
+      right={insertAnchor?.right}
+    />
+  );
+
   if (isHorizontal) {
     return (
       <View style={[styles.barHorizontal, { backgroundColor: theme.background, borderBottomColor: theme.backgroundSelected }]}>
@@ -301,6 +366,7 @@ export function NoteSideToolbar({
           {content}
         </ScrollView>
         {scrollButton}
+        {insertMenu}
       </View>
     );
   }
@@ -320,6 +386,7 @@ export function NoteSideToolbar({
         {content}
       </ScrollView>
       {scrollButton}
+      {insertMenu}
     </View>
   );
 }

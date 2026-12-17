@@ -57,6 +57,35 @@ Defined in `siso-backend/migrations/0001_init_auth.sql`:
 - **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, and `user_agent`. Indexed on `user_id` and `expires_at`.
 - **`email_tokens`** (`0002_email_tokens.sql`): One active one-time code per `(user_id, purpose)` where `purpose` is `verify_email` or `reset_password`. Stores `code_hash` (SHA-256 of `purpose:userId:code`, never the code), `attempts`, `expires_at`, and `created_at`. Cascades on user delete.
 - **`rate_limits`**: Stores `key` (primary key, hashed IP or email), `count`, and `reset_at` (Unix timestamp in seconds). Indexed on `reset_at`.
+- **Sign-up origin** (`0012_audit_events.sql`): `users.signup_country`, `signup_city`, `signup_platform` (`web` / `ios` / `android` / `unknown`) and `signup_network` (Cloudflare `asOrganization`, e.g. `Google LLC`), set once at registration or Google sign-up. `NULL` for older accounts.
+- **`audit_events`** (`0012_audit_events.sql`): see Account Audit Log below.
+
+---
+
+## Account Audit Log
+
+`src/lib/audit.ts` records security-relevant account events in D1 so you can see where users are and what happened to an account after Cloudflare's own request logs (about 3 days) have expired.
+
+- **Columns**: `id`, `user_id`, `event`, `method` (`password` / `google`), `country`, `city`, `platform`, `network`, `created_at`. Location and network come from `request.cf`; platform from the User-Agent (`detectPlatform`: browsers → `web`, okhttp/Dalvik → `android`, CFNetwork/Darwin → `ios`). **No raw IP, email, password or token is stored.**
+- **Events**: `signup`, `login`, `login_failed`, `google_linked`, `logout`, `logout_all`, `password_reset`, `account_deleted`. A failed password login for an email with no account is recorded with `user_id = NULL`; both failure paths do the same writes so timing does not reveal whether the account exists.
+- **Best-effort**: `recordAuditEvent` catches and logs (`audit_write_failed`) its own errors, so an audit failure never fails sign-in.
+- **Account deletion** removes the user's audit rows in the same batch, then writes a single `account_deleted` row (no foreign key, so it outlives the user).
+- **Retention**: 90 days (`AUDIT_RETENTION_DAYS`). The scheduled handler prunes old rows once an hour (on minute `00`).
+- **Volume**: only auth events, a handful per user per day, to stay inside the free-plan D1 write budget. High-volume product activity (note edits, messages) should go to Workers Analytics Engine, not here.
+- **Test traffic**: Google Play pre-launch report devices sign up with generated Gmail accounts from Google's network; filter them with `signup_network = 'Google LLC'`.
+
+Example queries (`cf d1 query <database-id> --sql "..."`):
+
+```sql
+-- Where users signed up
+SELECT signup_country, signup_platform, COUNT(*) FROM users GROUP BY 1, 2 ORDER BY 3 DESC;
+-- One account's recent history
+SELECT created_at, event, method, country, city, platform, network
+  FROM audit_events WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 50;
+-- Failed sign-ins in the last day, by network
+SELECT network, country, COUNT(*) FROM audit_events
+ WHERE event = 'login_failed' AND created_at > datetime('now', '-1 day') GROUP BY 1, 2;
+```
 
 ---
 

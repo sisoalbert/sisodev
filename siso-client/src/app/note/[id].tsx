@@ -16,6 +16,7 @@ import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
 import { NoteAssetsContext } from '@/components/notes/note-assets-context';
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { type LinkDialog, LinkSheet } from '@/components/notes/link-sheet';
+import type { InsertActions } from '@/components/notes/insert-menu';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
@@ -840,6 +841,14 @@ export default function NoteScreen() {
 
   const showLabel = saveState !== 'idle';
   const canAddPage = doc.pages.length < MAX_PAGES;
+  const insertActions: InsertActions = {
+    insertDefault: doc.insertDefault,
+    canAddPage,
+    onAddPage: (position) => insertPage(position),
+    onInsertSketch: handleInsertSketch,
+    onInsertImage: () => void handleInsertImage(),
+    onSetInsertDefault: handleSetInsertDefault,
+  };
 
   return (
     <KeyboardAvoider style={[styles.screen, { backgroundColor: theme.background }]}>
@@ -860,12 +869,6 @@ export default function NoteScreen() {
           setEditingInk(null);
           setReadMode((value) => !value);
         }}
-        insertDefault={doc.insertDefault}
-        canAddPage={canAddPage}
-        onAddPage={(position) => insertPage(position)}
-        onInsertSketch={handleInsertSketch}
-        onInsertImage={() => void handleInsertImage()}
-        onSetInsertDefault={handleSetInsertDefault}
         onOpenSorter={() => setSorterOpen(true)}
         canSummarise={docPlainText(doc) !== ''}
         isSummarising={isSummarising}
@@ -908,6 +911,7 @@ export default function NoteScreen() {
                 onOpenSettings={setSettingsTool}
                 onUndo={undo}
                 onRedo={redo}
+                insert={insertActions}
               />
             </View>
           ) : null}
@@ -1001,6 +1005,7 @@ export default function NoteScreen() {
                 onOpenSettings={setSettingsTool}
                 onUndo={undo}
                 onRedo={redo}
+                insert={insertActions}
               />
             </View>
           ) : null}

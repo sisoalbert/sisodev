@@ -11,12 +11,15 @@ type PopoverMenuProps = {
   onClose: () => void;
   /** Distance from the top of the window to the menu's top edge. */
   top: number;
-  right: number;
+  /** Anchor from the right edge of the window (header menus) … */
+  right?: number;
+  /** … or from the left (menus opened from a toolbar button). */
+  left?: number;
   children: ReactNode;
 };
 
-/** A small dropdown card anchored under the header's right-hand buttons. */
-export function PopoverMenu({ visible, onClose, top, right, children }: PopoverMenuProps) {
+/** A small dropdown card anchored to the button that opened it. */
+export function PopoverMenu({ visible, onClose, top, right, left, children }: PopoverMenuProps) {
   const theme = useTheme();
   return (
     <Modal transparent visible={visible} animationType="fade" onRequestClose={onClose}>
@@ -25,7 +28,7 @@ export function PopoverMenu({ visible, onClose, top, right, children }: PopoverM
         accessibilityRole="menu"
         style={[
           styles.card,
-          { top, right, backgroundColor: theme.background, borderColor: theme.backgroundSelected },
+          { top, right, left, backgroundColor: theme.background, borderColor: theme.backgroundSelected },
         ]}>
         {children}
       </View>

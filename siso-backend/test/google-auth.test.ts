@@ -181,6 +181,14 @@ describe("siso-backend Google OIDC auth API", () => {
     expect(firstBody.user.hasPassword).toBe(false);
     expect(firstBody.sessionToken).toBeTruthy();
 
+    // Sign-up origin and the audit event are recorded for Google sign-ups too.
+    const signup = await env.DB.prepare(
+      "SELECT event, method FROM audit_events WHERE user_id = ?1"
+    )
+      .bind(firstBody.user.id)
+      .all();
+    expect(signup.results).toEqual([{ event: "signup", method: "google" }]);
+
     // /me reflects hasPassword: false
     const meRes = await SELF.fetch("http://localhost/api/v1/auth/me", {
       headers: { Authorization: `Bearer ${firstBody.sessionToken}` },

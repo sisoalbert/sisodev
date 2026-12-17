@@ -6,7 +6,7 @@
  * someone qualified before a public launch, and bump `LEGAL_LAST_UPDATED` on every change.
  */
 
-export const LEGAL_LAST_UPDATED = '14 December 2026';
+export const LEGAL_LAST_UPDATED = '17 December 2026';
 export const LEGAL_CONTACT_EMAIL = 'support@sisodev.com';
 export const APP_NAME = 'Siso';
 export const APP_WEBSITE = 'https://www.sisodev.com';
@@ -64,6 +64,7 @@ const privacy: LegalDoc = {
             'Account data: email address, username (assigned from your email at sign-up, and changeable), optional profile photo, whether your email is verified, the sign-in methods linked to your account and when you created your account.',
             'Content you create: notes, chat messages with other users, read receipts and any automations you set up.',
             'Session and security data: for every device you are signed in on, a hashed session token, when the session was created, last used and expires, the IP address and the device user agent. We also keep short-lived counters keyed by IP address or account to block brute-force and abuse.',
+            'Sign-up and account activity: the approximate place (country and city) and network you signed up from, and whether you used the web, iOS or Android app. We also keep a security log of account events (sign-ups, sign-ins, failed sign-ins, sign-outs, password resets and account deletion) with the same coarse location, network and app type. This location comes from your IP address; the log does not store the IP address itself or the email typed into a failed sign-in.',
             'Verification codes: one-time email codes, stored only as hashes and deleted once used or expired.',
           ],
         },
@@ -134,9 +135,10 @@ const privacy: LegalDoc = {
             'Sessions: up to 30 days of inactivity, or until you sign out.',
             'Verification codes: until used, or a short time after they expire.',
             'Rate-limit counters: minutes to hours.',
+            'Account security log: 90 days.',
           ],
         },
-        'When you delete your account we delete your profile, notes, sessions, verification codes and profile photo, and every 1:1 conversation you are part of, for both participants. Residual copies can persist in provider backups for a limited time before they are overwritten.',
+        'When you delete your account we delete your profile, notes, sessions, verification codes, profile photo and security log, and every 1:1 conversation you are part of, for both participants. We keep one record that the account was deleted, with its date and approximate location, for up to 90 days. Residual copies can persist in provider backups for a limited time before they are overwritten.',
       ],
     },
     {
