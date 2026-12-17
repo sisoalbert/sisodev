@@ -10,12 +10,14 @@ import { useSession } from '@/context/session';
 import { UPDATE_STATUS_LABEL, useAppUpdates } from '@/hooks/use-app-updates';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotificationsStore } from '@/store/notifications-store';
 
 export default function ProfileTabScreen() {
   const theme = useTheme();
   const contentWidth = useContentWidth();
   const { user, signOut } = useSession();
   const updates = useAppUpdates();
+  const unreadNotifications = useNotificationsStore((state) => state.unreadCount);
   const [signingOut, setSigningOut] = useState(false);
 
   const handleSignOut = async () => {
@@ -92,6 +94,26 @@ export default function ProfileTabScreen() {
             title="Profile details"
             subtitle="Photo, username and email"
             onPress={() => router.push('/profile/details')}
+          />
+          <Row
+            icon={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
+            tint={TINTS.red}
+            title="Notifications"
+            subtitle={
+              unreadNotifications > 0
+                ? `${unreadNotifications} unread · alerts & push settings`
+                : 'Alerts & push settings'
+            }
+            trailing={
+              unreadNotifications > 0 ? (
+                <Pill
+                  label={unreadNotifications > 99 ? '99+' : String(unreadNotifications)}
+                  color={TINTS.red}
+                  soft={false}
+                />
+              ) : undefined
+            }
+            onPress={() => router.push('/profile/notifications')}
           />
           <Row
             icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}

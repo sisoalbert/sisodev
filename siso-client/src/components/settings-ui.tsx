@@ -1,7 +1,7 @@
 import { type Href, router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Children, Fragment, type PropsWithChildren, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Children, Fragment, type PropsWithChildren, type ReactElement, type ReactNode } from 'react';
+import { Pressable, type RefreshControlProps, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/icon';
@@ -127,10 +127,18 @@ type SubPageProps = PropsWithChildren<{
   subtitle?: string;
   /** Where the back button goes when there is no history (e.g. a page opened from a link). */
   backHref?: Href;
+  /** Pull-to-refresh for the page body. */
+  refreshControl?: ReactElement<RefreshControlProps>;
 }>;
 
 /** Pushed screen with a back button, a large title and a scrollable, width-limited body. */
-export function SubPage({ title, subtitle, backHref = '/profile', children }: SubPageProps) {
+export function SubPage({
+  title,
+  subtitle,
+  backHref = '/profile',
+  refreshControl,
+  children,
+}: SubPageProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const contentWidth = useContentWidth();
@@ -171,6 +179,7 @@ export function SubPage({ title, subtitle, backHref = '/profile', children }: Su
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
+        refreshControl={refreshControl}
         style={styles.flex}
         contentContainerStyle={[
           styles.content,

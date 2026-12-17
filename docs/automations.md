@@ -2,7 +2,10 @@
 
 The MVP automation is a **reminder**: a short title (plus optional notes) that is emailed to its
 owner at a chosen time, either once or repeating daily or weekly. It runs entirely on Cloudflare:
-a Cron Trigger wakes the Worker every minute, and the Worker emails whatever is due.
+a Cron Trigger wakes the Worker every minute, and the Worker emails whatever is due. Each reminder
+that fires is also added to the owner's notifications list and pushed to their devices
+(`notifyUsers` in `lib/notifications.ts`, see `docs/notifications.md`); the push and the email are
+independent, so one failing never stops the other.
 
 ## How it works
 
@@ -111,6 +114,6 @@ per minute (≈1,440/day); Resend's free tier allows 100 emails/day, which is th
 
 ## Next steps
 
-- Push notifications as a second channel once `expo-notifications` lands (see `Todo.md`).
+- Let users choose email, push or both per reminder (both go out today).
 - A per-user time zone so repeats keep their local time across DST.
 - Other automation types (e.g. a daily notes digest) can reuse the same `scheduled` handler.

@@ -10,6 +10,11 @@ import {
   truncatePreview,
 } from "../lib/chats.ts";
 import {
+  chatNotificationGroup,
+  markNotificationGroupRead,
+  notifyUser,
+} from "../lib/notifications.ts";
+import {
   MAX_CHAT_BODY_BYTES,
   validateChatMessageInput,
   validateMarkReadInput,
@@ -291,6 +296,38 @@ export class ChatRoom extends DurableObject<AppBindings> {
     ]);
   }
 
+  /**
+   * Adds the message to the recipient's notifications (one collapsed entry per chat) and pushes it
+   * to their devices. Best-effort: a failure never affects the message itself.
+   */
+  private async pushMessageNotification(
+    meta: RoomMetaRow,
+    senderId: string,
+    recipientId: string,
+    message: ChatMessage
+  ): Promise<void> {
+    try {
+      const sender = await this.env.DB.prepare("SELECT username FROM users WHERE id = ?1")
+        .bind(senderId)
+        .first<{ username: string | null }>();
+      await notifyUser(this.env, {
+        userId: recipientId,
+        type: "chat",
+        title: sender?.username ? `@${sender.username}` : "New message",
+        body: truncatePreview(message.text),
+        url: `/chat/${meta.conversation_id}`,
+        groupKey: chatNotificationGroup(meta.conversation_id),
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_push_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+  }
+
   private checkBurstRateLimit(userId: string): boolean {
     const now = Date.now();
     const cutoff = now - SEND_RATE_LIMIT_WINDOW_MS;
@@ -546,6 +583,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
       ...state,
     }));
 
+    // 3. Push notification when the recipient has no device in this room right now.
+    const recipientId =
+      input.senderId === activeMeta.user_a_id ? activeMeta.user_b_id : activeMeta.user_a_id;
+    if (this.ctx.getWebSockets(`user:${recipientId}`).length === 0) {
+      this.ctx.waitUntil(
+        this.pushMessageNotification(activeMeta, input.senderId, recipientId, outcome.message)
+      );
+    }
+
     return {
       ok: true,
       duplicate: false,
@@ -631,6 +677,23 @@ export class ChatRoom extends DurableObject<AppBindings> {
         readSeq: outcome.readSeq,
         ...state,
       }));
+      // Reading the whole chat also clears its entry in the notifications list.
+      if (outcome.unreadCount === 0) {
+        this.ctx.waitUntil(
+          markNotificationGroupRead(
+            this.env.DB,
+            input.userId,
+            chatNotificationGroup(activeMeta.conversation_id)
+          ).catch((error: unknown) =>
+            console.error(
+              JSON.stringify({
+                event: "chat_notification_read_failed",
+                message: error instanceof Error ? error.message : "unknown_error",
+              })
+            )
+          )
+        );
+      }
     } else {
       await this.healD1IfDirty(activeMeta);
     }

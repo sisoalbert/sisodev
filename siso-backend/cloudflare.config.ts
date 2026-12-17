@@ -20,7 +20,8 @@ export default defineConfig(({ mode }) => {
       // Adding a custom domain turns workers.dev off by default; the apps still call the API there.
       workersDev: true,
       domains: isProd ? ["assets.sisodev.com"] : [],
-      // Automations: every minute the `scheduled` handler emails reminders that are due.
+      // Automations: every minute the `scheduled` handler emails (and pushes) reminders that are
+      // due; it also checks Expo push receipts every 15 minutes and prunes old rows hourly.
       triggers: [triggers.scheduled({ schedule: "* * * * *" })],
       exports: {
         ChatRoom: exports.durableObject({ storage: "sqlite" }),
@@ -62,6 +63,18 @@ export default defineConfig(({ mode }) => {
         RESEND_API_KEY: bindings.secret(),
         // OpenRouter API key for AI routes. Local: .dev.vars. Production: `cf workers secrets update OPENROUTER_API_KEY --type secret_text`.
         OPENROUTER_API_KEY: bindings.secret(),
+        // Push notifications (docs/notifications.md). Web Push VAPID key pair from
+        // `bunx @pushforge/builder vapid`: the public key is handed to browsers, the private
+        // key (JWK JSON) is a secret. Local: .dev.vars. Production:
+        // `cf workers secrets update VAPID_PRIVATE_KEY --type secret_text`.
+        VAPID_PUBLIC_KEY: bindings.text(
+          "BBCZUWISTRS1COy3iHDfPKzd-KV474_B0PeR3A6ynpxzYUK31heVHGLpKhS-4WuYdfohLb-EKkTvyQNdTobuLyQ"
+        ),
+        VAPID_SUBJECT: bindings.text("https://www.sisodev.com"),
+        VAPID_PRIVATE_KEY: bindings.secret(),
+        // Not declared here on purpose (a declared secret is required): the optional Expo access
+        // token EXPO_ACCESS_TOKEN, needed once "Enhanced push security" is on at expo.dev.
+        // `cf workers secrets update EXPO_ACCESS_TOKEN --type secret_text` (lib/push.ts reads it).
         // Public Web OAuth 2.0 Client ID from Firebase/GCP project `sisodv`, used to verify
         // Google Sign-In ID tokens (`aud` claim) from iOS, Android and Web clients.
         GOOGLE_WEB_CLIENT_ID: bindings.text(

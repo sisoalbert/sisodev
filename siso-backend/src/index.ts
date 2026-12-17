@@ -7,9 +7,12 @@ import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
 import { pruneAuditEvents } from "./lib/audit.ts";
+import { pruneNotifications } from "./lib/notifications.ts";
+import { checkPushReceipts } from "./lib/push.ts";
 import { runDueReminders } from "./lib/reminders.ts";
 import { noteAssetRoutes } from "./routes/note-assets.ts";
 import { notesRoutes } from "./routes/notes.ts";
+import { notificationsRoutes } from "./routes/notifications.ts";
 import { remindersRoutes } from "./routes/reminders.ts";
 import { usersRoutes } from "./routes/users.ts";
 import type { AppBindings, AppEnv } from "./types.ts";
@@ -43,6 +46,7 @@ app.route("/api/v1/notes", noteAssetRoutes);
 app.route("/api/v1/notes", notesRoutes);
 app.route("/api/v1/avatar", avatarRoutes);
 app.route("/api/v1/reminders", remindersRoutes);
+app.route("/api/v1/notifications", notificationsRoutes);
 app.route("/avatars", avatarAssetRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
@@ -61,7 +65,8 @@ app.onError((error, c) => {
 
 /**
  * Cron Trigger handler (schedule in cloudflare.config.ts). Runs the automations that are due:
- * emailing reminders every minute, and pruning old audit events once an hour.
+ * emailing and pushing reminders every minute, checking Expo push receipts every 15 minutes, and
+ * pruning old audit events and notifications once an hour.
  */
 async function scheduled(controller: ScheduledController, env: AppBindings): Promise<void> {
   const now = new Date(controller.scheduledTime);
@@ -70,11 +75,22 @@ async function scheduled(controller: ScheduledController, env: AppBindings): Pro
     console.log(JSON.stringify({ event: "reminders_run", cron: controller.cron, ...result }));
   }
 
+  if (now.getUTCMinutes() % 15 === 0) {
+    const receipts = await checkPushReceipts(env, now);
+    if (receipts.checked > 0) {
+      console.log(JSON.stringify({ event: "push_receipts_checked", ...receipts }));
+    }
+  }
+
   // Housekeeping once an hour, not every minute, to keep D1 reads down.
   if (now.getUTCMinutes() === 0) {
     const pruned = await pruneAuditEvents(env.DB, now);
     if (pruned > 0) {
       console.log(JSON.stringify({ event: "audit_events_pruned", count: pruned }));
+    }
+    const prunedNotifications = await pruneNotifications(env.DB, now);
+    if (prunedNotifications > 0) {
+      console.log(JSON.stringify({ event: "notifications_pruned", count: prunedNotifications }));
     }
   }
 }

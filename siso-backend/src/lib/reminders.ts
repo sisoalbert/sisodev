@@ -1,4 +1,6 @@
 import { type EmailMessage, sendEmailBatch } from "./email.ts";
+import { notifyUsers } from "./notifications.ts";
+import type { PushEnv } from "./push.ts";
 
 export const MAX_REMINDERS_PER_USER = 50;
 export const MAX_REMINDER_TITLE_LENGTH = 120;
@@ -196,6 +198,7 @@ export function reminderEmail(input: {
 
 type DueRow = {
   id: string;
+  user_id: string;
   title: string;
   notes: string;
   remind_at: string;
@@ -204,12 +207,21 @@ type DueRow = {
   email_verified: number;
 };
 
-type ReminderEnv = Pick<Cloudflare.Env, "DB" | "RESEND_API_KEY" | "EMAIL_FROM" | "COOKIE_SECURE">;
+type ReminderEnv = Pick<Cloudflare.Env, "DB" | "RESEND_API_KEY" | "EMAIL_FROM" | "COOKIE_SECURE"> &
+  PushEnv;
 
-export type ReminderRunResult = { due: number; sent: number; failed: number; skipped: number };
+export type ReminderRunResult = {
+  due: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  /** Devices the push notification reached (Expo accepted or the browser push service took it). */
+  pushed: number;
+};
 
 /**
- * Emails every reminder that is due at `now` (up to REMINDER_BATCH_SIZE per run).
+ * Emails every reminder that is due at `now` (up to REMINDER_BATCH_SIZE per run), and adds it to
+ * the owner's notifications with a push to their devices.
  *
  * Each reminder is claimed with a conditional UPDATE before anything is sent, so overlapping
  * runs never email the same occurrence twice (at-most-once delivery). Accounts whose email is
@@ -218,7 +230,7 @@ export type ReminderRunResult = { due: number; sent: number; failed: number; ski
 export async function runDueReminders(env: ReminderEnv, now: Date): Promise<ReminderRunResult> {
   const nowIso = now.toISOString();
   const { results: due } = await env.DB.prepare(
-    `SELECT r.id, r.title, r.notes, r.remind_at, r.repeat, u.email, u.email_verified
+    `SELECT r.id, r.user_id, r.title, r.notes, r.remind_at, r.repeat, u.email, u.email_verified
        FROM reminders r JOIN users u ON u.id = r.user_id
       WHERE r.status = 'scheduled' AND r.remind_at <= ?1
       ORDER BY r.remind_at
@@ -227,7 +239,7 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     .bind(nowIso, REMINDER_BATCH_SIZE)
     .all<DueRow>();
 
-  const result: ReminderRunResult = { due: due.length, sent: 0, failed: 0, skipped: 0 };
+  const result: ReminderRunResult = { due: due.length, sent: 0, failed: 0, skipped: 0, pushed: 0 };
   if (due.length === 0) {
     return result;
   }
@@ -266,6 +278,30 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
 
   if (toSend.length === 0) {
     return result;
+  }
+
+  // In-app notification + push. Independent of the email: one failing does not stop the other.
+  try {
+    const { push } = await notifyUsers(
+      env,
+      toSend.map((row) => ({
+        userId: row.user_id,
+        type: "reminder" as const,
+        title: row.title,
+        body: row.notes || "Reminder",
+        url: "/automations",
+      })),
+      now
+    );
+    result.pushed = push.expo + push.web;
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "reminder_notification_failed",
+        count: toSend.length,
+        message: error instanceof Error ? error.message : "unknown_error",
+      })
+    );
   }
 
   try {

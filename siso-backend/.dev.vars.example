@@ -2,3 +2,8 @@
 RESEND_API_KEY=
 # OpenRouter API key for `/api/v1/ai/summarise`.
 OPENROUTER_API_KEY=
+# Web Push VAPID private key (JWK JSON, from `bunx @pushforge/builder vapid`). Its public key is
+# VAPID_PUBLIC_KEY in cloudflare.config.ts. Empty: browsers get no push (the app list still works).
+VAPID_PRIVATE_KEY=
+# Optional Expo access token, needed once "Enhanced push security" is turned on at expo.dev.
+EXPO_ACCESS_TOKEN=

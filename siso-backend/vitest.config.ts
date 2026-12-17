@@ -5,6 +5,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig(async () => {
   const migrationsPath = path.join(import.meta.dirname, "migrations");
   const migrations = await readD1Migrations(migrationsPath);
+  // A throwaway VAPID key pair so web push requests can really be built and encrypted in tests.
+  const vapid = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const vapidPrivateJwk = await crypto.subtle.exportKey("jwk", vapid.privateKey);
 
   return {
     plugins: [
@@ -15,6 +21,8 @@ export default defineConfig(async () => {
             TEST_MIGRATIONS: migrations,
             RESEND_API_KEY: "re_test_key",
             OPENROUTER_API_KEY: "or_test_key",
+            VAPID_PRIVATE_KEY: JSON.stringify(vapidPrivateJwk),
+            EXPO_ACCESS_TOKEN: "expo_test_token",
           },
         },
       }),

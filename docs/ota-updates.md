@@ -6,7 +6,7 @@ JavaScript and asset changes can reach installed iOS/Android apps without a stor
 
 - `siso-client/app.json`: `runtimeVersion: { "policy": "appVersion" }` and `updates.url` (the EAS project's update endpoint).
 - `siso-client/eas.json`: every build profile has a `channel` (`development`, `preview`, `production`). A build only receives updates published to the branch mapped to its channel.
-- **Runtime version = app version.** An update is only delivered to builds with the same `version` in `app.json` (currently `1.0.0`). Change anything native (a new native module, SDK upgrade, permissions) and you need a **new build** plus a version bump; JS-only changes can ship as an update.
+- **Runtime version = app version.** An update is only delivered to builds with the same `version` in `app.json` (currently `1.3.0`; 1.2.0 added `expo-notifications`, see `docs/notifications.md`, and 1.3.0 added `expo-audio` for the chat chimes, see `docs/chats.md`). Change anything native (a new native module, SDK upgrade, permissions) and you need a **new build** plus a version bump; JS-only changes can ship as an update.
 - Only builds made after `expo-updates` was added can receive updates.
 
 ## Publishing an update
@@ -17,7 +17,7 @@ Run from `siso-client/`:
 npx eas-cli@latest update --branch production --environment production --message "What changed" --non-interactive
 ```
 
-`--environment` is required in non-interactive mode. The update is available to the `production` channel (iOS and Android) for runtime `1.0.0`.
+`--environment` is required in non-interactive mode. The update is available to the `production` channel (iOS and Android) for the runtime that matches the current `version`.
 
 New native build when needed:
 

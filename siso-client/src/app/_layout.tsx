@@ -13,11 +13,13 @@ import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
 import { useChatInbox } from '@/hooks/use-chat-inbox';
+import { usePushNotifications } from '@/hooks/use-push-notifications';
 import { startUploadSync } from '@/lib/asset-sync';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { useChatStore } from '@/store/chat-store';
 import { useNotesStore } from '@/store/notes-store';
+import { useNotificationsStore } from '@/store/notifications-store';
 import { useRemindersStore } from '@/store/reminders-store';
 
 export const unstable_settings = {
@@ -31,8 +33,10 @@ function RootNavigator() {
   const resetNotes = useNotesStore((state) => state.reset);
   const resetChats = useChatStore((state) => state.reset);
   const resetReminders = useRemindersStore((state) => state.reset);
+  const resetNotifications = useNotificationsStore((state) => state.reset);
 
   useChatInbox();
+  usePushNotifications();
 
   // Uploads queued for note photos run for as long as someone is signed in, whichever screen is
   // open, so a photo is never lost by leaving the note it was added to.
@@ -43,14 +47,16 @@ function RootNavigator() {
     return startUploadSync(() => ({ token: session, userId }));
   }, [session, userId]);
 
-  // Never show one account's cached notes, chats or reminders to the next person who signs in.
+  // Never show one account's cached notes, chats, reminders or notifications to the next person
+  // who signs in.
   useEffect(() => {
     if (!session) {
       resetNotes();
       resetChats();
       resetReminders();
+      resetNotifications();
     }
-  }, [session, resetNotes, resetChats, resetReminders]);
+  }, [session, resetNotes, resetChats, resetReminders, resetNotifications]);
 
   // Public legal pages never depend on the session, so render them right away. This also puts
   // their full text into the static HTML from `expo export` (the session is always "loading"
@@ -80,6 +86,7 @@ function RootNavigator() {
         <Stack.Screen name="verify-email" />
         <Stack.Screen name="profile/details" options={{ presentation: 'modal' }} />
         <Stack.Screen name="profile/edit" />
+        <Stack.Screen name="profile/notifications" />
         <Stack.Screen name="profile/settings" />
         <Stack.Screen name="profile/terms" />
         <Stack.Screen name="profile/update-details" />

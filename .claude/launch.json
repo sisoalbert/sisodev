@@ -6,6 +6,18 @@
       "runtimeExecutable": "bun",
       "runtimeArgs": ["client:web"],
       "port": 8081
+    },
+    {
+      "name": "backend",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["backend"],
+      "port": 5173
+    },
+    {
+      "name": "client-web-local-api",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["EXPO_PUBLIC_API_URL=http://localhost:5173", "bun", "client:web"],
+      "port": 8081
     }
   ]
 }

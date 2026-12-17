@@ -1,5 +1,5 @@
 [ ] Add OTA updates (whole App, avatar screen for manual request)
-[ ] Add expo-notifications (whole App)
+[x] Add expo-notifications (whole App): push for chats and reminders, web push, the notifications list (`docs/notifications.md`)
 [ ] Add expo-haptics (whole App)
 [ ] Add expo-audio (CHAT SCREEN)
 [ ] Add expo-sharing (CHAT SCREEN)

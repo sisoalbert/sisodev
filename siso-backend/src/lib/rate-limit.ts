@@ -30,6 +30,8 @@ export const RATE_LIMITS = {
   wsUpgradeFailIp: { limit: 30, windowSeconds: 60 },
   aiSummariseUser: { limit: 20, windowSeconds: 15 * 60 },
   aiHandwritingUser: { limit: 30, windowSeconds: 15 * 60 },
+  registerPushDeviceUser: { limit: 30, windowSeconds: 60 * 60 },
+  testNotificationUser: { limit: 10, windowSeconds: 60 * 60 },
 } as const;
 
 /**

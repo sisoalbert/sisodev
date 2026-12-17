@@ -23,6 +23,7 @@ import {
   type RoomServerEvent,
   sendMessageHttp,
 } from '@/lib/chat-api';
+import { playChatSound, preloadChatSounds } from '@/lib/chat-sounds';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
 
@@ -70,12 +71,30 @@ export default function ChatDetailScreen() {
   const initialLoadDone = initialLoadFor === conversationId;
 
   const isActive = useScreenActive();
+  // Read by the socket handler, which must not reconnect when focus changes.
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
 
   const socketRef = useRef<ReconnectingChatSocket<RoomServerEvent> | null>(null);
   const lastReadSentRef = useRef(0);
   const initialUnreadCapturedRef = useRef(false);
   const initialLoadDoneRef = useRef(false);
   const ackTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Client ids that already played the send chime (an ack can arrive over both WS and HTTP).
+  const chimedClientIdsRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    preloadChatSounds();
+  }, []);
+
+  const playSendChime = useCallback((clientId: string) => {
+    const chimed = chimedClientIdsRef.current;
+    if (chimed.has(clientId)) return;
+    chimed.add(clientId);
+    playChatSound('send');
+  }, []);
 
   const clearAckTimeout = useCallback((clientId: string | null | undefined) => {
     if (!clientId) {
@@ -236,6 +255,20 @@ export default function ChatDetailScreen() {
         }
 
         if (event.type === 'message.created') {
+          const { message } = event;
+          if (message.senderId === currentUserId) {
+            // Our own message echoed back: chime only if this device sent it and was awaiting the
+            // ack (not a message sent from another device, nor a late ack after it failed).
+            if (message.clientId && ackTimersRef.current.has(message.clientId)) {
+              playSendChime(message.clientId);
+            }
+          } else if (
+            isActiveRef.current &&
+            !store.threads[conversationId]?.messages.some((item) => item.id === message.id)
+          ) {
+            // A new message from the other person while the chat is on screen.
+            playChatSound('receive');
+          }
           clearAckTimeout(event.message.clientId);
           setSendError(null);
           store.reconcileServerMessage(conversationId, event.message, currentUserId);
@@ -265,7 +298,7 @@ export default function ChatDetailScreen() {
       }
       socket.close();
     };
-  }, [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout]);
+  }, [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout, playSendChime]);
 
   // Capture the first unread incoming message once when the thread opens so the divider stays fixed.
   useEffect(() => {
@@ -364,6 +397,7 @@ export default function ChatDetailScreen() {
       try {
         const res = await sendMessageHttp(session, conversationId, { text, clientId });
         clearAckTimeout(clientId);
+        playSendChime(clientId);
         useChatStore.getState().reconcileServerMessage(conversationId, res.message, currentUserId);
       } catch (err) {
         clearAckTimeout(clientId);
@@ -371,7 +405,7 @@ export default function ChatDetailScreen() {
         setSendError(err instanceof Error ? err.message : 'Could not send message.');
       }
     },
-    [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout]
+    [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout, playSendChime]
   );
 
   const handleSend = useCallback(
