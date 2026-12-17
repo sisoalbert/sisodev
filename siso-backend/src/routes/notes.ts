@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { deleteNoteAssetObjects, pruneOrphanAssets } from "../lib/note-assets.ts";
 import {
   MAX_NOTE_BODY_BYTES,
   type NoteFormat,
@@ -178,11 +179,18 @@ notesRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
     }
     return c.json({ error: "Note not found" }, 404);
   }
+
+  // Images the saved document no longer lists (deleted, or pruned after an undo window).
+  if (validated.format === "canvas_v2" && validated.assetIds) {
+    await pruneOrphanAssets(c.env.DB, c.env.NOTE_FILES, row.id, validated.assetIds);
+  }
   return c.json({ note: toNote(row) }, 200);
 });
 
 notesRoutes.delete("/:id", requireCsrfForCookieAuth, async (c) => {
   const user = c.get("user");
+  // Rows go with the note (ON DELETE CASCADE); the R2 objects must be removed first.
+  await deleteNoteAssetObjects(c.env.DB, c.env.NOTE_FILES, c.req.param("id"), user.id);
   const result = await c.env.DB.prepare("DELETE FROM notes WHERE id = ?1 AND user_id = ?2")
     .bind(c.req.param("id"), user.id)
     .run();

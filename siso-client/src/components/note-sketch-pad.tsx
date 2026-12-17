@@ -1,7 +1,9 @@
 import { Image } from 'expo-image';
-import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
-import { type GestureResponderEvent, PixelRatio, StyleSheet, View } from 'react-native';
+import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
+import { PixelRatio, StyleSheet, View } from 'react-native';
 
+import { NoteSkiaInk } from '@/components/note-skia-ink';
+import { NoteStylusSurface } from '@/components/note-stylus-surface';
 import type { NoteSketchPadProps } from '@/components/note-sketch-pad.types';
 import { SpenCanvasView } from '@/components/spen-canvas';
 import { useInkInput } from '@/hooks/use-ink-input';
@@ -133,6 +135,7 @@ export function NoteSketchPad({
   eraser,
   autoShape,
   engine,
+  skia = false,
   selection,
   onInkEdit,
   onSelect,
@@ -143,9 +146,6 @@ export function NoteSketchPad({
   const [clearToken, setClearToken] = useState(0);
   const [shown, setShown] = useState<{ uri: string; ids: ReadonlySet<string> } | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
-  const offsetRef = useRef({ x: 0, y: 0 });
-  /** Set while two fingers scroll the list instead of drawing. */
-  const panRef = useRef<{ startY: number } | null>(null);
 
   const { begin, move, end, cancel, preview, visible, selectedStrokes, selectionBox } = useInkInput({
     strokes,
@@ -177,18 +177,19 @@ export function NoteSketchPad({
   const heightUnits = scale > 0 ? Math.ceil(height / scale) : 0;
   const pending = useMemo(
     () =>
-      base.length === 0 || heightUnits === 0
+      skia || base.length === 0 || heightUnits === 0
         ? null
         : { uri: strokesSvgUri(base, heightUnits), ids: new Set(base.map((s) => s.id)) },
-    [base, heightUnits]
+    [base, heightUnits, skia]
   );
   const unrendered = useMemo(
     () => (imageFailed ? base : base.filter((stroke) => !shown?.ids.has(stroke.id))),
     [base, shown, imageFailed]
   );
   const selectionUri = useMemo(
-    () => (selectedStrokes.length > 0 && heightUnits > 0 ? strokesSvgUri(selectedStrokes, heightUnits) : null),
-    [selectedStrokes, heightUnits]
+    () =>
+      !skia && selectedStrokes.length > 0 && heightUnits > 0 ? strokesSvgUri(selectedStrokes, heightUnits) : null,
+    [selectedStrokes, heightUnits, skia]
   );
   const liveStrokes = useMemo(() => (preview.live ? [preview.live] : []), [preview.live]);
 
@@ -213,65 +214,13 @@ export function NoteSketchPad({
     [begin, move, handleEnd]
   );
 
-  // --- Touch input (finger or Apple Pencil) ---
-  const pressureOf = (event: GestureResponderEvent) =>
-    (event.nativeEvent as { force?: number }).force ?? 0.5;
-
-  const averageY = (event: GestureResponderEvent) => {
-    const { touches } = event.nativeEvent;
-    return touches.reduce((sum, touch) => sum + touch.pageY, 0) / Math.max(1, touches.length);
-  };
-
-  /** Two fingers on the page scroll the list (when it cannot scroll by itself). */
-  const startPan = useCallback(
-    (event: GestureResponderEvent) => {
-      panRef.current = { startY: averageY(event) };
-      onPanScroll?.('start', 0);
-    },
-    [onPanScroll]
-  );
-
-  const handleGrant = useCallback(
-    (event: GestureResponderEvent) => {
-      const { pageX, pageY, locationX, locationY, touches } = event.nativeEvent;
-      offsetRef.current = { x: pageX - locationX, y: pageY - locationY };
-      if (onPanScroll && touches.length >= 2) {
-        onActivate?.();
-        startPan(event);
-        return;
-      }
-      begin(locationX, locationY, pressureOf(event));
-    },
-    [begin, onActivate, onPanScroll, startPan]
-  );
-
-  const handleMove = useCallback(
-    (event: GestureResponderEvent) => {
-      if (onPanScroll && event.nativeEvent.touches.length >= 2) {
-        if (!panRef.current) {
-          cancel(); // The first finger's stroke was the start of a scroll, not ink.
-          startPan(event);
-        }
-        onPanScroll('move', averageY(event) - (panRef.current?.startY ?? 0));
-        return;
-      }
-      if (panRef.current) {
-        return; // One finger left after a scroll: wait for it to lift.
-      }
-      const { pageX, pageY } = event.nativeEvent;
-      move(pageX - offsetRef.current.x, pageY - offsetRef.current.y, pressureOf(event));
-    },
-    [move, cancel, onPanScroll, startPan]
-  );
-
-  const handleTouchEnd = useCallback(() => {
-    if (panRef.current) {
-      panRef.current = null;
-      onPanScroll?.('end', 0);
-      return;
-    }
-    handleEnd();
-  }, [handleEnd, onPanScroll]);
+  /** Ring under a hovering stylus: the pen's width, or the eraser's reach, in pixels. */
+  const cursorSize =
+    tool === 'pen'
+      ? Math.max(8, brush.width * scale)
+      : tool === 'eraser'
+        ? Math.max(8, eraser.size * scale)
+        : null;
 
   const interactive = tool !== null;
   const offset = preview.offset ?? { dx: 0, dy: 0 };
@@ -282,6 +231,24 @@ export function NoteSketchPad({
         StyleSheet.absoluteFill,
         { width, height, pointerEvents: interactive ? 'box-none' : 'none' },
       ]}>
+      {skia ? (
+        <NoteSkiaInk
+          // Changing tool changes the page layout (format bar, keyboard) and the pad's touch
+          // handling; a Skia surface that is laid out again without its scene changing stays
+          // blank until the next stroke, so start a fresh canvas with each tool.
+          key={tool ?? 'idle'}
+          width={width}
+          height={height}
+          scale={scale}
+          strokes={base}
+          live={preview.live}
+          selected={selectedStrokes}
+          selectionBox={selectionBox}
+          offset={preview.offset}
+          lasso={preview.lasso}
+        />
+      ) : (
+        <>
       {!imageFailed && shown && base.length > 0 ? (
         <Image
           source={{ uri: shown.uri }}
@@ -346,6 +313,8 @@ export function NoteSketchPad({
           <LassoTrail points={preview.lasso} scale={scale} />
         </View>
       ) : null}
+        </>
+      )}
 
       {interactive && engine === 'spen' ? (
         // Input only. The native canvas paints an opaque background of its own
@@ -362,15 +331,14 @@ export function NoteSketchPad({
       ) : null}
 
       {interactive && engine !== 'spen' ? (
-        <View
-          style={StyleSheet.absoluteFill}
-          onStartShouldSetResponder={() => true}
-          onMoveShouldSetResponder={() => true}
-          onResponderTerminationRequest={() => false}
-          onResponderGrant={handleGrant}
-          onResponderMove={handleMove}
-          onResponderRelease={handleTouchEnd}
-          onResponderTerminate={handleTouchEnd}
+        <NoteStylusSurface
+          begin={begin}
+          move={move}
+          end={end}
+          cancel={cancel}
+          onActivate={onActivate}
+          onPanScroll={onPanScroll}
+          cursorSize={cursorSize}
         />
       ) : null}
     </View>

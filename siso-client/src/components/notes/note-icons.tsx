@@ -14,6 +14,7 @@ export type NoteIconName =
   | 'close'
   | 'up'
   | 'down'
+  | 'right'
   | 'trash'
   | 'sparkle'
   | 'highlighter'
@@ -23,7 +24,14 @@ export type NoteIconName =
   | 'palette'
   | 'check'
   | 'tune'
-  | 'shapes';
+  | 'shapes'
+  | 'bullets'
+  | 'numbers'
+  | 'image'
+  | 'cloud'
+  | 'warning'
+  | 'refresh'
+  | 'link';
 
 /**
  * SF Symbols on iOS, Material Symbols on Android and web. `expo-symbols` is already in the
@@ -44,6 +52,7 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   close: { ios: 'xmark', android: 'close', web: 'close' },
   up: { ios: 'chevron.up', android: 'keyboard_arrow_up', web: 'keyboard_arrow_up' },
   down: { ios: 'chevron.down', android: 'keyboard_arrow_down', web: 'keyboard_arrow_down' },
+  right: { ios: 'chevron.right', android: 'keyboard_arrow_right', web: 'keyboard_arrow_right' },
   trash: { ios: 'trash', android: 'delete', web: 'delete' },
   sparkle: { ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' },
   highlighter: { ios: 'highlighter', android: 'ink_highlighter', web: 'ink_highlighter' },
@@ -54,6 +63,13 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   check: { ios: 'checkmark', android: 'check', web: 'check' },
   tune: { ios: 'slider.horizontal.3', android: 'tune', web: 'tune' },
   shapes: { ios: 'square.on.circle', android: 'interests', web: 'interests' },
+  bullets: { ios: 'list.bullet', android: 'format_list_bulleted', web: 'format_list_bulleted' },
+  numbers: { ios: 'list.number', android: 'format_list_numbered', web: 'format_list_numbered' },
+  image: { ios: 'photo', android: 'image', web: 'image' },
+  cloud: { ios: 'icloud.and.arrow.up', android: 'cloud_upload', web: 'cloud_upload' },
+  warning: { ios: 'exclamationmark.triangle', android: 'warning', web: 'warning' },
+  refresh: { ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' },
+  link: { ios: 'link', android: 'link', web: 'link' },
 };
 
 type Props = { name: NoteIconName; size?: number; color: string };

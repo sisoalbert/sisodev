@@ -3,14 +3,17 @@ import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { DocumentHead } from '@/components/document-head';
 import { iconsGlyphMap } from '@/components/icon';
+import { KeyboardProvider } from '@/components/keyboard-provider';
 import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
 import { useChatInbox } from '@/hooks/use-chat-inbox';
+import { startUploadSync } from '@/lib/asset-sync';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { useChatStore } from '@/store/chat-store';
@@ -22,7 +25,7 @@ export const unstable_settings = {
 };
 
 function RootNavigator() {
-  const { session, isLoading } = useSession();
+  const { session, userId, isLoading } = useSession();
   const segments = useSegments();
   const theme = useTheme();
   const resetNotes = useNotesStore((state) => state.reset);
@@ -30,6 +33,15 @@ function RootNavigator() {
   const resetReminders = useRemindersStore((state) => state.reset);
 
   useChatInbox();
+
+  // Uploads queued for note photos run for as long as someone is signed in, whichever screen is
+  // open, so a photo is never lost by leaving the note it was added to.
+  useEffect(() => {
+    if (!session || !userId) {
+      return;
+    }
+    return startUploadSync(() => ({ token: session, userId }));
+  }, [session, userId]);
 
   // Never show one account's cached notes, chats or reminders to the next person who signs in.
   useEffect(() => {
@@ -116,15 +128,23 @@ function RootLayoutContent() {
 
 export default function RootLayout() {
   return (
-    <ThemePreferenceProvider>
-      <SessionProvider>
-        <RootLayoutContent />
-      </SessionProvider>
-    </ThemePreferenceProvider>
+    // gesture-handler only sees touches under this view (the note pages' pen input uses it).
+    <GestureHandlerRootView style={styles.root}>
+      <KeyboardProvider>
+        <ThemePreferenceProvider>
+          <SessionProvider>
+            <RootLayoutContent />
+          </SessionProvider>
+        </ThemePreferenceProvider>
+      </KeyboardProvider>
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',

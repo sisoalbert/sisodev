@@ -2,7 +2,6 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -12,10 +11,17 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { ImageActions } from '@/components/notes/image-block';
 import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
+import { NoteAssetsContext } from '@/components/notes/note-assets-context';
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
+import { type LinkDialog, LinkSheet } from '@/components/notes/link-sheet';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
 import { type NotePageListHandle, NotePageList } from '@/components/notes/note-page-list';
+import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { FormatAction } from '@/components/notes/format-actions';
+import type { SketchActions } from '@/components/notes/sketch-block';
 import {
   type ConfigurableTool,
   type NoteTool,
@@ -26,12 +32,20 @@ import { PageSorterModal } from '@/components/notes/page-sorter-modal';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
+import { plainTextToMarkdown } from '@/lib/markdown-text';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
 import {
   addPage,
+  applyBlockInkEdit,
   applyInkEdit,
+  deleteImage,
+  deleteSketch,
+  INK_HEIGHT_STEP,
+  insertImage,
+  insertSketch,
+  setInkHeight,
   CANVAS_FORMAT,
   type CanvasNotePayload,
   createEmptyDoc,
@@ -48,9 +62,12 @@ import {
   removePage,
   serializeDoc,
   setInsertDefault,
-  setPageText,
+  setPageMarkdown,
 } from '@/lib/canvas-note';
 import { strokesToPngDataUrl } from '@/lib/ink-raster';
+import { openLink } from '@/lib/open-link';
+import { MAX_ASSETS } from '@/lib/note-assets';
+import { pickNoteImage } from '@/lib/pick-note-image';
 import { straightenStrokes } from '@/lib/ink-shapes';
 import {
   getNote,
@@ -72,6 +89,10 @@ const AUTOSAVE_DELAY_MS = 700;
 const TEXT_UNDO_WINDOW_MS = 1200;
 const MAX_HISTORY = 100;
 const COMPACT_TOOLBAR_BREAKPOINT = 768;
+/** How long a closing menu Modal needs before the system photo picker can open over it. */
+const MODAL_DISMISS_MS = 450;
+/** A failed save is tried again this often while the note stays open. */
+const SAVE_RETRY_MS = 5000;
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'tooLarge';
 
@@ -79,7 +100,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
   idle: '',
   saving: 'Saving…',
   saved: 'Saved',
-  error: 'Not saved. Retrying on next edit',
+  error: 'Not saved. Retrying…',
   tooLarge: 'Too large to save. Remove some ink or pages',
 };
 
@@ -87,7 +108,8 @@ const SAVE_LABEL: Record<SaveState, string> = {
 type HistoryEntry = { doc: CanvasNotePayload; pageId: string | null };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
 type ChangeKind = 'text' | 'edit' | 'setting';
-type Selection = { pageId: string; ids: ReadonlySet<string> };
+/** A lasso selection: strokes of a page's own ink, or (with `inkId`) of one of its sketch blocks. */
+type Selection = { pageId: string; inkId?: string; ids: ReadonlySet<string> };
 
 export default function NoteScreen() {
   const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
@@ -96,7 +118,7 @@ export default function NoteScreen() {
   const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
   const isCompactToolbar = windowWidth > 0 && windowWidth < COMPACT_TOOLBAR_BREAKPOINT;
-  const { session } = useSession();
+  const { session, userId } = useSession();
   const applySaved = useNotesStore((state) => state.applySaved);
   const removeFromStore = useNotesStore((state) => state.remove);
 
@@ -111,6 +133,8 @@ export default function NoteScreen() {
   const [penSettings, setPenSettingsState] = useState<PenSettings>(rememberedPenSettings);
   const [settingsTool, setSettingsTool] = useState<ConfigurableTool | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** The sketch block open for drawing, if any. */
+  const [editingInk, setEditingInk] = useState<{ pageId: string; inkId: string } | null>(null);
   const [isConverting, setIsConverting] = useState(false);
   const noteKey = `${id ?? ''}:${isNewNote ? '1' : '0'}`;
   const [readModeState, setReadModeState] = useState<{ key: string; value: boolean }>({
@@ -180,8 +204,9 @@ export default function NoteScreen() {
       return null;
     }
     const page = doc.pages.find((p) => p.id === selection.pageId);
-    const ids = new Set(page?.strokes.filter((stroke) => selection.ids.has(stroke.id)).map((stroke) => stroke.id));
-    return ids.size > 0 ? { pageId: selection.pageId, ids } : null;
+    const strokes = selection.inkId ? doc.inks[selection.inkId]?.strokes : page?.strokes;
+    const ids = new Set(strokes?.filter((stroke) => selection.ids.has(stroke.id)).map((stroke) => stroke.id));
+    return ids.size > 0 ? { pageId: selection.pageId, inkId: selection.inkId, ids } : null;
   }, [selection, tool, doc]);
 
   useEffect(() => {
@@ -275,6 +300,16 @@ export default function NoteScreen() {
     const timer = setTimeout(() => void flush(), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [title, doc, loaded, flush]);
+
+  // A save that failed (offline, server hiccup) is retried on its own, so the note, and the photos
+  // it points at, reach the server as soon as the connection is back, without another edit.
+  useEffect(() => {
+    if (saveState !== 'error') {
+      return;
+    }
+    const timer = setTimeout(() => void flush(), SAVE_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [saveState, flush]);
 
   // Persist whatever is pending when leaving the screen.
   useEffect(() => () => void flushRef.current(), []);
@@ -377,9 +412,61 @@ export default function NoteScreen() {
 
   // --- Page edits ---
 
-  const handleTextChange = useCallback(
-    (pageId: string, text: string) => change(pageId, (d) => setPageText(d, pageId, text), 'text'),
+  const handleMarkdownChange = useCallback(
+    (pageId: string, markdown: string) =>
+      change(pageId, (d) => setPageMarkdown(d, pageId, markdown), 'text'),
     [change]
+  );
+
+  /** Formatting at the caret of the page being typed on; drives the format bar's highlights. */
+  const [formatState, setFormatState] = useState<{ pageId: string; state: StyleState } | null>(null);
+  const handleFormatState = useCallback(
+    (pageId: string, state: StyleState) => setFormatState({ pageId, state }),
+    []
+  );
+  /** Formatting at the caret of the page being typed on (lights the toolbar's format buttons). */
+  const activeFormatState = formatState?.pageId === activePageId ? formatState.state : null;
+  const [linkDialog, setLinkDialog] = useState<(LinkDialog & { pageId: string }) | null>(null);
+  const handleFormat = useCallback(
+    (action: FormatAction) => {
+      const target = activePageId ?? docRef.current.pages[0]?.id;
+      if (!target) {
+        return;
+      }
+      if (action === 'link') {
+        // Link card: the selected text is read now, before the card takes the focus.
+        const link = activeFormatState?.link;
+        const selected = listRef.current?.getEditor(target)?.selection();
+        setLinkDialog({
+          pageId: target,
+          mode: link?.isActive ? 'edit' : 'create',
+          hasSelection: selected?.hasSelection ?? false,
+          selectedText: selected?.text ?? '',
+          url: link?.isActive ? link.destination : '',
+        });
+        return;
+      }
+      listRef.current?.formatPage(target, action);
+    },
+    [activePageId, activeFormatState]
+  );
+
+  /** Runs a link action on the page's editor once the card has finished closing. */
+  const withLinkEditor = useCallback(
+    async (
+      dialog: LinkDialog & { pageId: string },
+      run: (editor: NonNullable<ReturnType<NonNullable<typeof listRef.current>['getEditor']>>) => Promise<void>
+    ) => {
+      setLinkDialog(null);
+      if (Platform.OS !== 'web') {
+        await new Promise((resolve) => setTimeout(resolve, MODAL_DISMISS_MS));
+      }
+      const editor = listRef.current?.getEditor(dialog.pageId);
+      if (editor) {
+        await run(editor);
+      }
+    },
+    []
   );
 
   const handleInkEdit = useCallback(
@@ -391,6 +478,135 @@ export default function NoteScreen() {
     setSelection(ids && ids.size > 0 ? { pageId, ids } : null);
   }, []);
 
+  // --- Sketch blocks ---
+
+  const handleBlockEdit = useCallback(
+    (inkId: string, edit: InkEdit) => {
+      const page = docRef.current.pages.find((p) => p.markdown.includes(inkId));
+      change(page?.id ?? null, (d) => applyBlockInkEdit(d, inkId, edit), 'edit');
+    },
+    [change]
+  );
+
+  /** One stroke edit on whatever the selection is in: a page's own ink or a sketch block. */
+  const editSelected = useCallback(
+    (target: { pageId: string; inkId?: string }, edit: InkEdit) =>
+      target.inkId ? handleBlockEdit(target.inkId, edit) : handleInkEdit(target.pageId, edit),
+    [handleBlockEdit, handleInkEdit]
+  );
+
+  // A sketch that is gone (undone, deleted) or hidden by reading mode is not open.
+  const editingInkId =
+    editingInk && !readMode && doc.inks[editingInk.inkId] ? editingInk.inkId : null;
+
+  const sketchActions = useMemo<SketchActions>(
+    () => ({
+      editingInkId,
+      selection: selection?.inkId && tool === 'lasso' ? { inkId: selection.inkId, ids: selection.ids } : null,
+      onEdit: (pageId, inkId) => {
+        setEditingInk({ pageId, inkId });
+        setActivePageId(pageId);
+        setSelection(null);
+        // Tapping a sketch with the keyboard tool opens it with the pen.
+        setToolChoice((current) => (current === null || current === 'keyboard' ? 'pen' : current));
+      },
+      onDone: () => {
+        setEditingInk(null);
+        setSelection(null);
+      },
+      onInkEdit: handleBlockEdit,
+      onSelect: (pageId, inkId, ids) =>
+        setSelection(ids && ids.size > 0 ? { pageId, inkId, ids } : null),
+      onGrow: (inkId) => {
+        const block = docRef.current.inks[inkId];
+        const page = docRef.current.pages.find((p) => p.markdown.includes(inkId));
+        if (block) {
+          change(page?.id ?? null, (d) => setInkHeight(d, inkId, block.height + INK_HEIGHT_STEP), 'edit');
+        }
+      },
+      onDelete: (pageId, inkId) => {
+        change(pageId, (d) => deleteSketch(d, pageId, inkId), 'edit');
+        setEditingInk(null);
+        setSelection(null);
+      },
+    }),
+    [editingInkId, selection, tool, handleBlockEdit, change]
+  );
+
+  // --- Photos ---
+
+  const imageActions = useMemo<ImageActions>(
+    () => ({
+      onDelete: (pageId, assetId) => change(pageId, (d) => deleteImage(d, pageId, assetId), 'edit'),
+    }),
+    [change]
+  );
+  const assetsContext = useMemo(() => ({ noteId: id }), [id]);
+  const [addingImage, setAddingImage] = useState(false);
+
+  /**
+   * Insert > Photo: pick, shrink, store on the device and queue the upload (all inside
+   * `pickNoteImage`), then add the block after the text being typed in. The photo is already
+   * safe on the device when the block appears, whatever happens to the note or the connection.
+   */
+  const handleInsertImage = useCallback(async () => {
+    const pageId = activePageId ?? docRef.current.pages[0]?.id;
+    if (!pageId || !userId || addingImage) {
+      return;
+    }
+    if (Object.keys(docRef.current.assets).length >= MAX_ASSETS) {
+      setNotice(`A note can hold at most ${MAX_ASSETS} photos`);
+      return;
+    }
+    const textIndex = listRef.current?.focusedTextIndex(pageId) ?? 0;
+    setAddingImage(true);
+    try {
+      // The Insert menu is a Modal that is still closing: iOS refuses to present the photo
+      // picker over it (the call just never returns), so wait for the dismissal to finish.
+      if (Platform.OS !== 'web') {
+        await new Promise((resolve) => setTimeout(resolve, MODAL_DISMISS_MS));
+      }
+      const picked = await pickNoteImage(id, userId);
+      if (picked.status === 'failed') {
+        setNotice(picked.message);
+        return;
+      }
+      if (picked.status !== 'picked') {
+        return;
+      }
+      // The note may have changed while the picker was open: insert into the latest document.
+      if (!insertImage(docRef.current, pageId, textIndex, picked.asset)) {
+        setNotice('This page cannot hold another photo');
+        return;
+      }
+      change(pageId, (d) => insertImage(d, pageId, textIndex, picked.asset) ?? d, 'edit');
+      setActivePageId(pageId);
+    } finally {
+      setAddingImage(false);
+    }
+  }, [activePageId, userId, addingImage, id, change]);
+
+  /** Insert > Sketch: a new block after the text being typed in, open for drawing. */
+  const handleInsertSketch = useCallback(() => {
+    const pageId = activePageId ?? docRef.current.pages[0]?.id;
+    if (!pageId) {
+      return;
+    }
+    const textIndex = listRef.current?.focusedTextIndex(pageId) ?? 0;
+    const inserted = insertSketch(docRef.current, pageId, textIndex);
+    if (!inserted) {
+      setNotice('This page cannot hold another sketch');
+      return;
+    }
+    change(pageId, () => inserted.doc, 'edit');
+    setActivePageId(pageId);
+    setSelection(null);
+    setEditingInk({ pageId, inkId: inserted.inkId });
+    setToolChoice((current) => (current === null || current === 'keyboard' ? 'pen' : current));
+  }, [activePageId, change]);
+
+
+
   // --- Lasso selection actions ---
 
   const selectedStrokes = useCallback(() => {
@@ -398,30 +614,40 @@ export default function NoteScreen() {
       return null;
     }
     const page = docRef.current.pages.find((p) => p.id === activeSelection.pageId);
-    return page ? { page, strokes: page.strokes.filter((stroke) => activeSelection.ids.has(stroke.id)) } : null;
+    const source = activeSelection.inkId ? docRef.current.inks[activeSelection.inkId]?.strokes : page?.strokes;
+    return page && source
+      ? {
+          page,
+          inkId: activeSelection.inkId,
+          strokes: source.filter((stroke) => activeSelection.ids.has(stroke.id)),
+        }
+      : null;
   }, [activeSelection]);
 
   const handleDeleteSelection = useCallback(() => {
     if (activeSelection) {
-      handleInkEdit(activeSelection.pageId, { remove: activeSelection.ids });
+      editSelected(activeSelection, { remove: activeSelection.ids });
       setSelection(null);
     }
-  }, [activeSelection, handleInkEdit]);
+  }, [activeSelection, editSelected]);
 
   const handleRecolorSelection = useCallback(
     (next: string) => {
       const picked = selectedStrokes();
       if (picked) {
-        handleInkEdit(picked.page.id, {
-          replace: new Map(
-            picked.strokes
-              .filter((stroke) => stroke.tool !== 'highlighter')
-              .map((stroke) => [stroke.id, { ...stroke, color: next }])
-          ),
-        });
+        editSelected(
+          { pageId: picked.page.id, inkId: picked.inkId },
+          {
+            replace: new Map(
+              picked.strokes
+                .filter((stroke) => stroke.tool !== 'highlighter')
+                .map((stroke) => [stroke.id, { ...stroke, color: next }])
+            ),
+          }
+        );
       }
     },
-    [selectedStrokes, handleInkEdit]
+    [selectedStrokes, editSelected]
   );
 
   const handleStraightenSelection = useCallback(() => {
@@ -434,8 +660,8 @@ export default function NoteScreen() {
       setNotice('This writing is already level');
       return;
     }
-    handleInkEdit(picked.page.id, { replace });
-  }, [selectedStrokes, handleInkEdit]);
+    editSelected({ pageId: picked.page.id, inkId: picked.inkId }, { replace });
+  }, [selectedStrokes, editSelected]);
 
   /**
    * Handwriting to text: the selected strokes are rendered to a black-and-white PNG and read by
@@ -464,18 +690,27 @@ export default function NoteScreen() {
       if (!page) {
         return;
       }
-      const separator = page.text === '' || page.text.endsWith('\n') ? '' : '\n';
-      handleInkEdit(page.id, {
-        remove: new Set(picked.strokes.map((stroke) => stroke.id)),
-        text: `${page.text}${separator}${typed}`,
-      });
+      const separator = page.markdown === '' || page.markdown.endsWith('\n') ? '' : '\n\n';
+      const remove = new Set(picked.strokes.map((stroke) => stroke.id));
+      const markdown = `${page.markdown}${separator}${plainTextToMarkdown(typed)}`;
+      if (picked.inkId) {
+        // The writing leaves the sketch and its text goes at the end of the page, in one step.
+        const inkId = picked.inkId;
+        change(
+          page.id,
+          (d) => applyInkEdit(applyBlockInkEdit(d, inkId, { remove }), page.id, { markdown }),
+          'edit'
+        );
+      } else {
+        handleInkEdit(page.id, { remove, markdown });
+      }
       setSelection(null);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not read the handwriting');
     } finally {
       setIsConverting(false);
     }
-  }, [session, selectedStrokes, isConverting, handleInkEdit]);
+  }, [session, selectedStrokes, isConverting, handleInkEdit, change]);
 
   const insertPage = useCallback(
     (position: PageInsertPosition, page: NotePage = createPage()) => {
@@ -522,6 +757,7 @@ export default function NoteScreen() {
         setSelection(null);
       }
       if (next === 'keyboard') {
+        setEditingInk(null);
         const target = activePageId ?? docRef.current.pages[0]?.id;
         if (target) {
           // Wait a frame so the text layer accepts touches again before focusing it.
@@ -573,7 +809,7 @@ export default function NoteScreen() {
         content: text.slice(0, MAX_SUMMARY_INPUT_LENGTH),
       });
       // The summary goes on a new first page, so no page's own text is pushed around.
-      insertPage('top', createPage(`Summary\n\n${summary.trim()}`));
+      insertPage('top', createPage(`# Summary\n\n${summary.trim()}`));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not summarise this note');
     } finally {
@@ -606,9 +842,7 @@ export default function NoteScreen() {
   const canAddPage = doc.pages.length < MAX_PAGES;
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.screen, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoider style={[styles.screen, { backgroundColor: theme.background }]}>
       {/*
         From iOS 26 a swipe anywhere on the screen goes back, which would steal horizontal pen
         and finger strokes. While a drawing tool is in hand only the edge swipe goes back.
@@ -622,10 +856,15 @@ export default function NoteScreen() {
         saveError={saveState === 'error' || saveState === 'tooLarge'}
         loaded={loaded}
         readMode={readMode}
-        onToggleReadMode={() => setReadMode((value) => !value)}
+        onToggleReadMode={() => {
+          setEditingInk(null);
+          setReadMode((value) => !value);
+        }}
         insertDefault={doc.insertDefault}
         canAddPage={canAddPage}
         onAddPage={(position) => insertPage(position)}
+        onInsertSketch={handleInsertSketch}
+        onInsertImage={() => void handleInsertImage()}
         onSetInsertDefault={handleSetInsertDefault}
         onOpenSorter={() => setSorterOpen(true)}
         canSummarise={docPlainText(doc) !== ''}
@@ -662,6 +901,8 @@ export default function NoteScreen() {
                 swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
+                formatState={activeFormatState}
+                onFormat={handleFormat}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
                 onOpenSettings={setSettingsTool}
@@ -684,25 +925,32 @@ export default function NoteScreen() {
               </Pressable>
             ) : null}
 
-            <NotePageList
-              ref={listRef}
-              pages={doc.pages}
-              activePageId={activePageId}
-              tool={tool}
-              brush={brush}
-              eraser={eraser}
-              autoShape={penSettings.autoShape}
-              selection={activeSelection}
-              readMode={readMode}
-              engine={engine}
-              canAddPage={canAddPage}
-              bottomInset={insets.bottom + (readMode ? 72 : 0)}
-              onAddPage={(position) => insertPage(position)}
-              onActivePageChange={setActivePageId}
-              onTextChange={handleTextChange}
-              onInkEdit={handleInkEdit}
-              onSelect={handleSelect}
-            />
+            <NoteAssetsContext.Provider value={assetsContext}>
+              <NotePageList
+                ref={listRef}
+                pages={doc.pages}
+                inks={doc.inks}
+                sketch={sketchActions}
+                assets={doc.assets}
+                image={imageActions}
+                activePageId={activePageId}
+                tool={tool}
+                brush={brush}
+                eraser={eraser}
+                autoShape={penSettings.autoShape}
+                selection={activeSelection}
+                readMode={readMode}
+                engine={engine}
+                canAddPage={canAddPage}
+                bottomInset={insets.bottom + (readMode ? 72 : 0)}
+                onAddPage={(position) => insertPage(position)}
+                onActivePageChange={setActivePageId}
+                onMarkdownChange={handleMarkdownChange}
+                onFormatState={handleFormatState}
+                onInkEdit={handleInkEdit}
+                onSelect={handleSelect}
+              />
+            </NoteAssetsContext.Provider>
 
             {activeSelection && !readMode ? (
               <InkSelectionBar
@@ -746,6 +994,8 @@ export default function NoteScreen() {
                 swatches={swatches}
                 canUndo={history.past.length > 0}
                 canRedo={history.future.length > 0}
+                formatState={activeFormatState}
+                onFormat={handleFormat}
                 onToolChange={handleToolChange}
                 onColorChange={handleColorChange}
                 onOpenSettings={setSettingsTool}
@@ -764,6 +1014,28 @@ export default function NoteScreen() {
         onClose={() => setSettingsTool(null)}
       />
 
+      {linkDialog ? (
+        <LinkSheet
+          dialog={linkDialog}
+          onClose={() => setLinkDialog(null)}
+          onOpen={(url) => {
+            openLink(url);
+          }}
+          onRemove={() => void withLinkEditor(linkDialog, (editor) => editor.unlink(linkDialog.url))}
+          onSave={(text, url) =>
+            void withLinkEditor(linkDialog, (editor) =>
+              linkDialog.mode === 'edit'
+                ? editor.editLink(linkDialog.url, url)
+                : editor.applyLink({
+                    text: linkDialog.hasSelection ? linkDialog.selectedText || text : text,
+                    url,
+                    wrapSelection: linkDialog.hasSelection,
+                  })
+            )
+          }
+        />
+      ) : null}
+
       <PageSorterModal
         visible={sorterOpen}
         pages={doc.pages}
@@ -781,7 +1053,7 @@ export default function NoteScreen() {
         onDelete={handleDeletePage}
         onAddPage={(position) => insertPage(position)}
       />
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

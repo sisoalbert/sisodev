@@ -7,47 +7,66 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
 import { NoteIcon } from '@/components/notes/note-icons';
 import type { Brush, EraserSettings, PanScrollPhase } from '@/components/note-sketch-pad.types';
 import { NotePageCard } from '@/components/notes/note-page-card';
+import type { PageEditorHandle } from '@/components/notes/page-body';
+import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { ImageActions } from '@/components/notes/image-block';
+import type { SketchActions } from '@/components/notes/sketch-block';
+import type { FormatAction } from '@/components/notes/format-actions';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
-import type { InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
+import type { InkBlock, InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
+import type { AssetRef } from '@/lib/note-assets';
 
 export const WORKSPACE_LIGHT = '#E6E7E9';
 export const WORKSPACE_DARK = '#1C1D20';
 const MAX_PAGE_WIDTH = 760;
 const PAGE_GAP = 20;
+/** Pages this far from the active one (each way) draw ink with a Skia canvas. */
+const SKIA_PAGE_WINDOW = 2;
 
 export type NotePageListHandle = {
   /** Scrolls a page into view, now or as soon as it has been laid out. */
   scrollToPage: (pageId: string) => void;
   focusPageText: (pageId: string) => void;
+  /** Applies a formatting button to the page's selection. */
+  formatPage: (pageId: string, action: FormatAction) => void;
+  /** A page's editor handle (text selection and link actions), if it is mounted. */
+  getEditor: (pageId: string) => PageEditorHandle | undefined;
+  /** Which text segment of the page was typed in last (0-based), for inserting a sketch there. */
+  focusedTextIndex: (pageId: string) => number;
 };
 
 type Props = {
   ref?: Ref<NotePageListHandle>;
   pages: NotePage[];
+  inks: Record<string, InkBlock>;
+  sketch: SketchActions;
+  assets: Record<string, AssetRef>;
+  image: ImageActions;
   activePageId: string | null;
   tool: NoteTool;
   brush: Brush;
   eraser: EraserSettings;
   autoShape: boolean;
   /** The lasso selection: its page and stroke ids. */
-  selection: { pageId: string; ids: ReadonlySet<string> } | null;
+  selection: { pageId: string; inkId?: string; ids: ReadonlySet<string> } | null;
   readMode: boolean;
   engine: NoteEngine;
   canAddPage: boolean;
   bottomInset: number;
   onAddPage: (position: PageInsertPosition) => void;
   onActivePageChange: (pageId: string) => void;
-  onTextChange: (pageId: string, text: string) => void;
+  onMarkdownChange: (pageId: string, markdown: string) => void;
+  /** The formatting at the caret of a page's editor, for the format bar. */
+  onFormatState: (pageId: string, state: StyleState) => void;
   onInkEdit: (pageId: string, edit: InkEdit) => void;
   onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
 };
@@ -59,6 +78,10 @@ type Props = {
 export function NotePageList({
   ref,
   pages,
+  inks,
+  sketch,
+  assets,
+  image,
   activePageId,
   tool,
   brush,
@@ -71,14 +94,15 @@ export function NotePageList({
   bottomInset,
   onAddPage,
   onActivePageChange,
-  onTextChange,
+  onMarkdownChange,
+  onFormatState,
   onInkEdit,
   onSelect,
 }: Props) {
   const scheme = useColorScheme();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const layouts = useRef(new Map<string, { y: number; height: number }>());
-  const inputs = useRef(new Map<string, ComponentRef<typeof TextInput>>());
+  const editors = useRef(new Map<string, PageEditorHandle>());
   const pendingScroll = useRef<string | null>(null);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
@@ -115,6 +139,14 @@ export function NotePageList({
   const gutter = viewportWidth < 600 ? Spacing.three : Spacing.five;
   const pageWidth = Math.max(0, Math.min(MAX_PAGE_WIDTH, viewportWidth - gutter * 2));
 
+  const registerEditor = useCallback((pageId: string, editor: PageEditorHandle | null) => {
+    if (editor) {
+      editors.current.set(pageId, editor);
+    } else {
+      editors.current.delete(pageId);
+    }
+  }, []);
+
   const scrollTo = (pageId: string) => {
     const layout = layouts.current.get(pageId);
     if (!layout) {
@@ -128,7 +160,35 @@ export function NotePageList({
 
   useImperativeHandle(ref, () => ({
     scrollToPage: scrollTo,
-    focusPageText: (pageId) => inputs.current.get(pageId)?.focus(),
+    focusPageText: (pageId) => editors.current.get(pageId)?.focus(),
+    focusedTextIndex: (pageId) => editors.current.get(pageId)?.focusedTextIndex() ?? 0,
+    getEditor: (pageId) => editors.current.get(pageId),
+    formatPage: (pageId, action) => {
+      const editor = editors.current.get(pageId);
+      if (!editor) {
+        return;
+      }
+      switch (action) {
+        case 'h1':
+          return editor.toggleHeading(1);
+        case 'h2':
+          return editor.toggleHeading(2);
+        case 'bold':
+          return editor.toggleBold();
+        case 'italic':
+          return editor.toggleItalic();
+        case 'underline':
+          return editor.toggleUnderline();
+        case 'strikethrough':
+          return editor.toggleStrikethrough();
+        case 'bullets':
+          return editor.toggleUnorderedList();
+        case 'numbers':
+          return editor.toggleOrderedList();
+        case 'link':
+          return; // opens the link card (note screen), which then calls the editor's link actions
+      }
+    },
   }));
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -152,6 +212,7 @@ export function NotePageList({
     }
   };
 
+  const activeIndex = pages.findIndex((page) => page.id === activePageId);
   const workspace = scheme === 'dark' ? WORKSPACE_DARK : WORKSPACE_LIGHT;
 
   const addPill = (position: PageInsertPosition) =>
@@ -205,18 +266,18 @@ export function NotePageList({
               brush={brush}
               eraser={eraser}
               autoShape={autoShape}
-              selection={selection?.pageId === page.id ? selection.ids : null}
+              selection={selection?.pageId === page.id && !selection.inkId ? selection.ids : null}
+              inks={inks}
+              sketch={sketch}
+              assets={assets}
+              image={image}
               readMode={readMode}
               engine={engine}
               active={page.id === activePageId}
-              inputRef={(input) => {
-                if (input) {
-                  inputs.current.set(page.id, input);
-                } else {
-                  inputs.current.delete(page.id);
-                }
-              }}
-              onTextChange={onTextChange}
+              skia={Math.abs(index - Math.max(0, activeIndex)) <= SKIA_PAGE_WINDOW}
+              onEditorReady={registerEditor}
+              onFormatState={onFormatState}
+              onMarkdownChange={onMarkdownChange}
               onInkEdit={onInkEdit}
               onSelect={onSelect}
               onPanScroll={drawing ? panScroll : undefined}

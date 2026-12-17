@@ -24,6 +24,10 @@ type Props = {
   insertDefault: PageInsertPosition;
   canAddPage: boolean;
   onAddPage: (position: PageInsertPosition) => void;
+  /** Insert a sketch block into the page being edited. */
+  onInsertSketch: () => void;
+  /** Pick a photo and insert it into the page being edited. */
+  onInsertImage: () => void;
   onSetInsertDefault: (position: PageInsertPosition) => void;
   onOpenSorter: () => void;
   canSummarise: boolean;
@@ -127,6 +131,23 @@ export function NoteHeader(props: Props) {
       </View>
 
       <PopoverMenu visible={menu === 'insert'} onClose={closeMenu} top={menuTop} right={menuRight}>
+        <MenuItem
+          icon="pen"
+          label="Sketch"
+          onPress={() => {
+            props.onInsertSketch();
+            closeMenu();
+          }}
+        />
+        <MenuItem
+          icon="image"
+          label="Photo"
+          onPress={() => {
+            props.onInsertImage();
+            closeMenu();
+          }}
+        />
+        <MenuDivider />
         <MenuItem
           icon="plus"
           label="Add page"
