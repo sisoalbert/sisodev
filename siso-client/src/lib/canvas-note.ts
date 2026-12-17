@@ -13,7 +13,15 @@
 
 import { decodePoints, encodePoints } from '@/lib/ink-encoding';
 import { markdownToPlainText, plainTextToMarkdown } from '@/lib/markdown-text';
-import { insertSketchAfterText, removeSketch, sketchIds } from '@/lib/sketch-blocks';
+import { type AssetRef, MAX_ASSETS } from '@/lib/note-assets';
+import {
+  imageIds,
+  insertImageAfterText,
+  insertSketchAfterText,
+  removeImage,
+  removeSketch,
+  sketchIds,
+} from '@/lib/sketch-blocks';
 import { toPlainText } from '@/lib/rich-text';
 
 export const CANVAS_FORMAT = 'canvas_v2';
@@ -146,6 +154,8 @@ export interface CanvasNotePayload {
   pages: NotePage[];
   /** Sketch blocks by id; a page's Markdown points at them with `![sketch](siso-ink://<id>)`. */
   inks: Record<string, InkBlock>;
+  /** Photos by id; a page's Markdown points at them with `![photo](siso-asset://<id>)`. */
+  assets: Record<string, AssetRef>;
 }
 
 export function newId(): string {
@@ -157,7 +167,7 @@ export function createPage(markdown = ''): NotePage {
 }
 
 export function createEmptyDoc(insertDefault: PageInsertPosition = 'bottom'): CanvasNotePayload {
-  return { version: 2, insertDefault, pages: [createPage()], inks: {} };
+  return { version: 2, insertDefault, pages: [createPage()], inks: {}, assets: {} };
 }
 
 /** Splits long Markdown at line breaks so each piece fits on one page. */
@@ -266,11 +276,33 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
       };
     }
   }
+  const assets: Record<string, AssetRef> = {};
+  if (version === 2 && typeof record.assets === 'object' && record.assets !== null) {
+    for (const raw of Object.values(record.assets as Record<string, unknown>)) {
+      if (typeof raw !== 'object' || raw === null) {
+        continue;
+      }
+      const { id, mime, bytes, width, height } = raw as Record<string, unknown>;
+      if (
+        typeof id === 'string' &&
+        id !== '' &&
+        typeof mime === 'string' &&
+        typeof bytes === 'number' &&
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        width > 0 &&
+        height > 0
+      ) {
+        assets[id] = { id, kind: 'image', mime, bytes, width, height };
+      }
+    }
+  }
   return {
     version: 2,
     insertDefault: record.insertDefault === 'top' ? 'top' : 'bottom',
     pages: pages.length > 0 ? pages : [createPage()],
     inks,
+    assets,
   };
 }
 
@@ -295,9 +327,10 @@ export function parseNoteContent(content: string, format: NoteFormat | undefined
       insertDefault: 'bottom',
       pages: splitIntoPages(plainTextToMarkdown(content)),
       inks: {},
+      assets: {},
     };
   }
-  return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content), inks: {} };
+  return { version: 2, insertDefault: 'bottom', pages: splitIntoPages(content), inks: {}, assets: {} };
 }
 
 function serializeStroke(stroke: Stroke): Record<string, unknown> {
@@ -327,6 +360,14 @@ export function serializeDoc(doc: CanvasNotePayload): string {
       };
     }
   }
+  // Photos no page points at any more are dropped; the server deletes their bytes on a later save.
+  const usedAssets = new Set(doc.pages.flatMap((page) => imageIds(page.markdown)));
+  const assets: Record<string, AssetRef> = {};
+  for (const asset of Object.values(doc.assets)) {
+    if (usedAssets.has(asset.id)) {
+      assets[asset.id] = asset;
+    }
+  }
   return JSON.stringify({
     version: 2,
     insertDefault: doc.insertDefault,
@@ -338,6 +379,7 @@ export function serializeDoc(doc: CanvasNotePayload): string {
       strokes: page.strokes.map(serializeStroke),
     })),
     inks,
+    assets,
   });
 }
 
@@ -529,6 +571,34 @@ export function insertSketch(
 export function deleteSketch(doc: CanvasNotePayload, pageId: string, inkId: string): CanvasNotePayload {
   const page = doc.pages.find((p) => p.id === pageId);
   return page ? setPageMarkdown(doc, pageId, removeSketch(page.markdown, inkId)) : doc;
+}
+
+/**
+ * Adds a photo (already stored on the device) after text segment `textIndex` of a page.
+ * Returns `null` when the note is at its photo limit or the page's Markdown is full.
+ */
+export function insertImage(
+  doc: CanvasNotePayload,
+  pageId: string,
+  textIndex: number,
+  asset: AssetRef
+): CanvasNotePayload | null {
+  const page = doc.pages.find((p) => p.id === pageId);
+  if (!page || Object.keys(doc.assets).length >= MAX_ASSETS) {
+    return null;
+  }
+  const markdown = insertImageAfterText(page.markdown, textIndex, asset.id);
+  if (markdown.length > MAX_PAGE_MARKDOWN_LENGTH) {
+    return null;
+  }
+  const withAsset = { ...doc, assets: { ...doc.assets, [asset.id]: asset } };
+  return setPageMarkdown(withAsset, pageId, markdown);
+}
+
+/** Takes a photo out of a page. Its entry stays in the document, so undo can bring it back. */
+export function deleteImage(doc: CanvasNotePayload, pageId: string, assetId: string): CanvasNotePayload {
+  const page = doc.pages.find((p) => p.id === pageId);
+  return page ? setPageMarkdown(doc, pageId, removeImage(page.markdown, assetId)) : doc;
 }
 
 export function setInsertDefault(

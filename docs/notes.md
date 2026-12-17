@@ -2,7 +2,7 @@
 
 A signed-in user can keep many notes. Each note is a title plus a stack of pages; every page has a keyboard text layer and a pen ink layer, like Samsung Notes. The Notes tab shows notes as a grid of book covers; tapping one opens the multi-page editor.
 
-The ink tools are: pressure-shaped pens (ballpoint, fountain pen, pencil), a highlighter, a stroke or area eraser, and a lasso that moves, recolours, deletes, straightens or converts handwriting to typed text. Auto-fix shapes snaps lines, rectangles, triangles and ellipses. Everything ships over the air; nothing needs a new binary. The plan for later phases (rich text, Skia, sketch blocks, files) is in `docs/notes-v2-proposal.md`.
+The ink tools are: pressure-shaped pens (ballpoint, fountain pen, pencil), a highlighter, a stroke or area eraser, and a lasso that moves, recolours, deletes, straightens or converts handwriting to typed text. Auto-fix shapes snaps lines, rectangles, triangles and ellipses. Everything ships over the air; nothing needs a new binary. Photos inside the text flow are covered in `docs/note-images.md`. The plan for later phases (rich text, Skia, sketch blocks, files) is in `docs/notes-v2-proposal.md`.
 
 ## Data model (D1, `migrations/0003_notes.sql`, `0010_notes_canvas.sql`)
 
@@ -105,4 +105,4 @@ Limits: request body 1 MiB (`413` above that), title 120 characters, content 250
 
 ## Not built yet
 
-Search, folders/tags, offline editing, sharing, pagination beyond 200 notes, rich text formatting in the text layer, images and files, page templates, pinch zoom, resizing a lasso selection. The two-finger and margin scrolling while drawing has no momentum. Converted text is appended to the page's text rather than placed where the handwriting was. Phase 2 and 3 of `docs/notes-v2-proposal.md` cover rich text, Skia ink, sketch blocks, files and on-device handwriting recognition.
+Search, folders/tags, offline editing (photos are the exception: they are stored on the device and uploaded by a queue, see `docs/note-images.md`), sharing, pagination beyond 200 notes, PDFs and other files, page templates, pinch zoom, resizing a lasso selection. The two-finger and margin scrolling while drawing has no momentum. Converted text is appended to the page's text rather than placed where the handwriting was. Phase 2 and 3 of `docs/notes-v2-proposal.md` cover rich text, Skia ink, sketch blocks, files and on-device handwriting recognition.

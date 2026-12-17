@@ -15,6 +15,7 @@ import type { Brush, EraserSettings, PanScrollPhase } from '@/components/note-sk
 import { NotePageCard } from '@/components/notes/note-page-card';
 import type { PageEditorHandle } from '@/components/notes/page-body';
 import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { ImageActions } from '@/components/notes/image-block';
 import type { SketchActions } from '@/components/notes/sketch-block';
 import type { FormatAction } from '@/components/notes/format-actions';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
@@ -22,6 +23,7 @@ import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import type { InkBlock, InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
+import type { AssetRef } from '@/lib/note-assets';
 
 export const WORKSPACE_LIGHT = '#E6E7E9';
 export const WORKSPACE_DARK = '#1C1D20';
@@ -45,6 +47,8 @@ type Props = {
   pages: NotePage[];
   inks: Record<string, InkBlock>;
   sketch: SketchActions;
+  assets: Record<string, AssetRef>;
+  image: ImageActions;
   activePageId: string | null;
   tool: NoteTool;
   brush: Brush;
@@ -74,6 +78,8 @@ export function NotePageList({
   pages,
   inks,
   sketch,
+  assets,
+  image,
   activePageId,
   tool,
   brush,
@@ -258,6 +264,8 @@ export function NotePageList({
               selection={selection?.pageId === page.id && !selection.inkId ? selection.ids : null}
               inks={inks}
               sketch={sketch}
+              assets={assets}
+              image={image}
               readMode={readMode}
               engine={engine}
               active={page.id === activePageId}

@@ -7,6 +7,7 @@ import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
 import { runDueReminders } from "./lib/reminders.ts";
+import { noteAssetRoutes } from "./routes/note-assets.ts";
 import { notesRoutes } from "./routes/notes.ts";
 import { remindersRoutes } from "./routes/reminders.ts";
 import { usersRoutes } from "./routes/users.ts";
@@ -36,6 +37,8 @@ app.route("/api/v1/ai", aiRoutes);
 app.route("/api/v1/auth", authRoutes);
 app.route("/api/v1/users", usersRoutes);
 app.route("/api/v1/chats", chatsRoutes);
+// Registered first: `/:id/assets/*` is more specific than the notes routes.
+app.route("/api/v1/notes", noteAssetRoutes);
 app.route("/api/v1/notes", notesRoutes);
 app.route("/api/v1/avatar", avatarRoutes);
 app.route("/api/v1/reminders", remindersRoutes);

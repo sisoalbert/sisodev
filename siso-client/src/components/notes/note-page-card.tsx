@@ -5,6 +5,7 @@ import { type Brush, type EraserSettings, NoteSketchPad, type SketchTool } from 
 import type { PanScrollPhase } from '@/components/note-sketch-pad.types';
 import { PageBody, type PageEditorHandle } from '@/components/notes/page-body';
 import type { StyleState } from '@/components/notes/rich-page-editor';
+import type { ImageActions } from '@/components/notes/image-block';
 import type { SketchActions } from '@/components/notes/sketch-block';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
 import type { NoteEngine } from '@/hooks/use-note-engine';
@@ -18,6 +19,7 @@ import {
   TEXT_FONT_SIZE,
   TEXT_LINE_HEIGHT,
 } from '@/lib/canvas-note';
+import type { AssetRef } from '@/lib/note-assets';
 import { lowestInk } from '@/lib/ink-geometry';
 
 export const PAPER_COLOR = '#FFFFFF';
@@ -38,6 +40,9 @@ type Props = {
   /** The note's sketch blocks, and what a block can do. */
   inks: Record<string, InkBlock>;
   sketch: SketchActions;
+  /** The note's photos, and what a photo block can do. */
+  assets: Record<string, AssetRef>;
+  image: ImageActions;
   readMode: boolean;
   engine: NoteEngine;
   active: boolean;
@@ -71,6 +76,8 @@ export function NotePageCard({
   selection,
   inks,
   sketch,
+  assets,
+  image,
   readMode,
   engine,
   active,
@@ -124,6 +131,7 @@ export function NotePageCard({
         <PageBody
           page={page}
           inks={inks}
+          assets={assets}
           contentWidth={width - padding * 2}
           fontSize={TEXT_FONT_SIZE * scale}
           lineHeight={TEXT_LINE_HEIGHT * scale}
@@ -138,6 +146,7 @@ export function NotePageCard({
           engine={engine}
           skia={skia}
           sketch={sketch}
+          image={image}
           onMarkdownChange={onMarkdownChange}
           onFormatState={onFormatState}
           onEditorReady={onEditorReady}

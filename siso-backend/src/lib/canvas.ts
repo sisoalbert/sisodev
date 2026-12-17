@@ -11,6 +11,9 @@
  *   (without formatting) and the list preview never has to parse Markdown.
  *   Sketch blocks are stored once per note in `inks` (id → `{ id, height, strokes }`), and a
  *   page's Markdown points at one with a whole line `![sketch](siso-ink://<id>)`.
+ *   Photos are listed once per note in `assets` (id → `{ id, kind, mime, bytes, width, height }`);
+ *   the bytes are in R2 (`routes/note-assets.ts`) and a page points at one with a whole line
+ *   `![photo](siso-asset://<id>)`.
  */
 
 export type CanvasFormat = "canvas_v1" | "canvas_v2";
@@ -25,6 +28,13 @@ export const MAX_CANVAS_POINTS_PER_STROKE = 5_000;
 export const MAX_CANVAS_INK_BLOCKS = 100;
 export const MIN_CANVAS_INK_HEIGHT = 120;
 export const MAX_CANVAS_INK_HEIGHT = 6_000;
+/** Photos (`assets` in canvas_v2): one entry per image, bytes live in the private R2 bucket. */
+export const MAX_CANVAS_ASSETS = 100;
+export const MAX_ASSET_BYTES = 6 * 1024 * 1024;
+export const MAX_ASSET_DIMENSION = 12_000;
+export const ASSET_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+/** Client-generated asset ids: random, URL-safe, long enough not to collide. */
+export const ASSET_ID_REGEX = /^[A-Za-z0-9_-]{16,64}$/;
 /** Page units: a page is 1000 wide; a long page can be several A4 heights. */
 const MAX_COORDINATE = 1_000_000;
 
@@ -175,6 +185,41 @@ function checkInks(inks: unknown): string | null {
   return null;
 }
 
+/** Checks the `assets` map of a canvas_v2 document; returns an error message or `null`. */
+function checkAssets(assets: unknown): string | null {
+  if (assets === undefined) {
+    return null;
+  }
+  if (typeof assets !== "object" || assets === null || Array.isArray(assets)) {
+    return "assets must be an object";
+  }
+  const entries = Object.entries(assets as Record<string, unknown>);
+  if (entries.length > MAX_CANVAS_ASSETS) {
+    return `at most ${MAX_CANVAS_ASSETS} images`;
+  }
+  for (const [key, asset] of entries) {
+    if (typeof asset !== "object" || asset === null || Array.isArray(asset)) {
+      return "each image must be an object";
+    }
+    const { id, kind, mime, bytes, width, height } = asset as Record<string, unknown>;
+    if (typeof id !== "string" || !ASSET_ID_REGEX.test(id) || id !== key) {
+      return "each image needs an id that matches its key";
+    }
+    if (kind !== "image" || typeof mime !== "string" || !ASSET_MIME_TYPES.has(mime)) {
+      return "an image must be a JPEG, PNG or WebP";
+    }
+    if (!isFiniteNumber(bytes) || bytes < 1 || bytes > MAX_ASSET_BYTES) {
+      return `an image is at most ${MAX_ASSET_BYTES} bytes`;
+    }
+    for (const side of [width, height]) {
+      if (!isFiniteNumber(side) || side < 1 || side > MAX_ASSET_DIMENSION) {
+        return `an image side must be between 1 and ${MAX_ASSET_DIMENSION} pixels`;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Checks the shape of a canvas document stored as `format` and returns the plain text of its
  * pages for the list preview.
@@ -183,7 +228,7 @@ export function validateCanvasContent(
   content: string,
   format: CanvasFormat,
   previewLength: number
-): { ok: true; preview: string } | { ok: false; error: string } {
+): { ok: true; preview: string; assetIds: string[] } | { ok: false; error: string } {
   const invalid = (detail: string) => ({ ok: false as const, error: `Invalid canvas note: ${detail}` });
   const version = format === "canvas_v2" ? 2 : 1;
 
@@ -210,8 +255,12 @@ export function validateCanvasContent(
     return invalid(`at most ${MAX_CANVAS_PAGES} pages`);
   }
 
-  if (version === 1 && record.inks !== undefined) {
-    return invalid("canvas_v1 has no sketch blocks");
+  if (version === 1 && (record.inks !== undefined || record.assets !== undefined)) {
+    return invalid("canvas_v1 has no sketch blocks or images");
+  }
+  const assetsError = checkAssets(record.assets);
+  if (assetsError) {
+    return invalid(assetsError);
   }
   const inksError = checkInks(record.inks);
   if (inksError) {
@@ -254,5 +303,9 @@ export function validateCanvasContent(
     }
   }
 
-  return { ok: true, preview: texts.join("\n").slice(0, previewLength) };
+  return {
+    ok: true,
+    preview: texts.join("\n").slice(0, previewLength),
+    assetIds: record.assets ? Object.keys(record.assets as Record<string, unknown>) : [],
+  };
 }

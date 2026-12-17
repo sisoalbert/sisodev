@@ -26,7 +26,11 @@ export type NoteIconName =
   | 'tune'
   | 'shapes'
   | 'bullets'
-  | 'numbers';
+  | 'numbers'
+  | 'image'
+  | 'cloud'
+  | 'warning'
+  | 'refresh';
 
 /**
  * SF Symbols on iOS, Material Symbols on Android and web. `expo-symbols` is already in the
@@ -60,6 +64,10 @@ const SYMBOLS: Record<NoteIconName, SymbolViewProps['name']> = {
   shapes: { ios: 'square.on.circle', android: 'interests', web: 'interests' },
   bullets: { ios: 'list.bullet', android: 'format_list_bulleted', web: 'format_list_bulleted' },
   numbers: { ios: 'list.number', android: 'format_list_numbered', web: 'format_list_numbered' },
+  image: { ios: 'photo', android: 'image', web: 'image' },
+  cloud: { ios: 'icloud.and.arrow.up', android: 'cloud_upload', web: 'cloud_upload' },
+  warning: { ios: 'exclamationmark.triangle', android: 'warning', web: 'warning' },
+  refresh: { ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' },
 };
 
 type Props = { name: NoteIconName; size?: number; color: string };

@@ -11,7 +11,9 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { ImageActions } from '@/components/notes/image-block';
 import { InkSelectionBar } from '@/components/notes/ink-selection-bar';
+import { NoteAssetsContext } from '@/components/notes/note-assets-context';
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { NoteHeader } from '@/components/notes/note-header';
 import { NoteIcon } from '@/components/notes/note-icons';
@@ -37,8 +39,10 @@ import {
   addPage,
   applyBlockInkEdit,
   applyInkEdit,
+  deleteImage,
   deleteSketch,
   INK_HEIGHT_STEP,
+  insertImage,
   insertSketch,
   setInkHeight,
   CANVAS_FORMAT,
@@ -60,6 +64,8 @@ import {
   setPageMarkdown,
 } from '@/lib/canvas-note';
 import { strokesToPngDataUrl } from '@/lib/ink-raster';
+import { MAX_ASSETS } from '@/lib/note-assets';
+import { pickNoteImage } from '@/lib/pick-note-image';
 import { straightenStrokes } from '@/lib/ink-shapes';
 import {
   getNote,
@@ -81,6 +87,10 @@ const AUTOSAVE_DELAY_MS = 700;
 const TEXT_UNDO_WINDOW_MS = 1200;
 const MAX_HISTORY = 100;
 const COMPACT_TOOLBAR_BREAKPOINT = 768;
+/** How long a closing menu Modal needs before the system photo picker can open over it. */
+const MODAL_DISMISS_MS = 450;
+/** A failed save is tried again this often while the note stays open. */
+const SAVE_RETRY_MS = 5000;
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'tooLarge';
 
@@ -88,7 +98,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
   idle: '',
   saving: 'Saving…',
   saved: 'Saved',
-  error: 'Not saved. Retrying on next edit',
+  error: 'Not saved. Retrying…',
   tooLarge: 'Too large to save. Remove some ink or pages',
 };
 
@@ -106,7 +116,7 @@ export default function NoteScreen() {
   const { width: windowWidth } = useWindowDimensions();
   const theme = useTheme();
   const isCompactToolbar = windowWidth > 0 && windowWidth < COMPACT_TOOLBAR_BREAKPOINT;
-  const { session } = useSession();
+  const { session, userId } = useSession();
   const applySaved = useNotesStore((state) => state.applySaved);
   const removeFromStore = useNotesStore((state) => state.remove);
 
@@ -288,6 +298,16 @@ export default function NoteScreen() {
     const timer = setTimeout(() => void flush(), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [title, doc, loaded, flush]);
+
+  // A save that failed (offline, server hiccup) is retried on its own, so the note, and the photos
+  // it points at, reach the server as soon as the connection is back, without another edit.
+  useEffect(() => {
+    if (saveState !== 'error') {
+      return;
+    }
+    const timer = setTimeout(() => void flush(), SAVE_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [saveState, flush]);
 
   // Persist whatever is pending when leaving the screen.
   useEffect(() => () => void flushRef.current(), []);
@@ -477,6 +497,59 @@ export default function NoteScreen() {
     }),
     [editingInkId, selection, tool, handleBlockEdit, change]
   );
+
+  // --- Photos ---
+
+  const imageActions = useMemo<ImageActions>(
+    () => ({
+      onDelete: (pageId, assetId) => change(pageId, (d) => deleteImage(d, pageId, assetId), 'edit'),
+    }),
+    [change]
+  );
+  const assetsContext = useMemo(() => ({ noteId: id }), [id]);
+  const [addingImage, setAddingImage] = useState(false);
+
+  /**
+   * Insert > Photo: pick, shrink, store on the device and queue the upload (all inside
+   * `pickNoteImage`), then add the block after the text being typed in. The photo is already
+   * safe on the device when the block appears, whatever happens to the note or the connection.
+   */
+  const handleInsertImage = useCallback(async () => {
+    const pageId = activePageId ?? docRef.current.pages[0]?.id;
+    if (!pageId || !userId || addingImage) {
+      return;
+    }
+    if (Object.keys(docRef.current.assets).length >= MAX_ASSETS) {
+      setNotice(`A note can hold at most ${MAX_ASSETS} photos`);
+      return;
+    }
+    const textIndex = listRef.current?.focusedTextIndex(pageId) ?? 0;
+    setAddingImage(true);
+    try {
+      // The Insert menu is a Modal that is still closing: iOS refuses to present the photo
+      // picker over it (the call just never returns), so wait for the dismissal to finish.
+      if (Platform.OS !== 'web') {
+        await new Promise((resolve) => setTimeout(resolve, MODAL_DISMISS_MS));
+      }
+      const picked = await pickNoteImage(id, userId);
+      if (picked.status === 'failed') {
+        setNotice(picked.message);
+        return;
+      }
+      if (picked.status !== 'picked') {
+        return;
+      }
+      // The note may have changed while the picker was open: insert into the latest document.
+      if (!insertImage(docRef.current, pageId, textIndex, picked.asset)) {
+        setNotice('This page cannot hold another photo');
+        return;
+      }
+      change(pageId, (d) => insertImage(d, pageId, textIndex, picked.asset) ?? d, 'edit');
+      setActivePageId(pageId);
+    } finally {
+      setAddingImage(false);
+    }
+  }, [activePageId, userId, addingImage, id, change]);
 
   /** Insert > Sketch: a new block after the text being typed in, open for drawing. */
   const handleInsertSketch = useCallback(() => {
@@ -756,6 +829,7 @@ export default function NoteScreen() {
         canAddPage={canAddPage}
         onAddPage={(position) => insertPage(position)}
         onInsertSketch={handleInsertSketch}
+        onInsertImage={() => void handleInsertImage()}
         onSetInsertDefault={handleSetInsertDefault}
         onOpenSorter={() => setSorterOpen(true)}
         canSummarise={docPlainText(doc) !== ''}
@@ -816,28 +890,32 @@ export default function NoteScreen() {
               </Pressable>
             ) : null}
 
-            <NotePageList
-              ref={listRef}
-              pages={doc.pages}
-              inks={doc.inks}
-              sketch={sketchActions}
-              activePageId={activePageId}
-              tool={tool}
-              brush={brush}
-              eraser={eraser}
-              autoShape={penSettings.autoShape}
-              selection={activeSelection}
-              readMode={readMode}
-              engine={engine}
-              canAddPage={canAddPage}
-              bottomInset={insets.bottom + (readMode ? 72 : 0)}
-              onAddPage={(position) => insertPage(position)}
-              onActivePageChange={setActivePageId}
-              onMarkdownChange={handleMarkdownChange}
-              onFormatState={handleFormatState}
-              onInkEdit={handleInkEdit}
-              onSelect={handleSelect}
-            />
+            <NoteAssetsContext.Provider value={assetsContext}>
+              <NotePageList
+                ref={listRef}
+                pages={doc.pages}
+                inks={doc.inks}
+                sketch={sketchActions}
+                assets={doc.assets}
+                image={imageActions}
+                activePageId={activePageId}
+                tool={tool}
+                brush={brush}
+                eraser={eraser}
+                autoShape={penSettings.autoShape}
+                selection={activeSelection}
+                readMode={readMode}
+                engine={engine}
+                canAddPage={canAddPage}
+                bottomInset={insets.bottom + (readMode ? 72 : 0)}
+                onAddPage={(position) => insertPage(position)}
+                onActivePageChange={setActivePageId}
+                onMarkdownChange={handleMarkdownChange}
+                onFormatState={handleFormatState}
+                onInkEdit={handleInkEdit}
+                onSelect={handleSelect}
+              />
+            </NoteAssetsContext.Provider>
 
             {activeSelection && !readMode ? (
               <InkSelectionBar

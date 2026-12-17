@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react';
 
-import { useStorageState } from '@/hooks/use-storage-state';
+import { setStorageItemAsync, useStorageState } from '@/hooks/use-storage-state';
 import {
   AuthApiError,
   type AuthUser,
@@ -29,6 +29,8 @@ import {
 import { revokeGoogleAccess, signOutGoogle } from '@/lib/google-auth';
 
 const SESSION_STORAGE_KEY = 'siso_session';
+/** The signed-in account's id, kept so queued uploads can resume when the app starts offline. */
+const USER_ID_STORAGE_KEY = 'siso_user_id';
 
 type VerifiedSession = {
   token: string;
@@ -38,6 +40,8 @@ type VerifiedSession = {
 type AuthContextValue = {
   session: string | null;
   user: AuthUser | null;
+  /** `user.id`, or the last known id while the app is offline and the user could not be fetched. */
+  userId: string | null;
   isLoading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signInWithGoogle: (idToken: string) => Promise<void>;
@@ -66,6 +70,7 @@ export function useSession() {
 
 export function SessionProvider({ children }: PropsWithChildren) {
   const [[isStorageLoading, session], setSession] = useStorageState(SESSION_STORAGE_KEY);
+  const [[, cachedUserId]] = useStorageState(USER_ID_STORAGE_KEY);
   const [verified, setVerified] = useState<VerifiedSession | null>(null);
 
   const needsVerification =
@@ -226,12 +231,21 @@ export function SessionProvider({ children }: PropsWithChildren) {
   );
 
   const user = session && verified?.token === session ? verified.user : null;
+  const userId = user?.id ?? (session ? cachedUserId : null);
+
+  useEffect(() => {
+    if (user) {
+      void setStorageItemAsync(USER_ID_STORAGE_KEY, user.id);
+    }
+  }, [user]);
+
   const isLoading = isStorageLoading || needsVerification;
 
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
       user,
+      userId,
       isLoading,
       signIn,
       signInWithGoogle,
@@ -248,6 +262,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [
       session,
       user,
+      userId,
       isLoading,
       signIn,
       signInWithGoogle,

@@ -311,7 +311,15 @@ export type NoteFormat = "markdown" | CanvasFormat;
 const NOTE_FORMATS = new Set<string>(["markdown", "canvas_v1", "canvas_v2"]);
 
 export type NoteInputValidationResult =
-  | { ok: true; title?: string; content?: string; format?: NoteFormat; preview?: string }
+  | {
+      ok: true;
+      title?: string;
+      content?: string;
+      format?: NoteFormat;
+      preview?: string;
+      /** Ids of the images a canvas_v2 document lists in `assets`; set whenever content is sent. */
+      assetIds?: string[];
+    }
   | { ok: false; error: string };
 
 /**
@@ -332,6 +340,7 @@ export function validateNoteInput(body: unknown): NoteInputValidationResult {
     content?: string;
     format?: NoteFormat;
     preview?: string;
+    assetIds?: string[];
   } = { ok: true };
 
   if (record.title !== undefined) {
@@ -374,8 +383,10 @@ export function validateNoteInput(body: unknown): NoteInputValidationResult {
         return canvas;
       }
       result.preview = canvas.preview;
+      result.assetIds = canvas.assetIds;
     } else {
       result.preview = record.content.slice(0, NOTE_PREVIEW_LENGTH);
+      result.assetIds = [];
     }
     result.content = record.content;
     result.format = format;

@@ -46,6 +46,9 @@ export default defineConfig(({ mode }) => {
         ),
         // Profile photos live in R2 and are served publicly by this Worker on the assets domain.
         AVATARS: bindings.r2({ name: "siso-assets" }),
+        // Images inside notes live in a separate PRIVATE bucket: no public domain, no r2.dev URL.
+        // Only the authenticated /api/v1/notes/:id/assets routes read or write it.
+        NOTE_FILES: bindings.r2({ name: "siso-note-files" }),
         ASSETS_BASE_URL: bindings.text(
           isProd ? "https://assets.sisodev.com" : "http://localhost:5173"
         ),

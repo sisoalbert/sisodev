@@ -33,6 +33,7 @@ import {
   validateProfileUpdate,
   validateResetPassword,
 } from "../lib/validation.ts";
+import { deleteAssetObjects } from "../lib/note-assets.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
@@ -619,6 +620,13 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     .bind(user.id)
     .all<{ id: string; user_a_id: string; user_b_id: string }>();
 
+  // Collected before the rows go (ON DELETE CASCADE): the R2 objects need their keys.
+  const { results: noteAssetKeys } = await c.env.DB.prepare(
+    "SELECT r2_key FROM note_assets WHERE user_id = ?1"
+  )
+    .bind(user.id)
+    .all<{ r2_key: string }>();
+
   await c.env.DB.batch([
     c.env.DB.prepare(
       "DELETE FROM conversations WHERE user_a_id = ?1 OR user_b_id = ?1"
@@ -660,6 +668,11 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     );
   }
   await Promise.allSettled([c.env.USER_INBOXES.getByName(user.id).purgeInbox()]);
+
+  await deleteAssetObjects(
+    c.env.NOTE_FILES,
+    noteAssetKeys.map((row) => row.r2_key)
+  );
 
   if (userRow.avatar_key) {
     try {

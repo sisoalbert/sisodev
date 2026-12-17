@@ -8,9 +8,11 @@ import {
   RichPageEditor,
   type StyleState,
 } from '@/components/notes/rich-page-editor';
+import { ImageBlock, type ImageActions } from '@/components/notes/image-block';
 import { SketchBlock, type SketchActions } from '@/components/notes/sketch-block';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import type { InkBlock, NotePage } from '@/lib/canvas-note';
+import type { AssetRef } from '@/lib/note-assets';
 import { joinSegments, type Segment, splitSegments } from '@/lib/sketch-blocks';
 
 /**
@@ -21,7 +23,7 @@ function textKeys(segments: readonly Segment[]): string[] {
   const keys: string[] = [];
   let previous = 'start';
   for (const segment of segments) {
-    if (segment.kind === 'sketch') {
+    if (segment.kind !== 'text') {
       previous = segment.id;
     } else {
       keys.push(`text-after-${previous}`);
@@ -49,6 +51,7 @@ export type PageEditorHandle = Pick<
 type Props = {
   page: NotePage;
   inks: Record<string, InkBlock>;
+  assets: Record<string, AssetRef>;
   /** Width in pixels of the text column. */
   contentWidth: number;
   fontSize: number;
@@ -65,6 +68,7 @@ type Props = {
   engine: NoteEngine;
   skia: boolean;
   sketch: SketchActions;
+  image: ImageActions;
   onMarkdownChange: (pageId: string, markdown: string) => void;
   onFormatState: (pageId: string, state: StyleState) => void;
   onEditorReady: (pageId: string, handle: PageEditorHandle | null) => void;
@@ -74,13 +78,14 @@ type Props = {
 
 /**
  * The text column of one page: the page's Markdown split at its sketch lines into rich text
- * editors and sketch blocks, top to bottom (see `lib/sketch-blocks.ts`). Each editor owns its
+ * editors, sketch blocks and photos, top to bottom (see `lib/sketch-blocks.ts`). Each editor owns its
  * stretch of text; an edit rebuilds the whole page Markdown from the latest segments. The last
  * editor grows to fill the page, so tapping empty paper below the text still types.
  */
 export function PageBody({
   page,
   inks,
+  assets,
   contentWidth,
   fontSize,
   lineHeight,
@@ -95,6 +100,7 @@ export function PageBody({
   engine,
   skia,
   sketch,
+  image,
   onMarkdownChange,
   onFormatState,
   onEditorReady,
@@ -160,6 +166,20 @@ export function PageBody({
   return (
     <View style={{ flexGrow: 1 }}>
       {segments.map((segment, i) => {
+        if (segment.kind === 'image') {
+          const asset = assets[segment.id];
+          // A pointer to a photo this note does not list (older app, damaged data): skip it.
+          return asset ? (
+            <ImageBlock
+              key={`image-${segment.id}`}
+              pageId={pageId}
+              asset={asset}
+              width={contentWidth}
+              readMode={readMode}
+              actions={image}
+            />
+          ) : null;
+        }
         if (segment.kind === 'sketch') {
           const block = inks[segment.id];
           // A pointer to a sketch this note does not hold (older app, damaged data): skip it.
