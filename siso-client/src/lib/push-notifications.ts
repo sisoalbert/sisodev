@@ -11,10 +11,16 @@ import {
   type NotificationOpen,
   type PushPermission,
   type PushStatus,
+  type PushSyncOptions,
 } from '@/lib/push-notifications.types';
 
 export { isInternalPath } from '@/lib/push-notifications.types';
-export type { NotificationOpen, PushPermission, PushStatus } from '@/lib/push-notifications.types';
+export type {
+  NotificationOpen,
+  PushPermission,
+  PushStatus,
+  PushSyncOptions,
+} from '@/lib/push-notifications.types';
 
 // Notifications that arrive while the app is open are shown as banners too.
 Notifications.setNotificationHandler({
@@ -70,8 +76,17 @@ export async function getPushStatus(): Promise<PushStatus> {
 
 /** Token last sent to the server, per session, so app starts don't re-register needlessly. */
 let registered: string | null = null;
+/** The registration running now: concurrent callers share it instead of starting another. */
+let inFlight: Promise<void> | null = null;
+/** After a failed registration (429 included) automatic attempts wait until this time. */
+let retryNotBefore = 0;
+const RETRY_COOLDOWN_MS = 60_000;
 
-async function register(sessionToken: string, force: boolean): Promise<void> {
+async function registerNow(
+  sessionToken: string,
+  force: boolean,
+  devicePushToken: Notifications.DevicePushToken | undefined
+): Promise<void> {
   const projectId =
     (Constants.expoConfig?.extra?.eas?.projectId as string | undefined) ??
     Constants.easConfig?.projectId;
@@ -79,7 +94,10 @@ async function register(sessionToken: string, force: boolean): Promise<void> {
     throw new Error('Missing EAS projectId in app config');
   }
   await ensureChannels();
-  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+  // Never call getDevicePushTokenAsync from a push-token listener: it fires the listener again.
+  // Without `devicePushToken`, getExpoPushTokenAsync fetches it itself, so a listener must pass
+  // the token its event carried.
+  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId, devicePushToken });
   const key = `${sessionToken}|${token}`;
   if (!force && registered === key) return;
   await registerPushDevice(sessionToken, {
@@ -88,6 +106,26 @@ async function register(sessionToken: string, force: boolean): Promise<void> {
     platform: Platform.OS === 'ios' ? 'ios' : 'android',
   });
   registered = key;
+}
+
+async function register(
+  sessionToken: string,
+  { force = false, devicePushToken }: PushSyncOptions = {}
+): Promise<void> {
+  if (inFlight) return inFlight;
+  // Only a deliberate request (the Enable button) may retry during the cooldown.
+  if (!force && Date.now() < retryNotBefore) return;
+
+  const run = registerNow(sessionToken, force, devicePushToken)
+    .catch((error: unknown) => {
+      retryNotBefore = Date.now() + RETRY_COOLDOWN_MS;
+      throw error;
+    })
+    .finally(() => {
+      inFlight = null;
+    });
+  inFlight = run;
+  return run;
 }
 
 /**
@@ -106,7 +144,7 @@ export async function enablePushNotifications(sessionToken: string): Promise<Pus
       ? 'granted'
       : toPermission(await Notifications.requestPermissionsAsync());
   if (permission === 'granted') {
-    await register(sessionToken, true);
+    await register(sessionToken, { force: true });
   }
   return permission;
 }
@@ -114,11 +152,11 @@ export async function enablePushNotifications(sessionToken: string): Promise<Pus
 /** Registers this device without prompting, if notifications are already allowed. */
 export async function syncPushRegistration(
   sessionToken: string,
-  { force = false }: { force?: boolean } = {}
+  options: PushSyncOptions = {}
 ): Promise<void> {
   const status = await getPushStatus();
   if (status.permission === 'granted') {
-    await register(sessionToken, force);
+    await register(sessionToken, options);
   }
 }
 
@@ -157,9 +195,16 @@ export function subscribeToNotificationsReceived(onReceived: () => void): () => 
   return () => subscription.remove();
 }
 
-/** Calls `onChange` when the OS rotates this device's push token. */
-export function subscribeToPushTokenChanges(onChange: () => void): () => void {
-  const subscription = Notifications.addPushTokenListener(() => onChange());
+/**
+ * Calls `onChange` with the new device token when the OS rotates it. The listener must not ask
+ * for the device token again (that fires this listener again); hand the token on instead.
+ */
+export function subscribeToPushTokenChanges(
+  onChange: (devicePushToken: Notifications.DevicePushToken) => void
+): () => void {
+  const subscription = Notifications.addPushTokenListener((devicePushToken) =>
+    onChange(devicePushToken)
+  );
   return () => subscription.remove();
 }
 

@@ -72,6 +72,11 @@ export class D1RateLimiter implements RateLimiter {
     const now = Math.floor(Date.now() / 1000);
     const nextResetAt = now + windowSeconds;
 
+    // The DO UPDATE only runs while the window is over or the count is still under the limit.
+    // Once a key is at its limit the statement matches nothing, so a rejected request writes no
+    // rows (the table and its reset_at index would otherwise cost 2 rows written per rejection,
+    // which let one looping client burn the whole free-plan D1 write budget; see
+    // docs/email-auth.md, Rate Limiting).
     const row = await this.db
       .prepare(
         `INSERT INTO rate_limits (key, count, reset_at)
@@ -85,26 +90,29 @@ export class D1RateLimiter implements RateLimiter {
              WHEN rate_limits.reset_at <= ?3 THEN excluded.reset_at
              ELSE rate_limits.reset_at
            END
+         WHERE rate_limits.reset_at <= ?3 OR rate_limits.count < ?4
          RETURNING count, reset_at`
       )
-      .bind(key, nextResetAt, now)
+      .bind(key, nextResetAt, now, limit)
       .first<{ count: number; reset_at: number }>();
 
-    const count = row?.count ?? 1;
-    const resetAt = row?.reset_at ?? nextResetAt;
-
-    if (count > limit) {
+    if (row) {
       return {
-        allowed: false,
-        remaining: 0,
-        retryAfterSeconds: Math.max(1, resetAt - now),
+        allowed: true,
+        remaining: Math.max(0, limit - row.count),
+        retryAfterSeconds: 0,
       };
     }
 
+    // Over the limit: read-only lookup for Retry-After.
+    const current = await this.db
+      .prepare("SELECT reset_at FROM rate_limits WHERE key = ?1")
+      .bind(key)
+      .first<{ reset_at: number }>();
     return {
-      allowed: true,
-      remaining: Math.max(0, limit - count),
-      retryAfterSeconds: 0,
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds: Math.max(1, (current?.reset_at ?? nextResetAt) - now),
     };
   }
 

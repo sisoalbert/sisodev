@@ -1,3 +1,5 @@
+import type { DevicePushToken } from 'expo-notifications';
+
 /**
  * Shared contract of `push-notifications.ts` (iOS/Android, Expo push) and
  * `push-notifications.web.ts` (browser Web Push). See docs/notifications.md.
@@ -12,6 +14,16 @@ export type PushStatus = {
   hint?: string;
   /** Whether `openNotificationSettings` can take the user to a place to allow notifications. */
   canOpenSettings: boolean;
+};
+
+/**
+ * Options of `syncPushRegistration`. `devicePushToken` is the token a push-token-change event
+ * delivered: native passes it on to `getExpoPushTokenAsync` so that never asks the OS for the
+ * device token again (which would fire the change listener again and loop). The browser ignores it.
+ */
+export type PushSyncOptions = {
+  force?: boolean;
+  devicePushToken?: DevicePushToken;
 };
 
 /** A tapped notification: the in-app path to open and the list entry to mark read. */

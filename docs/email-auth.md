@@ -155,6 +155,12 @@ Implemented via atomic SQLite upserts (`INSERT ... ON CONFLICT(key) DO UPDATE ..
 | Resend verification | Per user | **3 requests / 15 min** | Consumed on every request |
 | Verify email failures | Per user | **10 failed attempts / 15 min** | Incremented on wrong or expired code |
 
+A request over the limit writes nothing: the upsert's `DO UPDATE` is guarded by
+`WHERE reset_at <= now OR count < limit`, so once a key is at its limit the statement matches no
+row (a rejected call used to cost 2 rows written, one for the table and one for its `reset_at`
+index) and only a read-only `SELECT reset_at` runs to compute `Retry-After`. This keeps a
+misbehaving client from exhausting the free-plan 100k rows written per day.
+
 ### HTTP Security Headers & CORS
 - Every response includes:
   - `X-Content-Type-Options: nosniff`

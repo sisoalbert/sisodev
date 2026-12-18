@@ -1,13 +1,21 @@
+import type { DevicePushToken } from 'expo-notifications';
+
 import { fetchWebPushKey, registerPushDevice } from '@/lib/notifications-api';
 import {
   isInternalPath,
   type NotificationOpen,
   type PushPermission,
   type PushStatus,
+  type PushSyncOptions,
 } from '@/lib/push-notifications.types';
 
 export { isInternalPath } from '@/lib/push-notifications.types';
-export type { NotificationOpen, PushPermission, PushStatus } from '@/lib/push-notifications.types';
+export type {
+  NotificationOpen,
+  PushPermission,
+  PushStatus,
+  PushSyncOptions,
+} from '@/lib/push-notifications.types';
 
 /**
  * Browser Web Push: a service worker (`public/sw.js`) shows the notifications, and the browser's
@@ -145,7 +153,7 @@ export async function enablePushNotifications(sessionToken: string): Promise<Pus
 /** Registers this browser without prompting, if notifications are already allowed. */
 export async function syncPushRegistration(
   sessionToken: string,
-  { force = false }: { force?: boolean } = {}
+  { force = false }: PushSyncOptions = {}
 ): Promise<void> {
   const status = await getPushStatus();
   if (status.permission === 'granted') {
@@ -183,7 +191,9 @@ export function subscribeToNotificationsReceived(onReceived: () => void): () => 
 }
 
 /** Browsers do not rotate subscriptions in a way the page can observe. */
-export function subscribeToPushTokenChanges(_onChange: () => void): () => void {
+export function subscribeToPushTokenChanges(
+  _onChange: (devicePushToken: DevicePushToken) => void
+): () => void {
   return () => {};
 }
 

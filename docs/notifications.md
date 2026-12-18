@@ -95,6 +95,12 @@ The cursor is `<createdAt>|<id>`; pass the previous page's `nextCursor` back unc
   - Native: `expo-notifications`. Foreground notifications show as banners; Android channels
     `default` ("General") and `chat` ("Messages") are created before asking for permission;
     the Expo token uses the EAS `projectId` from `app.json`.
+    **Never call `getDevicePushTokenAsync` (or `getExpoPushTokenAsync` without `devicePushToken`)
+    from a push-token listener**: fetching the device token fires the listener again. The hook's
+    listener passes the event's token on and is not forced; registrations also share one
+    in-flight call and wait 60 s after a failure (only the *Turn on notifications* button skips
+    the wait). A forced listener caused an endless `POST /devices` loop on 17 Dec 2026: 48,958
+    rejected requests, about 98,000 D1 rows written, 98% of the free-plan daily limit.
   - Web: registers `/sw.js`, subscribes with the server's VAPID key (resubscribing if the key
     changed), and listens to the worker's `siso:open` / `siso:push` messages. The permission
     prompt only appears from a click, so it is behind the *Turn on notifications* row.

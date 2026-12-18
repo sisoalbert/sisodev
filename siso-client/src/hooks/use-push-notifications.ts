@@ -43,8 +43,10 @@ export function usePushNotifications() {
       if (store().status === 'ready') void store().load(session);
       else void store().refreshUnread(session);
     });
-    const offToken = subscribeToPushTokenChanges(() => {
-      syncPushRegistration(session, { force: true }).catch(logPushError);
+    // Not forced and carrying the event's token: forcing, or letting Expo fetch the device token
+    // again, re-fired this listener in an endless loop (48,958 refused registrations in a day).
+    const offToken = subscribeToPushTokenChanges((devicePushToken) => {
+      syncPushRegistration(session, { devicePushToken }).catch(logPushError);
     });
     // Notifications that arrived in the background change the count too.
     const appState = AppState.addEventListener('change', (next) => {
