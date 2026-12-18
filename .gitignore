@@ -66,3 +66,6 @@ SpenRemoteSDK_v1.0.1.zip
 
 # local curl cookie jars (contain session tokens)
 cookies.txt
+
+# local security review notes / TODOs
+security.md

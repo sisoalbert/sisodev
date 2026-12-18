@@ -1,0 +1,4 @@
+# Local env files must never reach the build: .env.local points the API at localhost.
+.env*.local
+node_modules
+dist

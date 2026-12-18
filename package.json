@@ -13,7 +13,9 @@
     "backend:build": "bun --cwd siso-backend build",
     "backend:deploy": "bun --cwd siso-backend deploy",
     "backend:test": "bun --cwd siso-backend test",
+    "admin": "bun --cwd siso-admin dev",
+    "admin:build": "bun --cwd siso-admin build",
     "lint": "bun --cwd siso-client lint",
-    "typecheck": "bun --cwd siso-client typecheck && bun --cwd siso-backend typecheck"
+    "typecheck": "bun --cwd siso-client typecheck && bun --cwd siso-backend typecheck && bun --cwd siso-admin typecheck"
   }
 }

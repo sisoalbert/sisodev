@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { ChatRoom } from "./durable-objects/chat-room.ts";
 import { UserInbox } from "./durable-objects/user-inbox.ts";
 import { corsMiddleware, securityHeadersMiddleware } from "./middleware/security.ts";
+import { adminRoutes } from "./routes/admin.ts";
 import { aiRoutes } from "./routes/ai.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
@@ -37,6 +38,7 @@ app.get("/health", async (c) => {
   }
 });
 
+app.route("/api/v1/admin", adminRoutes);
 app.route("/api/v1/ai", aiRoutes);
 app.route("/api/v1/auth", authRoutes);
 app.route("/api/v1/users", usersRoutes);

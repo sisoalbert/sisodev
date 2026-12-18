@@ -58,3 +58,18 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   await next();
 };
+
+/**
+ * Admin-only routes (siso-admin, docs/admin.md). Runs after `requireAuth` and reads the role
+ * fresh from D1 on every request, so demoting an admin takes effect at once. Non-admins get a
+ * 403 that does not say what the route is.
+ */
+export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const row = await c.env.DB.prepare("SELECT role FROM users WHERE id = ?1")
+    .bind(c.get("user").id)
+    .first<{ role: string }>();
+  if (row?.role !== "admin") {
+    return c.json({ error: "Forbidden" }, 403);
+  }
+  await next();
+};

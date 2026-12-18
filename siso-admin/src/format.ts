@@ -1,0 +1,89 @@
+const numberFormat = new Intl.NumberFormat();
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const relativeFormat = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+
+export const num = (value: number) => numberFormat.format(value);
+
+export const dateTime = (iso: string | null) => (iso ? dateTimeFormat.format(new Date(iso)) : "—");
+
+export const date = (iso: string | null) => (iso ? dateFormat.format(new Date(iso)) : "—");
+
+const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 365 * 86400],
+  ["month", 30 * 86400],
+  ["week", 7 * 86400],
+  ["day", 86400],
+  ["hour", 3600],
+  ["minute", 60],
+];
+
+export function relative(iso: string | null): string {
+  if (!iso) return "never";
+  const seconds = (new Date(iso).getTime() - Date.now()) / 1000;
+  for (const [unit, size] of UNITS) {
+    if (Math.abs(seconds) >= size) return relativeFormat.format(Math.round(seconds / size), unit);
+  }
+  return "just now";
+}
+
+export function bytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = value / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+const regionNames = (() => {
+  try {
+    return new Intl.DisplayNames(undefined, { type: "region" });
+  } catch {
+    return null;
+  }
+})();
+
+export function country(code: string | null): string {
+  if (!code || code === "??" || code === "XX") return "Unknown";
+  try {
+    return regionNames?.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  signup: "Signed up",
+  login: "Signed in",
+  login_failed: "Failed sign-in",
+  google_linked: "Linked Google",
+  logout: "Signed out",
+  logout_all: "Signed out everywhere",
+  password_reset: "Reset password",
+  account_deleted: "Deleted account",
+  admin_role_changed: "Role changed by admin",
+  admin_sessions_revoked: "Signed out by admin",
+};
+
+export const eventLabel = (event: string) => EVENT_LABELS[event] ?? event;
+export const EVENT_TYPES = Object.keys(EVENT_LABELS);
+
+export function platformLabel(platform: string | null): string {
+  switch (platform) {
+    case "ios":
+      return "iOS";
+    case "android":
+      return "Android";
+    case "web":
+      return "Web";
+    default:
+      return "Unknown";
+  }
+}

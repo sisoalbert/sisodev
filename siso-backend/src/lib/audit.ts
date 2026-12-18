@@ -15,7 +15,10 @@ export type AuditEvent =
   | "logout"
   | "logout_all"
   | "password_reset"
-  | "account_deleted";
+  | "account_deleted"
+  // Admin actions, recorded on the account that was changed.
+  | "admin_role_changed"
+  | "admin_sessions_revoked";
 
 export type AuthMethod = "password" | "google";
 

@@ -4,20 +4,46 @@
     {
       "name": "client-web",
       "runtimeExecutable": "bun",
-      "runtimeArgs": ["client:web"],
+      "runtimeArgs": [
+        "client:web"
+      ],
       "port": 8081
     },
     {
       "name": "backend",
       "runtimeExecutable": "bun",
-      "runtimeArgs": ["backend"],
+      "runtimeArgs": [
+        "backend"
+      ],
       "port": 5173
     },
     {
       "name": "client-web-local-api",
       "runtimeExecutable": "env",
-      "runtimeArgs": ["EXPO_PUBLIC_API_URL=http://localhost:5173", "bun", "client:web"],
+      "runtimeArgs": [
+        "EXPO_PUBLIC_API_URL=http://localhost:5173",
+        "bun",
+        "client:web"
+      ],
       "port": 8081
+    },
+    {
+      "name": "admin",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": [
+        "admin"
+      ],
+      "port": 5174
+    },
+    {
+      "name": "admin-local-api",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "VITE_API_URL=http://localhost:5173",
+        "bun",
+        "admin"
+      ],
+      "port": 5174
     }
   ]
 }
