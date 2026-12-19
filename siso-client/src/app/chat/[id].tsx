@@ -469,12 +469,13 @@ export default function ChatDetailScreen() {
 
   const peerUsername = conversation?.peer.username ?? null;
   const peerAvatarUrl = conversation?.peer.avatarUrl ?? null;
+  const peerAgent = conversation?.peer.agent ?? null;
   const peerReadSeq = thread?.peerReadSeq ?? conversation?.peerReadSeq ?? 0;
 
   const chatMessages = useMemo<IMessage[]>(() => {
     const items = thread?.messages ?? [];
     const myName = currentUsername ? `@${currentUsername}` : 'You';
-    const peerName = peerUsername ? `@${peerUsername}` : 'Chat';
+    const peerName = peerAgent ? peerAgent.name : peerUsername ? `@${peerUsername}` : 'Chat';
 
     return items.map((msg) => {
       const isMine = msg.senderId === currentUserId;
@@ -501,6 +502,7 @@ export default function ChatDetailScreen() {
     currentAvatarUrl,
     peerUsername,
     peerAvatarUrl,
+    peerAgent,
     peerReadSeq,
   ]);
 
@@ -535,11 +537,21 @@ export default function ChatDetailScreen() {
         </Pressable>
 
         <View style={styles.titleGroup}>
-          <AvatarBadge username={peerUsername} imageUrl={peerAvatarUrl} size={40} />
+          <AvatarBadge
+            username={peerUsername}
+            imageUrl={peerAvatarUrl}
+            agent={peerAgent}
+            size={40}
+          />
           <View style={styles.titleText}>
             <ThemedText numberOfLines={1} style={styles.peerTitle}>
-              {peerUsername ? `@${peerUsername}` : 'Direct chat'}
+              {peerAgent ? peerAgent.name : peerUsername ? `@${peerUsername}` : 'Direct chat'}
             </ThemedText>
+            {peerAgent ? (
+              <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                @{peerUsername} · AI agent
+              </ThemedText>
+            ) : null}
             {socketState === 'reconnecting' ? (
               <ThemedText type="small" themeColor="textSecondary">
                 Reconnecting…

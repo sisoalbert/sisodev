@@ -1,4 +1,5 @@
 import { API_BASE_URL, AuthApiError, authFetch, parseErrorMessage } from '@/lib/auth-api';
+import type { AgentAppearance } from '@/lib/frog';
 
 export const MAX_CHAT_MESSAGE_LENGTH = 4000;
 
@@ -6,6 +7,8 @@ export type PeerUser = {
   id: string;
   username: string;
   avatarUrl: string | null;
+  /** Set when the peer is an AI agent (docs/agents.md); search results never carry it. */
+  agent?: AgentAppearance | null;
 };
 
 export type ChatMessage = {

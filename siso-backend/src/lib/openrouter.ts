@@ -263,3 +263,40 @@ export async function transcribeHandwritingWithOpenRouter(
   }
   return { ok: false, status: result.status, error: result.error };
 }
+
+export type AgentChatTurn = { role: "user" | "assistant"; content: string };
+
+export type AgentReplyParams = ClientParams & {
+  /** The agent's system prompt (lib/agents.ts `buildAgentSystemPrompt`). */
+  system: string;
+  /** The conversation so far, oldest first; it should end with the user's latest message. */
+  history: AgentChatTurn[];
+};
+
+export type AgentReplyResult =
+  | { ok: true; text: string; model: string }
+  | { ok: false; status: 429 | 502; error: string };
+
+const AGENT_ERRORS: ErrorLabels = {
+  failed: "Could not get a reply right now",
+  empty: "AI provider returned an empty reply",
+};
+
+/** Keeps a reply well inside what one chat message can hold. */
+const AGENT_MAX_TOKENS = 1000;
+
+/** One chat reply from an agent through OpenRouter's Free Models Router. */
+export async function replyAsAgentWithOpenRouter(
+  params: AgentReplyParams
+): Promise<AgentReplyResult> {
+  const body = JSON.stringify({
+    model: OPENROUTER_FREE_MODEL,
+    max_tokens: AGENT_MAX_TOKENS,
+    messages: [{ role: "system", content: params.system }, ...params.history],
+  });
+  const result = await chat(params, body, AGENT_ERRORS);
+  if (result.ok) {
+    return { ok: true, text: result.text, model: result.model };
+  }
+  return { ok: false, status: result.status, error: result.error };
+}

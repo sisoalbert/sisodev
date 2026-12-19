@@ -1,7 +1,9 @@
 import { Image } from 'expo-image';
 import { StyleSheet, View } from 'react-native';
 
+import { AgentAvatar } from '@/components/agent-avatar';
 import { ThemedText } from '@/components/themed-text';
+import type { AgentAppearance } from '@/lib/frog';
 import { useTheme } from '@/hooks/use-theme';
 
 // Transparent for now (keeps the layout); a per-user ring color can be passed via `ringColor` later.
@@ -18,16 +20,22 @@ type AvatarBadgeProps = {
   email?: string | null;
   /** Profile photo URL; initials are shown when it is missing. */
   imageUrl?: string | null;
+  /** An AI agent draws its frog instead of a photo or initials. */
+  agent?: AgentAppearance | null;
   size?: number;
   /** Outline color around the photo. Transparent by default. */
   ringColor?: string;
 };
 
 /** Circular avatar with a ring: the profile photo when there is one, otherwise initials. */
-export function AvatarBadge({ username, email, imageUrl, size = 64, ringColor = DEFAULT_RING_COLOR }: AvatarBadgeProps) {
+export function AvatarBadge({ username, email, imageUrl, agent, size = 64, ringColor = DEFAULT_RING_COLOR }: AvatarBadgeProps) {
   const theme = useTheme();
   const ring = Math.max(2, Math.round(size / 28));
   const gap = Math.max(2, Math.round(size / 18));
+
+  if (agent) {
+    return <AgentAvatar color={agent.color} eyes={agent.eyes} size={size} />;
+  }
 
   return (
     <View

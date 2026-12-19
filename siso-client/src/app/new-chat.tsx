@@ -2,14 +2,17 @@ import { router, useFocusEffect } from 'expo-router';
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { AgentAvatar } from '@/components/agent-avatar';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
-import { DANGER, Group, SectionLabel, SubPage } from '@/components/settings-ui';
+import { DANGER, Group, Pill, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
+import type { Agent } from '@/lib/agents-api';
 import { type PeerUser, searchUsers } from '@/lib/chat-api';
+import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 
 type SearchResultState = {
@@ -22,7 +25,13 @@ export default function NewChatScreen() {
   const theme = useTheme();
   const { session } = useSession();
   const openDirectChat = useChatStore((state) => state.openDirectChat);
+  const agents = useAgentsStore((state) => state.agents);
+  const loadAgents = useAgentsStore((state) => state.load);
+  const removeAgent = useAgentsStore((state) => state.remove);
 
+  const [managingAgents, setManagingAgents] = useState(false);
+  // The agent whose Delete button was tapped once and now waits for a second tap.
+  const [confirmingAgentId, setConfirmingAgentId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [searchState, setSearchState] = useState<SearchResultState>({
     query: '',
@@ -54,6 +63,12 @@ export default function NewChatScreen() {
       return () => cancelAnimationFrame(frame);
     }, [])
   );
+
+  useEffect(() => {
+    if (session) {
+      void loadAgents(session);
+    }
+  }, [session, loadAgents]);
 
   const trimmed = query.trim();
   const normalizedPrefix = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
@@ -93,7 +108,27 @@ export default function NewChatScreen() {
   const results = canSearch && searchState.query === trimmed ? searchState.users : [];
   const error = openError ?? (canSearch && searchState.query === trimmed ? searchState.error : null);
 
-  const handleSelectUser = async (peer: PeerUser) => {
+  const handleDeleteAgent = async (agent: Agent) => {
+    if (!session || openingUserId) return;
+    if (confirmingAgentId !== agent.userId) {
+      setConfirmingAgentId(agent.userId);
+      return;
+    }
+    setOpeningUserId(agent.userId);
+    setOpenError(null);
+    try {
+      await removeAgent(session, agent.userId);
+      // Its chat is gone too: refresh the Messages list.
+      void useChatStore.getState().loadConversations(session);
+      setConfirmingAgentId(null);
+    } catch (err) {
+      setOpenError(err instanceof Error ? err.message : 'Could not delete the agent.');
+    } finally {
+      setOpeningUserId(null);
+    }
+  };
+
+  const handleSelectUser = async (peer: { id: string }) => {
     if (!session || openingUserId) return;
     setOpeningUserId(peer.id);
     setOpenError(null);
@@ -170,6 +205,107 @@ export default function NewChatScreen() {
         <ThemedText type="small" accessibilityRole="alert" style={styles.errorText}>
           {error}
         </ThemedText>
+      ) : null}
+
+      {trimmed === '' ? (
+        <View style={styles.resultsSection}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Create a new AI agent"
+            onPress={() => router.push('/agents/create')}
+            style={({ pressed }) => [
+              styles.createAgentCard,
+              { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+              pressed && styles.pressed,
+            ]}>
+            <View style={[styles.createAgentIcon, { borderColor: TINTS.blue, backgroundColor: `${TINTS.blue}26` }]}>
+              <Icon name="plus" size={20} color={TINTS.blue} />
+            </View>
+            <View style={styles.userInfo}>
+              <View style={styles.agentTitleRow}>
+                <ThemedText style={styles.username}>Create new agent</ThemedText>
+                <Pill label="AI" color={TINTS.blue} />
+              </View>
+              <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                Build a custom AI assistant you can chat with.
+              </ThemedText>
+            </View>
+            <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+          </Pressable>
+
+          {agents.length > 0 ? (
+            <View style={styles.resultsSection}>
+              <SectionLabel
+                action={
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={managingAgents ? 'Done managing agents' : 'Manage agents'}
+                    onPress={() => {
+                      setManagingAgents((value) => !value);
+                      setConfirmingAgentId(null);
+                    }}
+                    hitSlop={8}>
+                    <ThemedText type="smallBold" themeColor="textSecondary">
+                      {managingAgents ? 'Done' : 'Manage'}
+                    </ThemedText>
+                  </Pressable>
+                }>
+                Your agents
+              </SectionLabel>
+              <Group>
+                {agents.map((agent) => {
+                  const isBusy = openingUserId === agent.userId;
+                  const confirming = confirmingAgentId === agent.userId;
+                  return (
+                    <Pressable
+                      key={agent.userId}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        managingAgents ? `Delete ${agent.name}` : `Chat with ${agent.name}`
+                      }
+                      disabled={openingUserId !== null}
+                      onPress={() =>
+                        managingAgents ? handleDeleteAgent(agent) : handleSelectUser({ id: agent.userId })
+                      }
+                      style={({ pressed }) => [
+                        styles.userRow,
+                        (pressed || openingUserId !== null) && styles.pressed,
+                      ]}>
+                      <AgentAvatar color={agent.color} eyes={agent.eyes} size={46} />
+                      <View style={styles.userInfo}>
+                        <View style={styles.agentTitleRow}>
+                          <ThemedText numberOfLines={1} style={styles.username}>
+                            {agent.name}
+                          </ThemedText>
+                          <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                            @{agent.handle}
+                          </ThemedText>
+                        </View>
+                        <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                          {agent.description || 'AI agent'}
+                        </ThemedText>
+                      </View>
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color={theme.text} />
+                      ) : managingAgents ? (
+                        <ThemedText type="smallBold" style={{ color: DANGER }}>
+                          {confirming ? 'Tap to confirm' : 'Delete'}
+                        </ThemedText>
+                      ) : (
+                        <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </Group>
+              {managingAgents ? (
+                <ThemedText type="small" themeColor="textSecondary" style={styles.hint}>
+                  Deleting an agent also deletes its chat.
+                </ThemedText>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
       ) : null}
 
       {results.length > 0 ? (
@@ -284,6 +420,28 @@ const styles = StyleSheet.create({
   userInfo: {
     flex: 1,
     gap: 2,
+  },
+  createAgentCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderWidth: 1,
+    borderRadius: 20,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 14,
+  },
+  createAgentIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  agentTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
   },
   username: {
     fontSize: 17,

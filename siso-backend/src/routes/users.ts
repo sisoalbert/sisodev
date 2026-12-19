@@ -77,7 +77,7 @@ usersRoutes.get("/search", async (c) => {
     const row = await c.env.DB.prepare(
       `SELECT id, username, avatar_key
        FROM users
-       WHERE email = ?1 AND id != ?2
+       WHERE email = ?1 AND id != ?2 AND is_agent = 0
        LIMIT 1`
     )
       .bind(rawQuery, currentUser.id)
@@ -107,7 +107,7 @@ usersRoutes.get("/search", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT id, username, avatar_key
      FROM users
-     WHERE username >= ?1 AND username < ?2 AND id != ?3
+     WHERE username >= ?1 AND username < ?2 AND id != ?3 AND is_agent = 0
      ORDER BY username ASC
      LIMIT ?4`
   )

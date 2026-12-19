@@ -32,6 +32,8 @@ export const RATE_LIMITS = {
   aiHandwritingUser: { limit: 30, windowSeconds: 15 * 60 },
   registerPushDeviceUser: { limit: 30, windowSeconds: 60 * 60 },
   testNotificationUser: { limit: 10, windowSeconds: 60 * 60 },
+  createAgentUser: { limit: 10, windowSeconds: 60 * 60 },
+  agentReplyUser: { limit: 60, windowSeconds: 15 * 60 },
 } as const;
 
 /**

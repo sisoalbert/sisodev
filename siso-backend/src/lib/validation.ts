@@ -458,6 +458,115 @@ export function validateProfileUpdate(body: unknown): ProfileValidationResult {
   return { ok: true, username };
 }
 
+export const MAX_AGENT_BODY_BYTES = 16 * 1024;
+export const MAX_AGENT_NAME_LENGTH = 40;
+export const MAX_AGENT_DESCRIPTION_LENGTH = 120;
+export const MAX_AGENT_INSTRUCTIONS_LENGTH = 2000;
+/** Accent color keys for agent avatars; the client maps each to a hex value. */
+export const AGENT_COLORS = ["blue", "purple", "green", "amber", "red", "sky"] as const;
+export type AgentColor = (typeof AGENT_COLORS)[number];
+/** Number of frog eye sets in assets/frog-svg/eyes (indexes 0 to 12). */
+export const AGENT_EYE_COUNT = 13;
+
+export type AgentInputValidationResult =
+  | {
+      ok: true;
+      name: string;
+      handle: string;
+      description: string;
+      instructions: string;
+      color: AgentColor;
+      eyes: number;
+    }
+  | { ok: false; error: string };
+
+function optionalText(
+  record: Record<string, unknown>,
+  key: string,
+  label: string,
+  max: number
+): { ok: true; value: string } | { ok: false; error: string } {
+  const raw = record[key];
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: "" };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label} must be a string` };
+  }
+  const value = raw.trim();
+  if (value.length > max) {
+    return { ok: false, error: `${label} must be at most ${max} characters` };
+  }
+  return { ok: true, value };
+}
+
+/** Validates `POST /agents`. The handle becomes the agent's username (same rules, `@` allowed). */
+export function validateAgentInput(body: unknown): AgentInputValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const record = body as Record<string, unknown>;
+
+  if (typeof record.name !== "string" || record.name.trim() === "") {
+    return { ok: false, error: "Give your agent a name" };
+  }
+  const name = record.name.trim();
+  if (name.length > MAX_AGENT_NAME_LENGTH) {
+    return { ok: false, error: `Name must be at most ${MAX_AGENT_NAME_LENGTH} characters` };
+  }
+
+  if (typeof record.handle !== "string") {
+    return { ok: false, error: "Give your agent a @username" };
+  }
+  const handle = record.handle.trim().replace(/^@/, "").toLowerCase();
+  if (handle.length < MIN_USERNAME_LENGTH || handle.length > MAX_USERNAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Username must be ${MIN_USERNAME_LENGTH}-${MAX_USERNAME_LENGTH} characters`,
+    };
+  }
+  if (!USERNAME_REGEX.test(handle)) {
+    return { ok: false, error: "Username can only contain letters, numbers and underscores" };
+  }
+  if (RESERVED_USERNAMES.has(handle)) {
+    return { ok: false, error: "That username is not available" };
+  }
+
+  const description = optionalText(record, "description", "Description", MAX_AGENT_DESCRIPTION_LENGTH);
+  if (!description.ok) {
+    return description;
+  }
+  const instructions = optionalText(
+    record,
+    "instructions",
+    "Instructions",
+    MAX_AGENT_INSTRUCTIONS_LENGTH
+  );
+  if (!instructions.ok) {
+    return instructions;
+  }
+
+  const color = record.color;
+  if (typeof color !== "string" || !(AGENT_COLORS as readonly string[]).includes(color)) {
+    return { ok: false, error: "Pick one of the available colors" };
+  }
+
+  const eyes = record.eyes;
+  if (typeof eyes !== "number" || !Number.isInteger(eyes) || eyes < 0 || eyes >= AGENT_EYE_COUNT) {
+    return { ok: false, error: "Pick one of the available eyes" };
+  }
+
+  return {
+    ok: true,
+    name,
+    handle,
+    description: description.value,
+    instructions: instructions.value,
+    color: color as AgentColor,
+    eyes,
+  };
+}
+
 export const MAX_CHAT_MESSAGE_LENGTH = 4000;
 export const MAX_CHAT_BODY_BYTES = 16 * 1024;
 export const MAX_CLIENT_ID_LENGTH = 100;

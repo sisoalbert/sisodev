@@ -1,3 +1,4 @@
+import type { AgentAppearance } from "./agents.ts";
 import { avatarUrl } from "./avatars.ts";
 
 export const MAX_PREVIEW_LENGTH = 200;
@@ -7,6 +8,8 @@ export type PeerUser = {
   id: string;
   username: string;
   avatarUrl: string | null;
+  /** Set when the peer is an AI agent: its display name and frog avatar (docs/agents.md). */
+  agent?: AgentAppearance | null;
 };
 
 export type ChatMessage = {
@@ -118,6 +121,9 @@ type ConversationJoinRow = {
   peer_id: string;
   peer_username: string | null;
   peer_avatar_key: string | null;
+  agent_name: string | null;
+  agent_color: string | null;
+  agent_eyes: number | null;
 };
 
 /** Returns a canonical ordered pair `[userAId, userBId]` satisfying `userAId < userBId`. */
@@ -165,6 +171,14 @@ function mapJoinRowToSummary(
       id: row.peer_id,
       username: row.peer_username ?? "user",
       avatarUrl: avatarUrl(assetsBaseUrl, row.peer_avatar_key),
+      agent:
+        row.agent_name !== null && row.agent_color !== null && row.agent_eyes !== null
+          ? {
+              name: row.agent_name,
+              color: row.agent_color as AgentAppearance["color"],
+              eyes: row.agent_eyes,
+            }
+          : null,
     },
     lastMessage,
     unreadCount: isUserA ? row.user_a_unread_count : row.user_b_unread_count,
@@ -194,7 +208,10 @@ const CONVERSATION_SELECT_COLUMNS = `
   c.updated_at,
   u.id AS peer_id,
   u.username AS peer_username,
-  u.avatar_key AS peer_avatar_key
+  u.avatar_key AS peer_avatar_key,
+  ag.name AS agent_name,
+  ag.color AS agent_color,
+  ag.eyes AS agent_eyes
 `;
 
 export async function listConversationsForUser(
@@ -207,6 +224,7 @@ export async function listConversationsForUser(
       `SELECT ${CONVERSATION_SELECT_COLUMNS}
        FROM conversations c
        INNER JOIN users u ON u.id = CASE WHEN c.user_a_id = ?1 THEN c.user_b_id ELSE c.user_a_id END
+       LEFT JOIN agents ag ON ag.user_id = u.id
        WHERE c.user_a_id = ?1 OR c.user_b_id = ?1
        ORDER BY c.updated_at DESC
        LIMIT ?2`
@@ -228,6 +246,7 @@ export async function loadConversationSummaryForUser(
       `SELECT ${CONVERSATION_SELECT_COLUMNS}
        FROM conversations c
        INNER JOIN users u ON u.id = CASE WHEN c.user_a_id = ?2 THEN c.user_b_id ELSE c.user_a_id END
+       LEFT JOIN agents ag ON ag.user_id = u.id
        WHERE c.id = ?1 AND (c.user_a_id = ?2 OR c.user_b_id = ?2)`
     )
     .bind(conversationId, userId)

@@ -264,10 +264,15 @@ chatsRoutes.post("/direct", requireAuth, requireCsrfForCookieAuth, async (c) => 
     return c.json({ error: "You cannot start a chat with yourself" }, 400);
   }
 
-  const peer = await c.env.DB.prepare("SELECT id FROM users WHERE id = ?1")
+  const peer = await c.env.DB.prepare(
+    `SELECT u.id, a.owner_id AS agent_owner_id
+     FROM users u LEFT JOIN agents a ON a.user_id = u.id
+     WHERE u.id = ?1`
+  )
     .bind(validated.peerUserId)
-    .first<{ id: string }>();
-  if (!peer) {
+    .first<{ id: string; agent_owner_id: string | null }>();
+  // An agent is private to its owner: anyone else gets the same answer as for a missing user.
+  if (!peer || (peer.agent_owner_id !== null && peer.agent_owner_id !== user.id)) {
     return c.json({ error: "User not found" }, 404);
   }
 

@@ -1,5 +1,7 @@
 const HASH_SCHEME = "pbkdf2_sha256";
 export const OAUTH_ONLY_PASSWORD_HASH = "oauth_only";
+/** Sentinel for AI agent accounts (docs/agents.md): never a valid hash, so nobody can sign in as one. */
+export const AGENT_PASSWORD_HASH = "agent_only";
 export const PBKDF2_ITERATIONS = 100_000;
 
 /**

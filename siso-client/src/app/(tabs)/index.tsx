@@ -14,7 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
-import { DANGER, Group, SectionLabel, TINTS } from '@/components/settings-ui';
+import { DANGER, Group, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
@@ -89,7 +89,9 @@ export default function MessageScreen() {
       return conversations;
     }
     return conversations.filter((conv) => {
-      const matchesUsername = conv.peer.username.toLowerCase().includes(strippedQuery);
+      const matchesUsername =
+        conv.peer.username.toLowerCase().includes(strippedQuery) ||
+        (conv.peer.agent?.name.toLowerCase().includes(strippedQuery) ?? false);
       const matchesMessage =
         conv.lastMessage?.text.toLowerCase().includes(normalizedQuery) ?? false;
       return matchesUsername || matchesMessage;
@@ -334,13 +336,17 @@ export default function MessageScreen() {
                   <AvatarBadge
                     username={conv.peer.username}
                     imageUrl={conv.peer.avatarUrl}
+                    agent={conv.peer.agent}
                     size={50}
                   />
                   <View style={styles.chatBody}>
                     <View style={styles.chatTopLine}>
                       <ThemedText numberOfLines={1} style={styles.peerName}>
-                        @{conv.peer.username}
+                        {conv.peer.agent ? conv.peer.agent.name : `@${conv.peer.username}`}
                       </ThemedText>
+                      {conv.peer.agent ? (
+                        <Pill label="AI" color={TINTS.blue} />
+                      ) : null}
                       {timeLabel ? (
                         <ThemedText
                           type="small"

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { buildAgentSystemPrompt, loadAgentPersona } from "../lib/agents.ts";
 import {
   type ChatMessage,
   type ConversationSnapshot,
@@ -14,8 +15,11 @@ import {
   markNotificationGroupRead,
   notifyUser,
 } from "../lib/notifications.ts";
+import { type AgentChatTurn, replyAsAgentWithOpenRouter } from "../lib/openrouter.ts";
+import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
 import {
   MAX_CHAT_BODY_BYTES,
+  MAX_CHAT_MESSAGE_LENGTH,
   validateChatMessageInput,
   validateMarkReadInput,
 } from "../lib/validation.ts";
@@ -25,6 +29,12 @@ const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 const SEND_RATE_LIMIT_COUNT = 30;
 const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
+/** How many recent messages an agent sees when it answers. */
+const AGENT_HISTORY_LIMIT = 20;
+
+const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
+const AGENT_RATE_LIMITED_REPLY =
+  "You're sending a lot of messages. Give me a few minutes and try again.";
 
 type RoomSocketAttachment = {
   userId: string;
@@ -111,6 +121,9 @@ function mapMessageRow(row: MessageRow): ChatMessage {
 export class ChatRoom extends DurableObject<AppBindings> {
   // Short-window in-memory burst limiter per participant (safe to reset across hibernation).
   private readonly sendTimestamps = new Map<string, number[]>();
+  // The AI agent in this room, if any. `undefined` until looked up; a room's participants never
+  // change, so the answer is kept for as long as the object stays in memory.
+  private agentUserId: string | null | undefined;
 
   constructor(ctx: DurableObjectState, env: AppBindings) {
     super(ctx, env);
@@ -147,6 +160,11 @@ export class ChatRoom extends DurableObject<AppBindings> {
           synced_version INTEGER NOT NULL DEFAULT 0
         );
         INSERT OR IGNORE INTO sync_state (id, version, synced_version) VALUES (1, 0, 0);
+        -- At most one agent reply is owed at a time: the seq of the newest message to answer.
+        CREATE TABLE IF NOT EXISTS agent_pending (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          after_seq INTEGER NOT NULL
+        );
       `);
     });
   }
@@ -286,14 +304,133 @@ export class ChatRoom extends DurableObject<AppBindings> {
     snapshot: ConversationSnapshot,
     build: (state: InboxConversationState) => InboxServerEvent
   ): Promise<void> {
+    // An agent has no devices, so it never gets (or creates) an inbox.
+    const agentId = await this.getAgentUserId(meta);
     await Promise.allSettled([
-      this.env.USER_INBOXES.getByName(meta.user_a_id).notify(
-        build(inboxStateForUser(meta.conversation_id, snapshot, true))
-      ),
-      this.env.USER_INBOXES.getByName(meta.user_b_id).notify(
-        build(inboxStateForUser(meta.conversation_id, snapshot, false))
-      ),
+      meta.user_a_id === agentId
+        ? Promise.resolve()
+        : this.env.USER_INBOXES.getByName(meta.user_a_id).notify(
+            build(inboxStateForUser(meta.conversation_id, snapshot, true))
+          ),
+      meta.user_b_id === agentId
+        ? Promise.resolve()
+        : this.env.USER_INBOXES.getByName(meta.user_b_id).notify(
+            build(inboxStateForUser(meta.conversation_id, snapshot, false))
+          ),
     ]);
+  }
+
+  /** The agent among this room's two participants, or null for a chat between people. */
+  private async getAgentUserId(meta: RoomMetaRow): Promise<string | null> {
+    if (this.agentUserId !== undefined) {
+      return this.agentUserId;
+    }
+    try {
+      const row = await this.env.DB.prepare(
+        "SELECT user_id FROM agents WHERE user_id IN (?1, ?2) LIMIT 1"
+      )
+        .bind(meta.user_a_id, meta.user_b_id)
+        .first<{ user_id: string }>();
+      this.agentUserId = row?.user_id ?? null;
+      return this.agentUserId;
+    } catch (error) {
+      // Not cached: the next call tries again.
+      console.error(
+        JSON.stringify({
+          event: "chat_agent_lookup_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Queues a reply from the room's agent and wakes the alarm that writes it. Replies run in an
+   * alarm, not inline, so a slow model never delays the user's own send and the work survives the
+   * Durable Object being evicted.
+   */
+  private async scheduleAgentReply(afterSeq: number): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO agent_pending (id, after_seq) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET after_seq = MAX(after_seq, excluded.after_seq)",
+      afterSeq
+    );
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  private recentTurnsForAgent(agentUserId: string): AgentChatTurn[] {
+    const rows = this.ctx.storage.sql
+      .exec<{ sender_id: string; text: string }>(
+        "SELECT sender_id, text FROM messages ORDER BY seq DESC LIMIT ?",
+        AGENT_HISTORY_LIMIT
+      )
+      .toArray()
+      .reverse();
+    return rows.map((row) => ({
+      role: row.sender_id === agentUserId ? "assistant" : "user",
+      content: row.text,
+    }));
+  }
+
+  /** Answers the newest message(s) to the agent. Never throws: a failure becomes a short apology. */
+  override async alarm(): Promise<void> {
+    const pending = this.ctx.storage.sql
+      .exec<{ after_seq: number }>("SELECT after_seq FROM agent_pending WHERE id = 1")
+      .toArray()[0];
+    if (!pending) {
+      return;
+    }
+    // Cleared first so an error can never make the alarm retry and answer twice.
+    this.ctx.storage.sql.exec("DELETE FROM agent_pending WHERE id = 1");
+
+    const meta = this.getMeta();
+    if (!meta) {
+      return;
+    }
+    try {
+      const agentId = await this.getAgentUserId(meta);
+      const persona = agentId ? await loadAgentPersona(this.env.DB, agentId) : null;
+      if (!agentId || !persona) {
+        return;
+      }
+
+      // The agent "reads" what it is about to answer, which shows as read ticks to its owner.
+      await this.markRead({ userId: agentId, readSeq: pending.after_seq });
+
+      const limiter = new D1RateLimiter(this.env.DB);
+      const rate = await limiter.consume(
+        `agent-reply:user:${persona.ownerId}`,
+        RATE_LIMITS.agentReplyUser.limit,
+        RATE_LIMITS.agentReplyUser.windowSeconds
+      );
+      if (!rate.allowed) {
+        await this.sendMessage({ senderId: agentId, text: AGENT_RATE_LIMITED_REPLY });
+        return;
+      }
+
+      const apiKey = this.env.OPENROUTER_API_KEY?.trim();
+      let text = AGENT_FALLBACK_REPLY;
+      if (apiKey) {
+        const result = await replyAsAgentWithOpenRouter({
+          apiKey,
+          system: buildAgentSystemPrompt(persona),
+          history: this.recentTurnsForAgent(agentId),
+        });
+        if (result.ok) {
+          text = result.text.slice(0, MAX_CHAT_MESSAGE_LENGTH);
+        }
+      } else {
+        console.error(JSON.stringify({ event: "chat_agent_not_configured" }));
+      }
+      await this.sendMessage({ senderId: agentId, text });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_agent_reply_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
   }
 
   /**
@@ -583,10 +720,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
       ...state,
     }));
 
-    // 3. Push notification when the recipient has no device in this room right now.
+    // 3. An agent answers messages sent to it; otherwise push a notification when the recipient
+    // has no device in this room right now.
     const recipientId =
       input.senderId === activeMeta.user_a_id ? activeMeta.user_b_id : activeMeta.user_a_id;
-    if (this.ctx.getWebSockets(`user:${recipientId}`).length === 0) {
+    if (recipientId === (await this.getAgentUserId(activeMeta))) {
+      await this.scheduleAgentReply(outcome.message.seq);
+    } else if (this.ctx.getWebSockets(`user:${recipientId}`).length === 0) {
       this.ctx.waitUntil(
         this.pushMessageNotification(activeMeta, input.senderId, recipientId, outcome.message)
       );
@@ -714,6 +854,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       }
     }
     this.sendTimestamps.clear();
+    await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
 

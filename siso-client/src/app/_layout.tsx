@@ -17,6 +17,7 @@ import { usePushNotifications } from '@/hooks/use-push-notifications';
 import { startUploadSync } from '@/lib/asset-sync';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 import { useNotesStore } from '@/store/notes-store';
 import { useNotificationsStore } from '@/store/notifications-store';
@@ -32,6 +33,7 @@ function RootNavigator() {
   const theme = useTheme();
   const resetNotes = useNotesStore((state) => state.reset);
   const resetChats = useChatStore((state) => state.reset);
+  const resetAgents = useAgentsStore((state) => state.reset);
   const resetReminders = useRemindersStore((state) => state.reset);
   const resetNotifications = useNotificationsStore((state) => state.reset);
 
@@ -53,10 +55,11 @@ function RootNavigator() {
     if (!session) {
       resetNotes();
       resetChats();
+      resetAgents();
       resetReminders();
       resetNotifications();
     }
-  }, [session, resetNotes, resetChats, resetReminders, resetNotifications]);
+  }, [session, resetNotes, resetChats, resetAgents, resetReminders, resetNotifications]);
 
   // Public legal pages never depend on the session, so render them right away. This also puts
   // their full text into the static HTML from `expo export` (the session is always "loading"
@@ -80,6 +83,7 @@ function RootNavigator() {
       <Stack.Protected guard={!!session} redirectTo="sign-in">
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="new-chat" />
+        <Stack.Screen name="agents/create" />
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="automations/create" />
