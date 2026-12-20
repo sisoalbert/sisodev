@@ -1,6 +1,8 @@
+import type { AppBindings } from "../types.ts";
 import { type EmailMessage, sendEmailBatch } from "./email.ts";
 import { notifyUsers } from "./notifications.ts";
 import type { PushEnv } from "./push.ts";
+import { addLocalDays, DEFAULT_TIME_ZONE } from "./timezones.ts";
 
 export const MAX_REMINDERS_PER_USER = 50;
 export const MAX_REMINDER_TITLE_LENGTH = 120;
@@ -9,17 +11,24 @@ export const MAX_REMINDER_NOTES_LENGTH = 1000;
 export const MAX_REMINDER_LEAD_MS = 366 * 24 * 60 * 60 * 1000;
 /** Small allowance for clock skew so "now" from the client is still accepted. */
 const PAST_TOLERANCE_MS = 60 * 1000;
-/** Reminders handled per cron run; anything left over is picked up a minute later. */
-export const REMINDER_BATCH_SIZE = 50;
+/**
+ * Reminders handled per cron run; anything left over is picked up a minute later. Kept small
+ * because each chat reminder costs a Durable Object call (plus its push) and one invocation has
+ * a limited number of subrequests.
+ */
+export const REMINDER_BATCH_SIZE = 15;
 
 export const REPEAT_VALUES = ["none", "daily", "weekly"] as const;
 export type ReminderRepeat = (typeof REPEAT_VALUES)[number];
 export type ReminderStatus = "scheduled" | "sent" | "failed";
+/** `email`: emailed and pushed (the Automations tab). `chat`: posted into an agent's chat. */
+export type ReminderDelivery = "email" | "chat";
 
-const REPEAT_INTERVAL_MS: Record<Exclude<ReminderRepeat, "none">, number> = {
-  daily: 24 * 60 * 60 * 1000,
-  weekly: 7 * 24 * 60 * 60 * 1000,
+const REPEAT_INTERVAL_DAYS: Record<Exclude<ReminderRepeat, "none">, number> = {
+  daily: 1,
+  weekly: 7,
 };
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ReminderRow = {
   id: string;
@@ -31,7 +40,14 @@ export type ReminderRow = {
   last_sent_at: string | null;
   created_at: string;
   updated_at: string;
+  delivery: ReminderDelivery;
+  conversation_id: string | null;
+  agent_user_id: string | null;
+  timezone: string;
 };
+
+export const REMINDER_COLUMNS =
+  "id, title, notes, remind_at, repeat, status, last_sent_at, created_at, updated_at, delivery, conversation_id, agent_user_id, timezone";
 
 export function toReminder(row: ReminderRow) {
   return {
@@ -44,6 +60,10 @@ export function toReminder(row: ReminderRow) {
     lastSentAt: row.last_sent_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    delivery: row.delivery,
+    conversationId: row.conversation_id,
+    agentUserId: row.agent_user_id,
+    timezone: row.timezone,
   };
 }
 
@@ -122,18 +142,43 @@ export function validateReminderInput(body: unknown, now: Date): ReminderInputRe
 }
 
 /**
- * The next time a repeating reminder fires after `now`, keeping its time of day in UTC.
- * Missed occurrences (e.g. after downtime) are skipped rather than sent in a burst.
- * Returns null for one-off reminders.
+ * The next time a repeating reminder fires after `now`, keeping its wall-clock time in
+ * `timeZone` (so a 15:00 daily reminder stays at 15:00 across a DST change; in UTC this is a
+ * plain 24 h / 7 day step). Missed occurrences (e.g. after downtime) are skipped rather than
+ * sent in a burst. Returns null for one-off reminders.
  */
-export function nextOccurrence(remindAt: string, repeat: ReminderRepeat, now: Date): string | null {
+export function nextOccurrence(
+  remindAt: string,
+  repeat: ReminderRepeat,
+  now: Date,
+  timeZone: string = DEFAULT_TIME_ZONE
+): string | null {
   if (repeat === "none") {
     return null;
   }
-  const interval = REPEAT_INTERVAL_MS[repeat];
+  const stepDays = REPEAT_INTERVAL_DAYS[repeat];
   const start = Date.parse(remindAt);
-  const steps = Math.max(1, Math.floor((now.getTime() - start) / interval) + 1);
-  return new Date(start + steps * interval).toISOString();
+  // Estimate the number of steps, then correct for DST hours either way.
+  let steps = Math.max(1, Math.floor((now.getTime() - start) / (stepDays * DAY_MS)));
+  while (steps > 1 && addLocalDays(start, (steps - 1) * stepDays, timeZone) > now.getTime()) {
+    steps -= 1;
+  }
+  let next = addLocalDays(start, steps * stepDays, timeZone);
+  while (next <= now.getTime()) {
+    steps += 1;
+    next = addLocalDays(start, steps * stepDays, timeZone);
+  }
+  return new Date(next).toISOString();
+}
+
+/** How every chat reminder post starts (also used to count them in the admin dashboard). */
+export const REMINDER_TEXT_PREFIX = "⏰ Reminder: ";
+
+/** The chat message an agent posts when a chat reminder is due. */
+export function chatReminderText(title: string, notes: string): string {
+  return notes
+    ? `${REMINDER_TEXT_PREFIX}${title}\n\n${notes}`
+    : `${REMINDER_TEXT_PREFIX}${title}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,11 +248,18 @@ type DueRow = {
   notes: string;
   remind_at: string;
   repeat: ReminderRepeat;
+  delivery: ReminderDelivery;
+  conversation_id: string | null;
+  agent_user_id: string | null;
+  timezone: string;
   email: string;
   email_verified: number;
 };
 
-type ReminderEnv = Pick<Cloudflare.Env, "DB" | "RESEND_API_KEY" | "EMAIL_FROM" | "COOKIE_SECURE"> &
+type ReminderEnv = Pick<
+  Cloudflare.Env,
+  "DB" | "RESEND_API_KEY" | "EMAIL_FROM" | "COOKIE_SECURE" | "CHAT_ROOMS"
+> &
   PushEnv;
 
 export type ReminderRunResult = {
@@ -217,20 +269,31 @@ export type ReminderRunResult = {
   skipped: number;
   /** Devices the push notification reached (Expo accepted or the browser push service took it). */
   pushed: number;
+  /** Chat reminders the agent posted into their chat. */
+  posted: number;
 };
 
+/** Chat reminders are posted by the agent; email reminders need a verified address. */
+function canDeliver(row: DueRow): boolean {
+  return row.delivery === "chat" ? Boolean(row.conversation_id && row.agent_user_id) : Boolean(row.email_verified);
+}
+
 /**
- * Emails every reminder that is due at `now` (up to REMINDER_BATCH_SIZE per run), and adds it to
- * the owner's notifications with a push to their devices.
+ * Delivers every reminder that is due at `now` (up to REMINDER_BATCH_SIZE per run).
+ *
+ * - Email reminders are emailed, and added to the owner's notifications with a push.
+ * - Chat reminders are posted into the agent's chat as the agent; the chat room pushes the
+ *   message to the owner like any other chat message, so there is no second notification here.
  *
  * Each reminder is claimed with a conditional UPDATE before anything is sent, so overlapping
- * runs never email the same occurrence twice (at-most-once delivery). Accounts whose email is
+ * runs never deliver the same occurrence twice (at-most-once delivery). Accounts whose email is
  * not verified are never emailed.
  */
 export async function runDueReminders(env: ReminderEnv, now: Date): Promise<ReminderRunResult> {
   const nowIso = now.toISOString();
   const { results: due } = await env.DB.prepare(
-    `SELECT r.id, r.user_id, r.title, r.notes, r.remind_at, r.repeat, u.email, u.email_verified
+    `SELECT r.id, r.user_id, r.title, r.notes, r.remind_at, r.repeat, r.delivery,
+            r.conversation_id, r.agent_user_id, r.timezone, u.email, u.email_verified
        FROM reminders r JOIN users u ON u.id = r.user_id
       WHERE r.status = 'scheduled' AND r.remind_at <= ?1
       ORDER BY r.remind_at
@@ -239,7 +302,14 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     .bind(nowIso, REMINDER_BATCH_SIZE)
     .all<DueRow>();
 
-  const result: ReminderRunResult = { due: due.length, sent: 0, failed: 0, skipped: 0, pushed: 0 };
+  const result: ReminderRunResult = {
+    due: due.length,
+    sent: 0,
+    failed: 0,
+    skipped: 0,
+    pushed: 0,
+    posted: 0,
+  };
   if (due.length === 0) {
     return result;
   }
@@ -247,8 +317,9 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
   // Claim: repeating reminders move to their next occurrence, one-off reminders become 'sent'.
   const claims = await env.DB.batch(
     due.map((row) => {
-      const next = nextOccurrence(row.remind_at, row.repeat, now);
-      const status: ReminderStatus = next ? "scheduled" : row.email_verified ? "sent" : "failed";
+      const next = nextOccurrence(row.remind_at, row.repeat, now, row.timezone);
+      const deliverable = canDeliver(row);
+      const status: ReminderStatus = next ? "scheduled" : deliverable ? "sent" : "failed";
       return env.DB.prepare(
         `UPDATE reminders
             SET remind_at = ?3, status = ?4, last_sent_at = ?5, updated_at = ?6
@@ -258,80 +329,121 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
         row.remind_at,
         next ?? row.remind_at,
         status,
-        row.email_verified ? nowIso : null,
+        deliverable ? nowIso : null,
         nowIso
       );
     })
   );
 
-  const toSend: DueRow[] = [];
+  const toEmail: DueRow[] = [];
+  const toPost: DueRow[] = [];
   due.forEach((row, index) => {
     if (claims[index].meta.changes !== 1) {
       return; // Another run claimed it first.
     }
-    if (row.email_verified) {
-      toSend.push(row);
-    } else {
+    if (!canDeliver(row)) {
       result.skipped += 1;
+    } else if (row.delivery === "chat") {
+      toPost.push(row);
+    } else {
+      toEmail.push(row);
     }
   });
 
-  if (toSend.length === 0) {
-    return result;
-  }
-
-  // In-app notification + push. Independent of the email: one failing does not stop the other.
-  try {
-    const { push } = await notifyUsers(
-      env,
-      toSend.map((row) => ({
-        userId: row.user_id,
-        type: "reminder" as const,
-        title: row.title,
-        body: row.notes || "Reminder",
-        url: "/automations",
-      })),
-      now
-    );
-    result.pushed = push.expo + push.web;
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: "reminder_notification_failed",
-        count: toSend.length,
-        message: error instanceof Error ? error.message : "unknown_error",
-      })
-    );
-  }
-
-  try {
-    await sendEmailBatch(
-      env,
-      toSend.map((row) =>
-        reminderEmail({ to: row.email, title: row.title, notes: row.notes, repeat: row.repeat })
+  const undelivered: DueRow[] = [];
+  if (toPost.length > 0) {
+    // The generated binding type does not know the class; AppBindings does (src/types.ts).
+    const rooms = env.CHAT_ROOMS as AppBindings["CHAT_ROOMS"];
+    const posts = await Promise.allSettled(
+      toPost.map((row) =>
+        rooms.getByName(row.conversation_id!).postAgentMessage({
+          agentUserId: row.agent_user_id!,
+          text: chatReminderText(row.title, row.notes),
+          reminder: { id: row.id, title: row.title },
+        })
       )
     );
-    result.sent = toSend.length;
-  } catch (error) {
-    result.failed = toSend.length;
-    console.error(
-      JSON.stringify({
-        event: "reminder_email_failed",
-        count: toSend.length,
-        message: error instanceof Error ? error.message : "unknown_error",
-      })
-    );
-    // One-off reminders that could not be delivered are marked as failed so the app shows it.
-    const oneOff = toSend.filter((row) => row.repeat === "none");
-    if (oneOff.length > 0) {
-      await env.DB.batch(
-        oneOff.map((row) =>
-          env.DB.prepare(
-            "UPDATE reminders SET status = 'failed', last_sent_at = NULL, updated_at = ?2 WHERE id = ?1"
-          ).bind(row.id, nowIso)
-        )
+    posts.forEach((post, index) => {
+      if (post.status === "fulfilled" && post.value.ok) {
+        result.posted += 1;
+        return;
+      }
+      result.failed += 1;
+      undelivered.push(toPost[index]);
+      console.error(
+        JSON.stringify({
+          event: "reminder_chat_post_failed",
+          reminderId: toPost[index].id,
+          message:
+            post.status === "rejected"
+              ? post.reason instanceof Error
+                ? post.reason.message
+                : "unknown_error"
+              : post.value.ok
+                ? "unknown_error"
+                : post.value.code,
+        })
+      );
+    });
+  }
+
+  if (toEmail.length > 0) {
+    // In-app notification + push. Independent of the email: one failing does not stop the other.
+    try {
+      const { push } = await notifyUsers(
+        env,
+        toEmail.map((row) => ({
+          userId: row.user_id,
+          type: "reminder" as const,
+          title: row.title,
+          body: row.notes || "Reminder",
+          url: "/automations",
+        })),
+        now
+      );
+      result.pushed = push.expo + push.web;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "reminder_notification_failed",
+          count: toEmail.length,
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
       );
     }
+
+    try {
+      await sendEmailBatch(
+        env,
+        toEmail.map((row) =>
+          reminderEmail({ to: row.email, title: row.title, notes: row.notes, repeat: row.repeat })
+        )
+      );
+      result.sent = toEmail.length;
+    } catch (error) {
+      result.failed += toEmail.length;
+      undelivered.push(...toEmail);
+      console.error(
+        JSON.stringify({
+          event: "reminder_email_failed",
+          count: toEmail.length,
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+  }
+
+  // One-off reminders that could not be delivered are marked as failed so the app shows it;
+  // repeating ones simply wait for their next occurrence.
+  const oneOff = undelivered.filter((row) => row.repeat === "none");
+  if (oneOff.length > 0) {
+    await env.DB.batch(
+      oneOff.map((row) =>
+        env.DB.prepare(
+          "UPDATE reminders SET status = 'failed', last_sent_at = NULL, updated_at = ?2 WHERE id = ?1"
+        ).bind(row.id, nowIso)
+      )
+    );
   }
 
   return result;

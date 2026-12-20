@@ -1,0 +1,579 @@
+/**
+ * Tools an AI agent can call while it replies (docs/agents.md), and the bounded loop that runs
+ * them. The model only chooses a tool and its arguments: who the reminder belongs to, which chat
+ * it posts into and which agent posts it always come from the room, never from the model. Times
+ * are given as the owner's local wall-clock time and converted on the server.
+ */
+import { addMemoryFact, changeAgentMemory, removeMemoryFact } from "./agent-memory.ts";
+import { type AgentTraceStep, cutJson, cutText, traceArgs } from "./agent-trace.ts";
+import {
+  type AgentChatTurn,
+  type AgentToolCall,
+  type AgentToolMessage,
+  type AgentToolSpec,
+  agentCompletionWithOpenRouter,
+} from "./openrouter.ts";
+import {
+  MAX_REMINDERS_PER_USER,
+  REMINDER_COLUMNS,
+  type ReminderRepeat,
+  type ReminderRow,
+  REPEAT_VALUES,
+  validateReminderInput,
+} from "./reminders.ts";
+import { formatLocal, localParts, zonedTimeToUtc } from "./timezones.ts";
+
+/** Most model calls for one reply: each one after the first sees the previous tool results. */
+export const MAX_MODEL_CALLS = 3;
+/** Tool calls run from one model response; extra ones are ignored. */
+const MAX_TOOL_CALLS_PER_RESPONSE = 5;
+/** Reminders listed in the system prompt (the list tool returns all of them). */
+export const PROMPT_REMINDER_LIMIT = 10;
+const MAX_IN_MINUTES = 366 * 24 * 60;
+
+export type AgentToolContext = {
+  db: D1Database;
+  ownerId: string;
+  agentUserId: string;
+  conversationId: string;
+  timeZone: string;
+  now: Date;
+};
+
+const REMINDER_TIME_PROPERTIES = {
+  time: {
+    type: "string",
+    description:
+      "Local time of day in the owner's time zone, 24-hour HH:MM (e.g. 15:00). Required unless in_minutes is given.",
+  },
+  date: {
+    type: "string",
+    description:
+      "Local date YYYY-MM-DD of the first (or only) reminder. Omit for the next time the clock shows `time` (today, or tomorrow if that time has passed).",
+  },
+  in_minutes: {
+    type: "integer",
+    description: "Instead of time/date: fire this many minutes from now (for 'in 20 minutes').",
+  },
+  repeat: {
+    type: "string",
+    enum: [...REPEAT_VALUES],
+    description: "none (once), daily, or weekly (same weekday as the first reminder).",
+  },
+} as const;
+
+export const AGENT_TOOLS: AgentToolSpec[] = [
+  {
+    type: "function",
+    function: {
+      name: "create_reminder",
+      description:
+        "Schedule a reminder that you will post into this chat at the given local time. Use it when the owner asks to be reminded of something.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "What to remind about, short (max 120 characters)." },
+          notes: { type: "string", description: "Optional extra detail." },
+          ...REMINDER_TIME_PROPERTIES,
+        },
+        required: ["title"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_reminders",
+      description: "List the upcoming reminders you have scheduled in this chat, with their ids.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_reminder",
+      description:
+        "Change a reminder from this chat: its title, notes, time or repeat. Give only what changes.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The reminder id." },
+          title: { type: "string" },
+          notes: { type: "string" },
+          ...REMINDER_TIME_PROPERTIES,
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "cancel_reminder",
+      description: "Cancel (delete) a reminder from this chat.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "The reminder id." } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "add_memory",
+      description:
+        "Save one durable fact about your owner to your memory: a lasting preference, a fact about their life, or an ongoing goal (e.g. 'Is reading Dune', 'Lives in Cape Town'). Not small talk, one-off details or anything already in memory.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "The fact, as one short sentence." },
+        },
+        required: ["text"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "remove_memory",
+      description:
+        "Forget one fact from your memory, by its id in the memory list. Use it when the owner says a fact is wrong or out of date, or asks you to forget it.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "The memory id, e.g. k3f9a2." } },
+        required: ["id"],
+      },
+    },
+  },
+];
+
+type ToolResult = { ok: true; message: string; [key: string]: unknown } | { ok: false; error: string };
+
+type ReminderSummary = {
+  id: string;
+  title: string;
+  notes: string;
+  when: string;
+  repeat: ReminderRepeat;
+};
+
+function summarise(row: Pick<ReminderRow, "id" | "title" | "notes" | "remind_at" | "repeat">, timeZone: string): ReminderSummary {
+  return {
+    id: row.id,
+    title: row.title,
+    notes: row.notes,
+    when: formatLocal(Date.parse(row.remind_at), timeZone),
+    repeat: row.repeat,
+  };
+}
+
+function describeSchedule(remindAt: string, repeat: ReminderRepeat, timeZone: string): string {
+  const when = formatLocal(Date.parse(remindAt), timeZone);
+  switch (repeat) {
+    case "daily":
+      return `every day, starting ${when} (${timeZone})`;
+    case "weekly":
+      return `every week, starting ${when} (${timeZone})`;
+    default:
+      return `${when} (${timeZone})`;
+  }
+}
+
+const TIME_REGEX = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Turns the model's time arguments into a UTC ISO string. `fallback` is the reminder's current
+ * time when updating (so "move it to Friday" keeps the time of day).
+ */
+function resolveTime(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext,
+  fallback?: string
+): { ok: true; remindAt: string | undefined } | { ok: false; error: string } {
+  const nowMs = ctx.now.getTime();
+  if (args.in_minutes !== undefined && args.in_minutes !== null) {
+    const minutes = Number(args.in_minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_IN_MINUTES) {
+      return { ok: false, error: "in_minutes must be a whole number of minutes, at least 1" };
+    }
+    // Rounded up to the next whole minute, which is when the minute cron can deliver it.
+    const at = Math.ceil((nowMs + minutes * 60_000) / 60_000) * 60_000;
+    return { ok: true, remindAt: new Date(at).toISOString() };
+  }
+
+  const hasTime = typeof args.time === "string" && args.time !== "";
+  const hasDate = typeof args.date === "string" && args.date !== "";
+  if (!hasTime && !hasDate) {
+    return { ok: true, remindAt: undefined };
+  }
+
+  const base = fallback ? localParts(Date.parse(fallback), ctx.timeZone) : null;
+  let hour: number;
+  let minute: number;
+  if (hasTime) {
+    const match = TIME_REGEX.exec((args.time as string).trim());
+    if (!match) {
+      return { ok: false, error: "time must be 24-hour HH:MM, e.g. 15:00" };
+    }
+    hour = Number(match[1]);
+    minute = Number(match[2]);
+  } else if (base) {
+    hour = base.hour;
+    minute = base.minute;
+  } else {
+    return { ok: false, error: "time is required, as 24-hour HH:MM" };
+  }
+
+  const today = localParts(nowMs, ctx.timeZone);
+  if (hasDate) {
+    const match = DATE_REGEX.exec((args.date as string).trim());
+    if (!match) {
+      return { ok: false, error: "date must be YYYY-MM-DD" };
+    }
+    const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    const at = zonedTimeToUtc({ year, month, day, hour, minute }, ctx.timeZone);
+    const check = localParts(at, ctx.timeZone);
+    if (check.month !== month || check.day !== day) {
+      return { ok: false, error: "date is not a real calendar date" };
+    }
+    return { ok: true, remindAt: new Date(at).toISOString() };
+  }
+
+  // Time only: the next time the clock shows it (today, or tomorrow when it has passed).
+  let at = zonedTimeToUtc({ ...today, hour, minute }, ctx.timeZone);
+  if (at <= nowMs) {
+    at = zonedTimeToUtc({ ...today, day: today.day + 1, hour, minute }, ctx.timeZone);
+  }
+  return { ok: true, remindAt: new Date(at).toISOString() };
+}
+
+function stringArg(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+async function findOwnReminder(ctx: AgentToolContext, id: unknown): Promise<ReminderRow | null> {
+  if (typeof id !== "string" || id.length === 0 || id.length > 64) {
+    return null;
+  }
+  return ctx.db
+    .prepare(
+      `SELECT ${REMINDER_COLUMNS} FROM reminders
+        WHERE id = ?1 AND user_id = ?2 AND agent_user_id = ?3 AND delivery = 'chat'`
+    )
+    .bind(id, ctx.ownerId, ctx.agentUserId)
+    .first<ReminderRow>();
+}
+
+/** Upcoming reminders this agent has scheduled for its owner, soonest first. */
+export async function listAgentReminders(
+  ctx: Pick<AgentToolContext, "db" | "ownerId" | "agentUserId">,
+  limit = MAX_REMINDERS_PER_USER
+): Promise<ReminderRow[]> {
+  const { results } = await ctx.db
+    .prepare(
+      `SELECT ${REMINDER_COLUMNS} FROM reminders
+        WHERE user_id = ?1 AND agent_user_id = ?2 AND delivery = 'chat' AND status = 'scheduled'
+        ORDER BY remind_at
+        LIMIT ?3`
+    )
+    .bind(ctx.ownerId, ctx.agentUserId, limit)
+    .all<ReminderRow>();
+  return results;
+}
+
+async function createReminderTool(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<ToolResult> {
+  const time = resolveTime(args, ctx);
+  if (!time.ok) {
+    return time;
+  }
+  if (!time.remindAt) {
+    return { ok: false, error: "Give a time (HH:MM, optionally with a date) or in_minutes" };
+  }
+  const validated = validateReminderInput(
+    {
+      title: stringArg(args, "title") ?? "",
+      notes: stringArg(args, "notes"),
+      remindAt: time.remindAt,
+      repeat: args.repeat ?? "none",
+    },
+    ctx.now
+  );
+  if (!validated.ok) {
+    return { ok: false, error: validated.error };
+  }
+
+  const count = await ctx.db
+    .prepare("SELECT COUNT(*) AS count FROM reminders WHERE user_id = ?1")
+    .bind(ctx.ownerId)
+    .first<{ count: number }>();
+  if ((count?.count ?? 0) >= MAX_REMINDERS_PER_USER) {
+    return {
+      ok: false,
+      error: `The owner already has ${MAX_REMINDERS_PER_USER} reminders, the most allowed. Ask them to cancel some first.`,
+    };
+  }
+
+  const nowIso = ctx.now.toISOString();
+  const row = {
+    id: crypto.randomUUID(),
+    title: validated.title!,
+    notes: validated.notes ?? "",
+    remind_at: validated.remindAt!,
+    repeat: validated.repeat ?? "none",
+  };
+  await ctx.db
+    .prepare(
+      `INSERT INTO reminders
+         (id, user_id, title, notes, remind_at, repeat, status, created_at, updated_at,
+          delivery, conversation_id, agent_user_id, timezone)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scheduled', ?7, ?7, 'chat', ?8, ?9, ?10)`
+    )
+    .bind(
+      row.id,
+      ctx.ownerId,
+      row.title,
+      row.notes,
+      row.remind_at,
+      row.repeat,
+      nowIso,
+      ctx.conversationId,
+      ctx.agentUserId,
+      ctx.timeZone
+    )
+    .run();
+
+  return {
+    ok: true,
+    message: `Saved reminder "${row.title}" for ${describeSchedule(row.remind_at, row.repeat, ctx.timeZone)}.`,
+    reminder: summarise(row, ctx.timeZone),
+  };
+}
+
+async function updateReminderTool(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<ToolResult> {
+  const existing = await findOwnReminder(ctx, args.id);
+  if (!existing) {
+    return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
+  }
+  const time = resolveTime(args, ctx, existing.remind_at);
+  if (!time.ok) {
+    return time;
+  }
+  const validated = validateReminderInput(
+    {
+      title: stringArg(args, "title"),
+      notes: stringArg(args, "notes"),
+      remindAt: time.remindAt,
+      repeat: args.repeat ?? undefined,
+    },
+    ctx.now
+  );
+  if (!validated.ok) {
+    return { ok: false, error: validated.error };
+  }
+  const { title, notes, remindAt, repeat } = validated;
+  if (title === undefined && notes === undefined && remindAt === undefined && repeat === undefined) {
+    return { ok: false, error: "Nothing to change: give a title, notes, time, date or repeat" };
+  }
+
+  // A new time reschedules the reminder in the owner's current time zone.
+  const row = await ctx.db
+    .prepare(
+      `UPDATE reminders
+          SET title = COALESCE(?4, title),
+              notes = COALESCE(?5, notes),
+              remind_at = COALESCE(?6, remind_at),
+              repeat = COALESCE(?7, repeat),
+              status = CASE WHEN ?6 IS NULL THEN status ELSE 'scheduled' END,
+              timezone = CASE WHEN ?6 IS NULL THEN timezone ELSE ?8 END,
+              updated_at = ?9
+        WHERE id = ?1 AND user_id = ?2 AND agent_user_id = ?3
+        RETURNING ${REMINDER_COLUMNS}`
+    )
+    .bind(
+      existing.id,
+      ctx.ownerId,
+      ctx.agentUserId,
+      title ?? null,
+      notes ?? null,
+      remindAt ?? null,
+      repeat ?? null,
+      ctx.timeZone,
+      ctx.now.toISOString()
+    )
+    .first<ReminderRow>();
+  if (!row) {
+    return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
+  }
+  return {
+    ok: true,
+    message: `Updated reminder "${row.title}": ${describeSchedule(row.remind_at, row.repeat, row.timezone)}.`,
+    reminder: summarise(row, row.timezone),
+  };
+}
+
+async function cancelReminderTool(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<ToolResult> {
+  const existing = await findOwnReminder(ctx, args.id);
+  if (!existing) {
+    return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
+  }
+  await ctx.db
+    .prepare("DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND agent_user_id = ?3")
+    .bind(existing.id, ctx.ownerId, ctx.agentUserId)
+    .run();
+  return { ok: true, message: `Cancelled reminder "${existing.title}".` };
+}
+
+async function listRemindersTool(ctx: AgentToolContext): Promise<ToolResult> {
+  const rows = await listAgentReminders(ctx);
+  return {
+    ok: true,
+    message: rows.length === 0 ? "No upcoming reminders in this chat." : `${rows.length} upcoming reminder(s).`,
+    reminders: rows.map((row) => summarise(row, row.timezone)),
+  };
+}
+
+/** Runs one tool call. Never throws: errors become a result the model can read. */
+export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): Promise<ToolResult> {
+  let args: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      args = parsed as Record<string, unknown>;
+    } else {
+      return { ok: false, error: "Arguments must be a JSON object" };
+    }
+  } catch {
+    return { ok: false, error: "Arguments are not valid JSON" };
+  }
+
+  try {
+    switch (call.function.name) {
+      case "create_reminder":
+        return await createReminderTool(args, ctx);
+      case "list_reminders":
+        return await listRemindersTool(ctx);
+      case "update_reminder":
+        return await updateReminderTool(args, ctx);
+      case "cancel_reminder":
+        return await cancelReminderTool(args, ctx);
+      case "add_memory": {
+        const text = stringArg(args, "text") ?? "";
+        const result = await changeAgentMemory(ctx.db, ctx.ownerId, ctx.agentUserId, (memory) =>
+          addMemoryFact(memory, text, ctx.now)
+        );
+        return result.ok ? { ok: true, message: result.message, id: result.id } : result;
+      }
+      case "remove_memory": {
+        const id = stringArg(args, "id") ?? "";
+        const result = await changeAgentMemory(ctx.db, ctx.ownerId, ctx.agentUserId, (memory) =>
+          removeMemoryFact(memory, id.trim().replace(/^\[|\]$/g, ""))
+        );
+        return result.ok ? { ok: true, message: result.message } : result;
+      }
+      default:
+        return { ok: false, error: `Unknown tool: ${call.function.name}` };
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "agent_tool_failed",
+        tool: call.function.name,
+        message: error instanceof Error ? error.message : "unknown_error",
+      })
+    );
+    return { ok: false, error: "The tool failed. Tell the owner to try again later." };
+  }
+}
+
+export type AgentTurnResult = (
+  | { ok: true; text: string }
+  | { ok: false; status: 429 | 502; error: string }
+) & {
+  toolCalls: number;
+  modelCalls: number;
+  /** Every model and tool call, for the admin trace (lib/agent-trace.ts). */
+  steps: AgentTraceStep[];
+};
+
+/**
+ * One agent reply: calls the model with the tools, runs the tools it asks for, feeds the results
+ * back, and stops when it answers in text or after MAX_MODEL_CALLS calls. If it is still asking
+ * for tools on the last call, the server's own confirmations become the reply, so the owner always
+ * learns what was actually saved.
+ */
+export async function runAgentTurn(params: {
+  apiKey: string;
+  system: string;
+  history: AgentChatTurn[];
+  ctx: AgentToolContext;
+}): Promise<AgentTurnResult> {
+  const messages: AgentToolMessage[] = [{ role: "system", content: params.system }, ...params.history];
+  const steps: AgentTraceStep[] = [];
+  let toolCallCount = 0;
+  let modelCalls = 0;
+  let lastConfirmations: string[] = [];
+  const done = (result: { ok: true; text: string } | { ok: false; status: 429 | 502; error: string }) =>
+    ({ ...result, toolCalls: toolCallCount, modelCalls, steps }) as AgentTurnResult;
+
+  for (let call = 1; call <= MAX_MODEL_CALLS; call += 1) {
+    const started = Date.now();
+    const result = await agentCompletionWithOpenRouter({
+      apiKey: params.apiKey,
+      messages,
+      tools: AGENT_TOOLS,
+    });
+    modelCalls += 1;
+    if (!result.ok) {
+      steps.push({ kind: "model", model: null, ms: Date.now() - started, ok: false, error: result.error });
+      // A failure after tools ran still reports what they did.
+      if (lastConfirmations.length > 0) {
+        return done({ ok: true, text: lastConfirmations.join("\n") });
+      }
+      return done(result);
+    }
+    const calls = result.toolCalls.slice(0, MAX_TOOL_CALLS_PER_RESPONSE);
+    steps.push({
+      kind: "model",
+      model: result.model,
+      ms: Date.now() - started,
+      ok: true,
+      ...(result.text ? { text: cutText(result.text) } : {}),
+      ...(calls.length > 0 ? { toolCalls: calls.map((toolCall) => toolCall.function.name) } : {}),
+    });
+    if (calls.length === 0) {
+      return done({ ok: true, text: result.text });
+    }
+
+    messages.push({ role: "assistant", content: result.text, tool_calls: calls });
+    lastConfirmations = [];
+    for (const toolCall of calls) {
+      const toolStarted = Date.now();
+      const outcome = await runAgentTool(toolCall, params.ctx);
+      toolCallCount += 1;
+      steps.push({
+        kind: "tool",
+        name: toolCall.function.name,
+        args: traceArgs(toolCall.function.arguments),
+        ok: outcome.ok,
+        result: cutJson(outcome),
+        ms: Date.now() - toolStarted,
+      });
+      lastConfirmations.push(outcome.ok ? outcome.message : `Sorry, that didn't work: ${outcome.error}`);
+      messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome) });
+    }
+  }
+
+  return done({ ok: true, text: lastConfirmations.join("\n") });
+}

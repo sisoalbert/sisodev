@@ -59,6 +59,32 @@ export async function createAgent(token: string, input: AgentInput): Promise<Age
   return ((await response.json()) as { agent: Agent }).agent;
 }
 
+/** Matches `MAX_MEMORY_LENGTH` in siso-backend/src/lib/agent-memory.ts. */
+export const MAX_AGENT_MEMORY_LENGTH = 4000;
+
+/** The agent's memory: facts about you it keeps between chats, one bullet per line. */
+export async function getAgentMemory(token: string, userId: string): Promise<string> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/agents/${encodeURIComponent(userId)}/memory`, {
+      method: 'GET',
+      headers: authHeaders(token),
+    })
+  );
+  return ((await response.json()) as { memory: string }).memory;
+}
+
+/** Replaces the agent's memory with your edited text; an empty string clears it. */
+export async function saveAgentMemory(token: string, userId: string, memory: string): Promise<string> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/agents/${encodeURIComponent(userId)}/memory`, {
+      method: 'PUT',
+      headers: authHeaders(token, true),
+      body: JSON.stringify({ memory }),
+    })
+  );
+  return ((await response.json()) as { memory: string }).memory;
+}
+
 export async function deleteAgent(token: string, userId: string): Promise<void> {
   await expectOk(
     await authFetch(`/api/v1/agents/${encodeURIComponent(userId)}`, {

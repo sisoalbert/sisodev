@@ -6,7 +6,7 @@
  * someone qualified before a public launch, and bump `LEGAL_LAST_UPDATED` on every change.
  */
 
-export const LEGAL_LAST_UPDATED = '17 December 2026';
+export const LEGAL_LAST_UPDATED = '20 December 2026';
 export const LEGAL_CONTACT_EMAIL = 'support@sisodev.com';
 export const APP_NAME = 'Siso';
 export const APP_WEBSITE = 'https://www.sisodev.com';
@@ -63,8 +63,11 @@ const privacy: LegalDoc = {
           list: [
             'Account data: email address, username (assigned from your email at sign-up, and changeable), optional profile photo, whether your email is verified, the sign-in methods linked to your account and when you created your account.',
             'Content you create: notes, chat messages with other users, read receipts and any automations you set up.',
+            'AI agents: the agents you create (name, username, description, instructions and look), your chats with them, the memory each agent keeps about you (short facts it saves, or that you type in) and the reminders an agent sets for you in its chat.',
+            'AI activity records: for each agent reply or reminder it posts, a record of what the agent did, including the AI model calls and actions it took (such as creating a reminder or saving a memory) with their inputs, results and timings, kept with that chat; and a daily count per agent of replies and actions.',
+            'Time zone: your device\'s time zone, so agents set reminders at your local time.',
             'Session and security data: for every device you are signed in on, a hashed session token, when the session was created, last used and expires, the IP address and the device user agent. We also keep short-lived counters keyed by IP address or account to block brute-force and abuse.',
-            'Sign-up and account activity: the approximate place (country and city) and network you signed up from, and whether you used the web, iOS or Android app. We also keep a security log of account events (sign-ups, sign-ins, failed sign-ins, sign-outs, password resets and account deletion) with the same coarse location, network and app type. This location comes from your IP address; the log does not store the IP address itself or the email typed into a failed sign-in.',
+            'Sign-up and account activity: the approximate place (country and city) and network you signed up from, and whether you used the web, iOS or Android app. We also keep a security log of account events (sign-ups, sign-ins, failed sign-ins, sign-outs, password resets, account deletion, and each time a Siso administrator opens one of your AI agents or its chat) with the same coarse location, network and app type. This location comes from your IP address; the log does not store the IP address itself or the email typed into a failed sign-in.',
             'Verification codes: one-time email codes, stored only as hashes and deleted once used or expired.',
           ],
         },
@@ -80,6 +83,8 @@ const privacy: LegalDoc = {
             'To store and sync your notes, chats and settings across your devices.',
             'To let other users find you by username or exact email address so they can start a chat with you.',
             'To send service emails: email verification, password reset and important account notices. We do not send marketing email.',
+            'To run the AI features you choose to use: replies from your AI agents (with their reminders and memory), note summaries and turning handwriting into text. See "AI features" below.',
+            'To operate, troubleshoot and improve AI agents, and to investigate abuse, using the AI activity records described above.',
             'To protect the service: rate limiting, detecting abuse and investigating security incidents.',
             'To meet legal obligations.',
           ],
@@ -96,7 +101,7 @@ const privacy: LegalDoc = {
             'Data we access: we request only the basic openid, email and profile scopes. From these Google gives us your Google account ID, your email address and whether it is verified, your name and your profile picture URL. We do not request access to Gmail, Google Drive, Contacts, Calendar or any other Google service, and we never receive your Google password.',
             'How we use it: to create your Siso account, to sign you in and to show your name and photo in the app. We do not use Google user data for advertising, profiling or training AI models, and we do not sell it.',
             'How we store it: your Google account ID, email, name and photo are stored with your account in our database on Cloudflare, protected by encryption in transit (HTTPS) and access controls. We use the sign-in token from Google only to confirm who you are, and we do not keep Google access or refresh tokens.',
-            'Who we share it with: no one, except the infrastructure providers listed in section 5 that host the service for us, where you ask us to, where it is needed for security, or where the law requires it. Other Siso users only see your username and profile photo.',
+            'Who we share it with: no one, except the infrastructure providers listed in section 6 that host the service for us, where you ask us to, where it is needed for security, or where the law requires it. Other Siso users only see your username and profile photo.',
             'How long we keep it and how to delete it: we keep it while your account exists. Deleting your account from Profile › Settings removes it, and you can also email us to ask for deletion. You can revoke Siso\'s access at any time at myaccount.google.com/permissions.',
           ],
         },
@@ -104,15 +109,32 @@ const privacy: LegalDoc = {
       ],
     },
     {
-      heading: '5. Who can see your data',
+      heading: '5. AI features',
       blocks: [
-        'Other Siso users can see your username and profile photo, and the messages you send them. Profile photos are served from a public address so they load fast, so treat your photo as public. Notes are private to your account.',
-        'We share data only with the providers that run the service for us, under contracts that limit their use of it:',
+        `${APP_NAME}'s AI features only run when you use them. To produce an answer, we send the content they need to OpenRouter, a service that passes the request to an AI model run by a third-party model provider:`,
+        {
+          list: [
+            'AI agents: when you message one of your agents, we send its name, description and instructions, the memory it keeps about you, its upcoming reminders, your local date, time and time zone, and the last 20 messages of that chat. We do not send your email address or your other chats.',
+            'Note summaries: the title and text of the note you ask to summarise.',
+            'Handwriting to text: an image of the handwriting you select.',
+          ],
+        },
+        'We currently use free AI models. OpenRouter picks the model for each request, and some of their providers log the prompts and answers they receive and may use them to improve or train their models, under OpenRouter\'s and the provider\'s own policies. Do not put passwords, financial details or other sensitive information into your AI agents, or into notes or handwriting you send to an AI feature.',
+        'AI answers can be wrong or incomplete. Check anything important before you rely on it.',
+      ],
+    },
+    {
+      heading: '6. Who can see your data',
+      blocks: [
+        'Other Siso users can see your username and profile photo, and the messages you send them. Profile photos are served from a public address so they load fast, so treat your photo as public. Notes are private to your account. Your AI agents and your chats with them are private to you: other users cannot see or chat with them.',
+        `Siso administrators can see account details (such as your email, username, sign-up origin, sessions and how much content you have) to run and protect the service. For AI agents only, they can also see an agent's settings, its memory and reminders, and your chat with it, including the AI activity records, to operate, troubleshoot and improve the feature and to investigate abuse. Every time an administrator opens one of your agents or its chat, it is recorded in your account's security log. The admin tools do not show your notes or your chats with other people.`,
+        'We share data only with the providers that run the service for us. Except for AI model providers (see "AI features" above), their terms limit their use of it to providing their service to us:',
         {
           list: [
             'Cloudflare: hosts our API, database (D1), realtime chat (Durable Objects) and profile photo storage (R2).',
-            'Vercel: hosts the web app at sisodev.com.',
+            'Vercel: hosts the web app at sisodev.com and our admin dashboard.',
             'Resend: delivers verification and password reset emails.',
+            'OpenRouter and the AI model providers it routes to: run the AI features, as described in "AI features" above.',
             'Expo (EAS): delivers app updates. Update checks send basic device and app version details, not your account data.',
             'Google and Apple: only when you choose to sign in with them, under their own privacy policies.',
           ],
@@ -121,13 +143,13 @@ const privacy: LegalDoc = {
       ],
     },
     {
-      heading: '6. Where your data is stored',
+      heading: '7. Where your data is stored',
       blocks: [
         'Our providers run infrastructure around the world, so your data may be processed outside your country. Where required we rely on safeguards such as the EU Standard Contractual Clauses. All traffic between the app and our servers is encrypted with HTTPS.',
       ],
     },
     {
-      heading: '7. How long we keep it',
+      heading: '8. How long we keep it',
       blocks: [
         {
           list: [
@@ -136,24 +158,27 @@ const privacy: LegalDoc = {
             'Verification codes: until used, or a short time after they expire.',
             'Rate-limit counters: minutes to hours.',
             'Account security log: 90 days.',
+            'AI agents, their chats, memory and reminders: until you delete them, the agent or your account.',
+            'AI activity records: the most recent 300 per agent chat, until the chat is deleted; daily counts per agent: 90 days.',
           ],
         },
-        'When you delete your account we delete your profile, notes, sessions, verification codes, profile photo and security log, and every 1:1 conversation you are part of, for both participants. We keep one record that the account was deleted, with its date and approximate location, for up to 90 days. Residual copies can persist in provider backups for a limited time before they are overwritten.',
+        'Deleting an AI agent deletes its chat, memory, reminders and activity records. When you delete your account we delete your profile, notes, sessions, verification codes, profile photo, security log and AI agents, and every 1:1 conversation you are part of, for both participants. We keep one record that the account was deleted, with its date and approximate location, for up to 90 days. Residual copies can persist in provider backups for a limited time before they are overwritten.',
       ],
     },
     {
-      heading: '8. Security',
+      heading: '9. Security',
       blocks: [
         'Passwords are hashed with PBKDF2 and a unique salt. Session tokens are random 256-bit values that we store only as SHA-256 hashes. On phones the token lives in the platform secure store (Keychain or Keystore). On the web, sessions use secure, HttpOnly cookies or browser storage. No system is perfectly secure, so tell us right away if you think your account has been compromised.',
       ],
     },
     {
-      heading: '9. Your rights and choices',
+      heading: '10. Your rights and choices',
       blocks: [
         'Depending on where you live (for example under the GDPR, UK GDPR or CCPA), you may have the right to access, correct, delete or export your data, and to object to or restrict some processing. In the app you can:',
         {
           list: [
             'Change your username and profile photo.',
+            'See, edit or clear what each AI agent remembers about you (New chat › Manage › Memory), delete reminders from the Automations tab, or delete an agent with its chat.',
             'Sign out of one device or every device.',
             'Delete your account from Profile › Settings.',
             'Disconnect Siso from Google at myaccount.google.com/permissions, or from Apple in your Apple ID settings under "Sign in with Apple".',
@@ -163,13 +188,13 @@ const privacy: LegalDoc = {
       ],
     },
     {
-      heading: '10. Children',
+      heading: '11. Children',
       blocks: [
         `${APP_NAME} is not meant for children under 13, or under 16 where local law sets a higher age. We do not knowingly collect their data. If you think a child has given us data, contact us and we will delete it.`,
       ],
     },
     {
-      heading: '11. Changes and contact',
+      heading: '12. Changes and contact',
       blocks: [
         `We will post any changes here and update the date at the top. If a change is significant, we will tell you in the app or by email before it takes effect. Questions about privacy: ${LEGAL_CONTACT_EMAIL}.`,
       ],
@@ -233,7 +258,7 @@ const terms: LegalDoc = {
     {
       heading: '7. Third-party services',
       blocks: [
-        'Siso relies on third parties such as Google, Apple, Cloudflare, Vercel, Resend and Expo. Their services are governed by their own terms, and we are not responsible for them.',
+        'Siso relies on third parties such as Google, Apple, Cloudflare, Vercel, Resend, Expo, and OpenRouter and the AI model providers it routes to. Their services are governed by their own terms, and we are not responsible for them. AI agent replies and other AI output are generated automatically and can be wrong; check anything important before relying on it.',
       ],
     },
     {

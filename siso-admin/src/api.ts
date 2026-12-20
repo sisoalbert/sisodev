@@ -147,4 +147,158 @@ export type UserDetail = {
   }[];
   pushDevices: { id: string; kind: string; platform: string; createdAt: string; updatedAt: string }[];
   events: AuditEvent[];
+  agents: {
+    userId: string;
+    name: string;
+    handle: string | null;
+    color: string;
+    createdAt: string;
+    lastMessageAt: string | null;
+    messages: number;
+    scheduledReminders: number;
+  }[];
+};
+
+// ---- AI agents (/api/v1/admin/agents, siso-backend/src/routes/admin-agents.ts) ----
+
+export type AgentUsage = {
+  runs: number;
+  modelCalls: number;
+  toolCalls: number;
+  toolErrors: number;
+  fallbacks: number;
+  remindersPosted: number;
+};
+
+export type AgentStats = {
+  agents: number;
+  owners: number;
+  withMemory: number;
+  chats: number;
+  messages: number;
+  /** Agent chats whose last message was in the last 7 days. */
+  activeChats7d: number;
+  /** Day of the first traced run (YYYY-MM-DD), or null if nothing has been traced yet. */
+  tracingSince: string | null;
+  /** Chat reminders that exist (each was created by a create_reminder tool call). */
+  remindersCreated: number;
+  chatReminders: { status: string; count: number }[];
+  last30d: AgentUsage;
+  toolUsage30d: { tool: string; count: number }[];
+  runsByDay: { day: string; count: number }[];
+};
+
+export type AdminAgent = {
+  userId: string;
+  name: string;
+  handle: string | null;
+  description: string;
+  color: string;
+  eyes: number;
+  createdAt: string;
+  memoryChars: number;
+  owner: { id: string; email: string; username: string | null };
+  conversationId: string | null;
+  lastMessageAt: string | null;
+  messages: number;
+  scheduledReminders: number;
+  runs30d: number;
+  toolCalls30d: number;
+  fallbacks30d: number;
+};
+
+export type AgentList = { agents: AdminAgent[]; total: number; limit: number; offset: number };
+
+/** All-time numbers from the chat log and D1, including activity from before tracing. */
+export type AgentHistory = {
+  ownerMessages: number;
+  agentReplies: number;
+  reminderPosts: number;
+  firstMessageAt: string | null;
+  lastMessageAt: string | null;
+  remindersCreated: number;
+  remindersCreated30d: number;
+  memoryFactsByAgent: number;
+  messagesByDay: { day: string; owner: number; agent: number }[];
+  tracedRuns: number;
+  /** When this agent's first traced run happened; earlier runs have no trace. */
+  tracingSince: string | null;
+};
+
+export type AgentDetail = {
+  history: AgentHistory;
+  agent: {
+    userId: string;
+    name: string;
+    handle: string | null;
+    description: string;
+    instructions: string;
+    memory: string;
+    color: string;
+    eyes: number;
+    createdAt: string;
+    updatedAt: string;
+  };
+  owner: { id: string; email: string; username: string | null; timezone: string | null };
+  conversations: { id: string; createdAt: string; lastMessageAt: string | null; messages: number }[];
+  reminders: {
+    id: string;
+    title: string;
+    notes: string;
+    remindAt: string;
+    repeat: string;
+    status: string;
+    lastSentAt: string | null;
+    timezone: string;
+    createdAt: string;
+  }[];
+  last30d: AgentUsage;
+  toolUsage30d: { tool: string; count: number }[];
+  runsByDay: { day: string; count: number }[];
+};
+
+/** One step of an agent run (siso-backend/src/lib/agent-trace.ts AgentTraceStep). */
+export type AgentTraceStep =
+  | {
+      kind: "model";
+      model: string | null;
+      ms: number;
+      ok: boolean;
+      error?: string;
+      text?: string;
+      toolCalls?: string[];
+    }
+  | { kind: "tool"; name: string; args: unknown; ok: boolean; result: unknown; ms: number }
+  | { kind: "reminder"; reminderId: string; title: string };
+
+export type AgentRun = {
+  id: string;
+  trigger: "reply" | "reminder";
+  startedAt: string;
+  durationMs: number;
+  answeredSeq: number | null;
+  replySeq: number | null;
+  outcome: "ok" | "fallback" | "rate_limited" | "not_configured" | "error";
+  error: string | null;
+  modelCalls: number;
+  toolCalls: number;
+  steps: AgentTraceStep[];
+};
+
+export type ThreadMessage = {
+  id: string;
+  seq: number;
+  senderId: string;
+  text: string;
+  createdAt: string;
+};
+
+export type AgentThread = {
+  conversationId: string;
+  agentUserId: string;
+  ownerId: string;
+  /** Newest first. */
+  messages: ThreadMessage[];
+  runs: AgentRun[];
+  hasMore: boolean;
 };

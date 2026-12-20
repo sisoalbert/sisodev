@@ -8,6 +8,7 @@ import { aiRoutes } from "./routes/ai.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
+import { pruneAgentActivity } from "./lib/agent-trace.ts";
 import { pruneAuditEvents } from "./lib/audit.ts";
 import { pruneNotifications } from "./lib/notifications.ts";
 import { checkPushReceipts } from "./lib/push.ts";
@@ -95,6 +96,10 @@ async function scheduled(controller: ScheduledController, env: AppBindings): Pro
     const prunedNotifications = await pruneNotifications(env.DB, now);
     if (prunedNotifications > 0) {
       console.log(JSON.stringify({ event: "notifications_pruned", count: prunedNotifications }));
+    }
+    const prunedActivity = await pruneAgentActivity(env.DB, now);
+    if (prunedActivity > 0) {
+      console.log(JSON.stringify({ event: "agent_activity_pruned", count: prunedActivity }));
     }
   }
 }

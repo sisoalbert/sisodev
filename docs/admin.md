@@ -9,13 +9,22 @@ Siso account and only works for accounts whose `users.role` is `admin`.
 | --- | --- |
 | Overview | user totals, new sign-ups (24h / 7d / 30d), active users (DAU/WAU/MAU from session `last_seen_at`), verified share, active sessions, a 30-day sign-up chart, sign-ups by platform and country, content totals, security events of the last 7 days |
 | Users | searchable (email or username), filterable (role) and sortable list, 25 per page; a row opens the user page |
+| Agents | AI agent totals, replies per day and tools called (30 days), then every agent with its owner, last message, message count, runs and tool calls (30 days), scheduled chat reminders and memory size; a row opens the agent page |
+| Agent page (`#/agents/<id>`) | persona (description, instructions), memory, 30-day usage and tool counts, the agent's chat reminders, and its chat with the owner: messages oldest to newest with "Load older", and under each agent message the trace of the run that wrote it (trigger, outcome, duration, every model call with the model and its text, every tool call with arguments and result) |
 | User page (`#/users/<id>`) | profile and sign-up origin, per-user counts, active sessions, push devices, the last 50 security events; actions **Make admin / Remove admin** and **Sign out everywhere** |
 | Activity | the `audit_events` log across all accounts, filterable by event, paged with "Load older" |
 | Messaging | push devices by platform, notifications by type, reminders by status |
 | System | `/health` status and round trip for the API the dashboard uses, and the signed-in admin |
 
-**Privacy:** admins see account metadata only. The API never returns note titles or bodies,
-chat messages, reminder text, password hashes or raw IP addresses (session IPs stay in D1).
+**Privacy:** admins see account metadata, never note titles or bodies, chats between people,
+email reminder text, password hashes or raw IP addresses (session IPs stay in D1). The one
+exception is **AI agents**: the Agents tab shows an agent's persona, memory, chat reminders and
+its chat with its owner, including every tool call. Only agent chats are reachable (a chat
+between two people returns `404`), and every view is written to the owner's security log:
+`admin_viewed_agent` when an agent page opens, `admin_viewed_agent_chat` when its chat's first
+page loads. The privacy policy (`siso-client/src/content/legal.ts`, sections 5 "AI features"
+and 6 "Who can see your data") describes this access and the AI providers; keep it in step when
+the admin view or the AI data flow changes.
 Active-user numbers are approximate because `last_seen_at` is touched at most hourly
 (`lib/sessions.ts`).
 
@@ -35,9 +44,20 @@ Active-user numbers are approximate because `last_seen_at` is touched at most ho
 | `PATCH /users/:id` `{ "role": "user" \| "admin" }` | change a role; an admin cannot change their own, so at least one admin always remains |
 | `POST /users/:id/revoke-sessions` | delete all of a user's sessions (their push devices cascade); not for yourself |
 | `GET /audit-events?event=&before=&limit=` | audit log, newest first; `nextBefore` is the cursor for the next page |
+| `GET /agents/stats` | agent totals, 30-day usage (`runs`, `modelCalls`, `toolCalls`, `toolErrors`, `fallbacks`, `remindersPosted`), tools called, replies per day |
+| `GET /agents?q=&limit=&offset=` | agent list; `q` matches the agent's name or @handle or the owner's email |
+| `GET /agents/:id` | agent page data (audited as `admin_viewed_agent`) |
+| `GET /agents/:id/conversations/:conversationId?before=&limit=` | a page of the agent's chat, newest first, with `runs` (the traces behind its messages); `before` is the oldest seq shown; the first page is audited as `admin_viewed_agent_chat` |
+
+Agent routes live in `routes/admin-agents.ts`, mounted under the same `requireAdmin`. Usage
+numbers come from `agent_activity_daily` (D1, `0018_agent_activity.sql`: per agent, per UTC day,
+per metric, bumped once per run, pruned after 90 days). Run traces come from the chat's own
+`ChatRoom` Durable Object (`agent_runs`, newest 300 per chat, read with `getAgentThread`), so
+recording them costs no D1 writes (`docs/agents.md`, Run traces).
 
 Role changes and revocations are written to `audit_events` as `admin_role_changed` /
-`admin_sessions_revoked` on the affected account. Tests: `siso-backend/test/admin.test.ts`.
+`admin_sessions_revoked` on the affected account. Tests: `siso-backend/test/admin.test.ts` and
+`siso-backend/test/admin-agents.test.ts`.
 
 ## Running it
 
@@ -75,8 +95,9 @@ others from the user page.
 
 ## Deploying
 
-1. `bun --cwd siso-backend db:migrate:remote` (adds `users.role`), then `bun backend:deploy`
-   (admin routes and the `https://admin.sisodev.com` CORS origin).
+1. `bun --cwd siso-backend db:migrate:remote` (`0014` adds `users.role`, `0018` adds
+   `agent_activity_daily`), then `bun backend:deploy` (admin routes, run tracing and the
+   `https://admin.sisodev.com` CORS origin).
 2. The dashboard is the Vercel project `siso-admin`, linked from `siso-admin/` (its own
    `.vercel/`, separate from the client's root link) and served on `https://admin.sisodev.com`
    (Cloudflare DNS: `admin` CNAME `cname.vercel-dns.com`, DNS only). Deploy with

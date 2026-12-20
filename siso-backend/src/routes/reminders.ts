@@ -1,16 +1,23 @@
 import { Hono } from "hono";
 import {
   MAX_REMINDERS_PER_USER,
+  REMINDER_COLUMNS,
   type ReminderRow,
   toReminder,
   validateReminderInput,
 } from "../lib/reminders.ts";
-import { readBoundedJson } from "../lib/validation.ts";
+import { type AgentColor, readBoundedJson } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
 
-const COLUMNS = "id, title, notes, remind_at, repeat, status, last_sent_at, created_at, updated_at";
+const COLUMNS = REMINDER_COLUMNS;
+
+type ReminderListRow = ReminderRow & {
+  agent_name: string | null;
+  agent_color: string | null;
+  agent_eyes: number | null;
+};
 
 export const remindersRoutes = new Hono<AppEnv>();
 
@@ -18,19 +25,39 @@ remindersRoutes.use("*", noStoreMiddleware);
 remindersRoutes.use("*", requireAuth);
 
 // Upcoming reminders first (soonest at the top), then finished ones (most recent first).
+// Chat reminders carry the agent that posts them, so the app can draw its frog.
 remindersRoutes.get("/", async (c) => {
   const user = c.get("user");
   const { results } = await c.env.DB.prepare(
-    `SELECT ${COLUMNS} FROM reminders WHERE user_id = ?1
-      ORDER BY status = 'scheduled' DESC,
-               CASE WHEN status = 'scheduled' THEN remind_at END ASC,
-               remind_at DESC
+    `SELECT r.id, r.title, r.notes, r.remind_at, r.repeat, r.status, r.last_sent_at,
+            r.created_at, r.updated_at, r.delivery, r.conversation_id, r.agent_user_id,
+            r.timezone, a.name AS agent_name, a.color AS agent_color, a.eyes AS agent_eyes
+       FROM reminders r LEFT JOIN agents a ON a.user_id = r.agent_user_id
+      WHERE r.user_id = ?1
+      ORDER BY r.status = 'scheduled' DESC,
+               CASE WHEN r.status = 'scheduled' THEN r.remind_at END ASC,
+               r.remind_at DESC
       LIMIT ?2`
   )
     .bind(user.id, MAX_REMINDERS_PER_USER)
-    .all<ReminderRow>();
+    .all<ReminderListRow>();
 
-  return c.json({ reminders: results.map(toReminder) }, 200);
+  return c.json(
+    {
+      reminders: results.map((row) => ({
+        ...toReminder(row),
+        agent:
+          row.agent_name !== null
+            ? {
+                name: row.agent_name,
+                color: row.agent_color as AgentColor,
+                eyes: row.agent_eyes ?? 0,
+              }
+            : null,
+      })),
+    },
+    200
+  );
 });
 
 remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
@@ -76,6 +103,10 @@ remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     last_sent_at: null,
     created_at: nowIso,
     updated_at: nowIso,
+    delivery: "email",
+    conversation_id: null,
+    agent_user_id: null,
+    timezone: "UTC",
   };
 
   await c.env.DB.prepare(

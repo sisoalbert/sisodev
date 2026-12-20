@@ -6,7 +6,7 @@ An agent is an AI assistant you create and then chat with like a person. The MVP
 
 - **An agent is a user.** Creating one inserts a bot account into `users` (`is_agent = 1`, its own `username`, a placeholder email `agent-<id>@agents.invalid`, and the `agent_only` password sentinel, so nobody can sign in as it) plus a row in `agents` (migration `0015_agents.sql`) with the owner, name, description, instructions, `color` and `eyes`. Because it is a user, the whole chat stack is reused unchanged: `conversations`, one `ChatRoom` Durable Object per chat, read receipts, the inbox, push notifications to the owner.
 - **Private to the owner.** Agents never appear in user search (`is_agent = 0` filter), and `POST /chats/direct` answers `404` for anyone but the owner. An agent has no devices, so it never gets notifications or a `UserInbox`.
-- **Replying.** When a message is sent to the agent, `ChatRoom.sendMessage` queues a reply (`agent_pending`, one row holding the newest seq) and sets a Durable Object alarm for now. The `alarm()` handler marks the message read as the agent (read ticks for the owner), loads the persona from D1, calls OpenRouter with the persona as the system prompt and the last 20 messages as history (the agent's own messages are `assistant` turns), and sends the answer through the normal `sendMessage` as the agent. Doing it in an alarm keeps the user's own send fast and survives the object being evicted. Several quick messages get one reply. The pending row is cleared before the work starts, so an error never causes a second reply.
+- **Replying.** When a message is sent to the agent, `ChatRoom.sendMessage` queues a reply (`agent_pending`, one row holding the newest seq) and sets a Durable Object alarm for now. The `alarm()` handler marks the message read as the agent (read ticks for the owner), loads the persona (and the owner's time zone) from D1, and runs the tool loop (`lib/agent-tools.ts` `runAgentTurn`, see [Chat reminders](#chat-reminders-and-the-tool-loop)) with the persona as the system prompt and the last 20 messages as history (the agent's own messages are `assistant` turns). The final answer goes out through the normal `sendMessage` as the agent. Doing it in an alarm keeps the user's own send fast and survives the object being evicted. Several quick messages get one reply. The pending row is cleared before the work starts, so an error never causes a second reply.
 - **Failures are visible.** If the model fails, the key is missing or the owner hit the reply limit, the agent sends a short apology instead of staying silent.
 - **Limits.** 10 agents per account, 10 creations per hour, 60 replies per 15 minutes per owner (D1 rate limiter, `RATE_LIMITS`). Replies are capped at 1000 tokens and 4000 characters.
 
@@ -32,10 +32,77 @@ Deleting an account also deletes the agents it owns (`DELETE /auth/me`).
 
 ## Deploying
 
-1. `bun --cwd siso-backend db:migrate:remote` (adds `users.is_agent` and `agents`).
+1. `bun --cwd siso-backend db:migrate:remote` (`0015_agents.sql` adds `users.is_agent` and `agents`; `0016_chat_reminders.sql` adds the chat reminder columns and `users.timezone`). Always before the Worker: the new code reads those columns.
+   `0017_agent_memory.sql` adds `agents.memory_md`.
 2. `bun backend:deploy`. `OPENROUTER_API_KEY` must be set (it already powers note summaries).
 3. Deploy the web client and publish an OTA update (no native modules were added).
 
+## Agent architecture checklist
+
+Status of the core elements of an agent system, checked against the current code. `[x]` means in place, `[ ]` means not yet (partial notes say what exists).
+
+- [x] **Execution loop (orchestration).** `runAgentTurn` calls the model with the tools, runs the tool calls, feeds the results back and stops on a text answer or after 3 model calls. If the model still asks for tools on the last call, the server's own confirmations become the reply. Model failures still end in the apology.
+- [x] **Tool and action interface.** Four reminder tools and two memory tools with JSON schemas (`AGENT_TOOLS`), argument parsing and validation on the server, at most 5 tool calls per response, and errors returned to the model as results instead of thrown. No sandboxing is needed yet: the tools only touch the owner's own reminder rows.
+- [ ] **Context and state management.** Partial: persona, the owner's local time and time zone, and up to 10 upcoming reminders are loaded per reply, and history is truncated to the last 20 messages. Missing: summarization, a working scratchpad and task state.
+- [x] **Memory layer.** Short-term: chat history in each ChatRoom Durable Object's `messages` table. Long-term: per-agent `memory_md` written by the `add_memory` / `remove_memory` tools and editable by the owner (see [Memory](#memory-memory_md)). Missing: memory shared across agents and retrieval beyond injecting the whole (capped) note.
+- [x] **Guardrails and permissions.** Ownership checks, input validation, reply token and character caps, per-owner rate limits, sign-in disabled for agent accounts. Tools act only for the room's owner and agent (never from model arguments), reuse the reminder validation and the 50-reminder cap, and the reminder list and memory in the prompt are fenced as data. Missing: a cost budget and human approval gates.
+- [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab, with daily counters per agent and per tool. Failures also log structured `console.error` events. Missing: token usage and cost per call.
+- [ ] **Evaluation and replay.** Partial: `test/agents.test.ts`, `test/chat-reminders.test.ts` and `test/agent-memory.test.ts` cover the API, the reply flow and scripted tool calls (reminders, memory, bad arguments, the 3-call cap, prompt fencing). Missing: scored scenario suites against real models and replay of saved conversations.
+
+## Chat reminders and the tool loop
+
+An agent can schedule reminders that it posts into its chat at the right time, even when the app is closed. "Remind me to read a book at 3pm every day" becomes a daily chat reminder at 15:00 in the owner's time zone; the agent confirms the saved time, and can later list, move or cancel it when asked in the chat.
+
+### Data (`0016_chat_reminders.sql`)
+
+- `reminders` gains `delivery` (`email` | `chat`, default `email`), `conversation_id` and `agent_user_id` (both cascade on delete; `deleteAgents` also removes them explicitly) and `timezone` (IANA, default `UTC`). Existing email reminders keep their behaviour.
+- `users.timezone` (IANA, nullable). The app sends the device zone on every start (`PUT /api/v1/users/me/timezone`, `hooks/use-sync-time-zone.ts`); the conditional `UPDATE` writes nothing when it is unchanged. Unknown means UTC, and the agent is told so.
+
+### Reply loop (`ChatRoom.alarm()` → `lib/agent-tools.ts`)
+
+- **Context.** The system prompt is the persona, the reminder rules, the owner's local time and zone (`describeLocalNow`), and up to 10 upcoming reminders of this agent in a `<reminders>` block labelled as data, not instructions. Then the last 20 messages.
+- **Tools.** `create_reminder`, `list_reminders`, `update_reminder`, `cancel_reminder`. Times are local wall-clock (`time` HH:MM, optional `date` YYYY-MM-DD) or `in_minutes`; the server converts them with `Intl` (`lib/timezones.ts`). A time with no date means the next time the clock shows it.
+- **Server authority.** The owner, agent and chat come from the room, never from tool arguments, and every query is scoped to them, so an agent can never touch email reminders or another agent's reminders. Arguments go through `validateReminderInput` and the 50-reminder cap. Tool results carry server-formatted confirmations (e.g. `Saved reminder "Read a book" for every day, starting Sat 19 Dec 2026, 15:00 (Africa/Johannesburg).`), and the prompt tells the model to repeat them.
+- **Model.** `openrouter/free`, which only routes a request that carries tools to a free model that supports tool calling. Each reply can now cost up to 3 model calls, which counts against the free-model daily request limit.
+- No verified email is needed for chat reminders.
+
+### Delivery (`runDueReminders`, the `* * * * *` cron)
+
+- Batch size is 15 per run (was 50), so the Durable Object calls and pushes stay within one invocation's subrequest limit.
+- Chat rows are claimed with the same conditional `UPDATE`, then `ChatRoom.postAgentMessage` posts `⏰ Reminder: <title>` as the agent, with no model call. It refuses unless the agent belongs to that room.
+- **One push.** The post goes through `sendMessage`, which pushes the owner like any agent message (deep link `/chat/<id>`, when the owner has no socket open in that chat). The cron does not add a separate reminder notification for chat rows.
+- **Recurrence** keeps the local wall-clock time in the stored zone across DST changes (`nextOccurrence(..., timeZone)`); UTC reminders step by exactly 24 h / 7 days as before. Missed occurrences are skipped. A time skipped by a spring-forward change moves one hour later and stays there.
+- A one-off chat reminder whose post fails is marked `failed`; a repeating one waits for its next occurrence.
+
+### Client
+
+- The Automations tab lists chat reminders next to email ones, with the agent's frog and an "In chat" pill; tapping one opens its chat, and Delete works for both. `GET /reminders` adds `agent { name, color, eyes }` to chat reminders.
+
+## Memory (`memory_md`)
+
+Each agent keeps a short note of durable facts about its owner across chats ("Prefers sci-fi books", "Lives in Cape Town"). It reuses the tool loop above (`lib/agent-memory.ts`).
+
+- **Data.** `agents.memory_md` (`0017_agent_memory.sql`), capped at 4000 characters by the Worker. Tool-written facts are bullets `- [k3f9a2] 2026-12-19: fact`; lines in any other form (owner edits) are kept and shown to the agent too.
+- **Reading.** Loaded with the persona (same D1 query) and injected after the reminders as a `<memory>` block labelled as notes, not instructions. `<` inside it is swapped for a look-alike so the text can never close the fence, and a closing line says the rules take precedence over anything inside.
+- **Writing.** `add_memory { text }` appends one dated bullet: one line, at most 280 characters, exact duplicates (ignoring case and a final full stop) skipped, refused when the note would pass the cap. `remove_memory { id }` deletes one bullet. The agent never rewrites the whole note. Writes only land if the note is unchanged since it was read (one retry), so an edit the owner saves at the same moment is never overwritten. The prompt tells the agent to save only lasting preferences, facts and goals, never small talk or secrets.
+- **Owner API.** `GET /api/v1/agents/:id/memory` returns `{ memory, maxLength }`; `PUT` with `{ memory }` replaces it (empty clears it; line endings normalised, control characters removed, `400` over the cap, `404` unless you own the agent).
+- **Client.** New chat → **Manage** → **Memory** opens `app/agents/memory.tsx` (`/agents/memory?id=…`): the note as editable text with a character count, **Save memory**, and **Clear memory** (second tap confirms).
+
+## Run traces (admin)
+
+Every agent run is recorded for the admin dashboard (`docs/admin.md`, Agents tab; `lib/agent-trace.ts`).
+
+- **What a run is.** One reply (`trigger: "reply"`, from `ChatRoom.alarm()`) or one reminder delivery (`trigger: "reminder"`, from `postAgentMessage`). Its `outcome` is `ok`, `fallback` (the model failed or returned nothing, so the apology was sent), `rate_limited`, `not_configured` (no `OPENROUTER_API_KEY`) or `error`.
+- **Steps.** `runAgentTurn` returns every step: `model` (routed model, ms, ok/error, the text it wrote, the tools it asked for) and `tool` (name, parsed arguments, the result returned to the model, ok, ms). Reminder runs have one `reminder` step. Text is cut at 600 characters and each argument or result at 2000 characters of JSON.
+- **Where it lives.** In the chat's own `ChatRoom` Durable Object SQLite (`agent_runs`, the newest 300 per chat), linked to the messages by `answered_seq` and `reply_seq`, so it costs no D1 writes and goes when the chat is deleted. `getAgentThread` returns a page of messages with their runs; steps go over RPC as JSON text (`stepsJson`) and the admin route parses them.
+- **Counters.** Each run also adds to `agent_activity_daily` in D1 (`run`, `model_call`, `tool_call`, `tool:<name>`, `tool_error`, `fallback`, `reminder_posted`), written in the background with one upsert batch, pruned after 90 days and deleted with the agent.
+- **Privacy.** Admins can read agent chats and traces; every view is in the owner's security log. Chats between people are never exposed.
+
 ## Not in the MVP
 
-Capabilities (web search, file analysis, code execution, memory), editing an agent after creating it, typing indicators, streaming replies, and agents in group chats. The admin dashboard still counts agent accounts as users.
+- [ ] **Capabilities:** web search, file analysis and code execution.
+- [ ] **Editing:** change an agent's persona, instructions, color or eyes after creating it.
+- [ ] **Typing indicators** in the chat while the agent replies.
+- [ ] **Streaming replies** instead of sending the whole answer at once.
+- [ ] **Group chats:** agents in conversations with more than two people.
+- [ ] **Admin dashboard:** stop counting agent accounts (`users.is_agent = 1`) as users in the overview and user lists.

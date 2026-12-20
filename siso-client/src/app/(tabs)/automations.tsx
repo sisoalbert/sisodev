@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentAvatar } from '@/components/agent-avatar';
 import { Icon } from '@/components/icon';
 import { DANGER, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -26,8 +27,10 @@ function describeReminder(reminder: Reminder): string {
   switch (reminder.status) {
     case 'scheduled':
       return reminder.repeat === 'none' ? when : `Next: ${when}`;
-    case 'sent':
-      return `Sent ${formatReminderTime(new Date(reminder.lastSentAt ?? reminder.remindAt))}`;
+    case 'sent': {
+      const verb = reminder.delivery === 'chat' ? 'Posted' : 'Sent';
+      return `${verb} ${formatReminderTime(new Date(reminder.lastSentAt ?? reminder.remindAt))}`;
+    }
     case 'failed':
       return `Could not be sent (${when})`;
   }
@@ -79,6 +82,8 @@ export default function AutomationsScreen() {
 
   const renderReminder = (reminder: Reminder) => {
     const isDeleting = deletingId === reminder.id;
+    const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
+    const agent = reminder.agent ?? null;
     return (
       <View
         key={reminder.id}
@@ -86,22 +91,36 @@ export default function AutomationsScreen() {
           styles.reminder,
           { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
         ]}>
-        <View style={styles.reminderText}>
-          <ThemedText style={styles.reminderTitle} numberOfLines={2}>
-            {reminder.title}
-          </ThemedText>
-          <ThemedText
-            type="small"
-            themeColor="textSecondary"
-            style={reminder.status === 'failed' ? styles.errorText : undefined}>
-            {describeReminder(reminder)}
-          </ThemedText>
-          {reminder.repeat !== 'none' ? (
-            <View style={styles.pillRow}>
-              <Pill label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'} color={TINTS.violet} />
-            </View>
-          ) : null}
-        </View>
+        <Pressable
+          accessibilityRole={chatId ? 'button' : undefined}
+          accessibilityHint={chatId ? 'Opens the chat this reminder is posted in' : undefined}
+          disabled={!chatId}
+          onPress={() => chatId && router.push({ pathname: '/chat/[id]', params: { id: chatId } })}
+          style={({ pressed }) => [styles.reminderMain, pressed && styles.pressed]}>
+          {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
+          <View style={styles.reminderText}>
+            <ThemedText style={styles.reminderTitle} numberOfLines={2}>
+              {reminder.title}
+            </ThemedText>
+            <ThemedText
+              type="small"
+              themeColor="textSecondary"
+              style={reminder.status === 'failed' ? styles.errorText : undefined}>
+              {describeReminder(reminder)}
+            </ThemedText>
+            {reminder.repeat !== 'none' || chatId ? (
+              <View style={styles.pillRow}>
+                {reminder.repeat !== 'none' ? (
+                  <Pill
+                    label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'}
+                    color={TINTS.violet}
+                  />
+                ) : null}
+                {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
+              </View>
+            ) : null}
+          </View>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Delete reminder ${reminder.title}`}
@@ -141,7 +160,7 @@ export default function AutomationsScreen() {
             Automations
           </ThemedText>
           <ThemedText themeColor="textSecondary">
-            Simple reminders, emailed to you when they are due.
+            Reminders you add here are emailed to you. Ones your agents set are posted in their chat.
           </ThemedText>
         </View>
         <Pressable
@@ -297,6 +316,12 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: Spacing.three,
   },
+  reminderMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+  },
   reminderText: {
     flex: 1,
     gap: Spacing.one,
@@ -307,6 +332,8 @@ const styles = StyleSheet.create({
   },
   pillRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.one,
     marginTop: Spacing.one,
   },
   deleteButton: {

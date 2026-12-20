@@ -7,17 +7,21 @@ that fires is also added to the owner's notifications list and pushed to their d
 (`notifyUsers` in `lib/notifications.ts`, see `docs/notifications.md`); the push and the email are
 independent, so one failing never stops the other.
 
+AI agents can also create **chat reminders** from their chat. The same cron posts those into the
+agent's chat as the agent instead of emailing them; see [docs/agents.md](agents.md#chat-reminders-and-the-tool-loop).
+
 ## How it works
 
 ```
 Automations tab ──POST /api/v1/reminders──▶ D1 `reminders` (status = scheduled)
                                                      │
 Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminders(now)
-                                                     │  1. SELECT due rows (LIMIT 50)
+                                                     │  1. SELECT due rows (LIMIT 15)
                                                      │  2. claim each with a conditional UPDATE
-                                                     │  3. one Resend batch request for all claimed
+                                                     │  3a. email rows: one Resend batch request
+                                                     │  3b. chat rows: ChatRoom.postAgentMessage
                                                      ▼
-                                               owner's inbox
+                                     owner's inbox / the agent's chat
 ```
 
 - **Config is code**: the trigger is `triggers.scheduled({ schedule: "* * * * *" })` in
@@ -25,19 +29,22 @@ Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminder
   separate dashboard step.
 - **Handler**: `src/index.ts` exports `{ fetch, scheduled }`. `scheduled` calls
   `runDueReminders(env, new Date(controller.scheduledTime))` from `src/lib/reminders.ts` and logs
-  `{"event":"reminders_run", due, sent, failed, skipped}` when anything was due.
+  `{"event":"reminders_run", due, sent, failed, skipped, pushed, posted}` when anything was due.
 - **At-most-once delivery**: each due row is claimed with
   `UPDATE … WHERE id = ? AND remind_at = ? AND status = 'scheduled'` before any email is sent, so
   overlapping runs never send the same occurrence twice. If the email fails, a one-off reminder is
   marked `failed` (the app shows it) and a repeating one simply waits for its next occurrence.
-- **Repeats**: daily/weekly reminders move `remind_at` forward by 24 h / 7 days in UTC. After an
-  outage, missed occurrences are skipped (one email, then the next future slot). Because the
-  interval is fixed in UTC, the local time shifts by an hour across a daylight-saving change.
+- **Repeats**: daily/weekly reminders keep their wall-clock time in the reminder's `timezone`
+  (`nextOccurrence` with `lib/timezones.ts`), so they survive daylight-saving changes. Reminders
+  created in the Automations tab are in UTC, which is a plain 24 h / 7 day step. After an outage,
+  missed occurrences are skipped (one delivery, then the next future slot).
 - **Only verified emails** are ever sent to: creating a reminder needs a verified email (403
-  otherwise), and the cron skips (marks `failed`) reminders of accounts that are not verified.
-- **Batching**: up to 50 reminders per run go out in one `POST https://api.resend.com/emails/batch`
-  (`sendEmailBatch` in `lib/email.ts`), which keeps the run to a single subrequest and under
-  Resend's per-second rate limit. Anything beyond 50 is picked up the next minute.
+  otherwise), and the cron skips (marks `failed`) email reminders of accounts that are not
+  verified. Chat reminders do not need a verified email.
+- **Batching**: up to 15 reminders per run (`REMINDER_BATCH_SIZE`). The email ones go out in one
+  `POST https://api.resend.com/emails/batch` (`sendEmailBatch` in `lib/email.ts`); each chat one is
+  a Durable Object call that also pushes, so the batch is kept small to stay within one
+  invocation's subrequest limit. Anything beyond 15 is picked up the next minute.
 - **Email content**: `reminderEmail()` HTML-escapes the user's title and notes. The subject is
   `Reminder: <title>`; titles are collapsed to one line on input.
 
@@ -54,6 +61,9 @@ Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminder
 | `repeat` | `none` \| `daily` \| `weekly` |
 | `status` | `scheduled` \| `sent` \| `failed` |
 | `last_sent_at` | when the last email went out |
+| `delivery` | `email` \| `chat` (`0016_chat_reminders.sql`) |
+| `conversation_id`, `agent_user_id` | chat reminders only: the chat and the agent that posts |
+| `timezone` | IANA zone repeats keep their local time in, default `UTC` |
 
 `idx_reminders_due (status, remind_at)` keeps the every-minute scan cheap.
 

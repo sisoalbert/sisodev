@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { loadAgentMemory, MAX_MEMORY_LENGTH, validateMemoryInput } from "../lib/agent-memory.ts";
 import {
   AGENT_SELECT_COLUMNS,
   type AgentRow,
@@ -104,6 +105,39 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Could not create the agent" }, 500);
   }
   return c.json({ agent: toAgent(row) }, 201);
+});
+
+/** The agent's memory note, for the owner to read in the app. */
+agentsRoutes.get("/:id/memory", async (c) => {
+  const memory = await loadAgentMemory(c.env.DB, c.get("user").id, c.req.param("id"));
+  if (memory === null) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+  return c.json({ memory, maxLength: MAX_MEMORY_LENGTH }, 200);
+});
+
+/** Replaces the agent's memory note with the owner's edited text (empty clears it). */
+agentsRoutes.put("/:id/memory", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const parsed = await readBoundedJson(c.req.raw, MAX_AGENT_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const validated = validateMemoryInput((parsed.data as { memory?: unknown } | null)?.memory);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+  const row = await c.env.DB.prepare(
+    `UPDATE agents SET memory_md = ?3, updated_at = ?4
+      WHERE user_id = ?1 AND owner_id = ?2
+      RETURNING memory_md`
+  )
+    .bind(c.req.param("id"), user.id, validated.memory, new Date().toISOString())
+    .first<{ memory_md: string }>();
+  if (!row) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+  return c.json({ memory: row.memory_md, maxLength: MAX_MEMORY_LENGTH }, 200);
 });
 
 agentsRoutes.delete("/:id", requireCsrfForCookieAuth, async (c) => {

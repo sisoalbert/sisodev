@@ -70,6 +70,8 @@ const EVENT_LABELS: Record<string, string> = {
   account_deleted: "Deleted account",
   admin_role_changed: "Role changed by admin",
   admin_sessions_revoked: "Signed out by admin",
+  admin_viewed_agent: "Agent viewed by admin",
+  admin_viewed_agent_chat: "Agent chat viewed by admin",
 };
 
 export const eventLabel = (event: string) => EVENT_LABELS[event] ?? event;

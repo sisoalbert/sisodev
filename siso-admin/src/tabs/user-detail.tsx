@@ -16,11 +16,13 @@ import {
   country,
   date,
   dateTime,
+  num,
   platformLabel,
   relative,
 } from "../format.ts";
 import { navigate } from "../router.ts";
 import { EventsTable } from "./activity.tsx";
+import { AgentDot } from "./agents.tsx";
 
 export function UserDetailPage({ id, me }: { id: string; me: Me }) {
   const { data, error, loading, reload } = useAsync(
@@ -168,6 +170,60 @@ export function UserDetailPage({ id, me }: { id: string; me: Me }) {
           <Stat label="Notifications" value={counts.notifications} />
         </div>
 
+        <Card title={`AI agents (${data.agents.length})`} className="flush">
+          {data.agents.length === 0 ? (
+            <Empty>No agents.</Empty>
+          ) : (
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th>Created</th>
+                    <th>Last message</th>
+                    <th className="num">Messages</th>
+                    <th>Reminders</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.agents.map((a) => {
+                    const open = () => navigate(`/agents/${a.userId}`);
+                    return (
+                      <tr
+                        key={a.userId}
+                        className="clickable"
+                        onClick={open}
+                        onKeyDown={(e) => e.key === "Enter" && open()}
+                        tabIndex={0}
+                      >
+                        <td>
+                          <div className="user-cell">
+                            <AgentDot color={a.color} />
+                            <div>
+                              <div className="strong">{a.name}</div>
+                              <div className="muted small">@{a.handle ?? "—"}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>{date(a.createdAt)}</td>
+                        <td>{a.lastMessageAt ? relative(a.lastMessageAt) : <span className="muted">No messages</span>}</td>
+                        <td className="num">{num(a.messages)}</td>
+                        <td>
+                          {a.scheduledReminders > 0 ? (
+                            <Badge tone="accent">{num(a.scheduledReminders)} scheduled</Badge>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
         <Card
           title={`Active sessions (${data.sessions.length})`}
           className="flush"
@@ -255,8 +311,8 @@ export function UserDetailPage({ id, me }: { id: string; me: Me }) {
         </Card>
       </div>
       <p className="muted small footnote">
-        Notes, chats and reminders are private: this page shows counts only, and
-        raw IP addresses are never shown.
+        Notes, chats between people and email reminders are private: this page shows counts only,
+        and raw IP addresses are never shown. AI agent chats open from the agent page (audited).
       </p>
     </>
   );

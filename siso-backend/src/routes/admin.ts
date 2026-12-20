@@ -7,14 +7,16 @@ import { readBoundedJson } from "../lib/validation.ts";
 import { requireAdmin, requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
+import { adminAgentsRoutes } from "./admin-agents.ts";
 
 /**
  * Admin API for the siso-admin dashboard (docs/admin.md). Every route needs a signed-in account
  * whose `users.role` is 'admin'.
  *
  * Privacy: admins see account metadata (email, username, sign-up origin, sessions, counts) but
- * never user content: no note titles or bodies, chat messages, reminder text, raw IP addresses
- * or password hashes.
+ * never user content: no note titles or bodies, chats between people, raw IP addresses or
+ * password hashes. The one exception is AI agents (routes/admin-agents.ts, `/agents`): an
+ * agent's persona, memory, reminders and its chat with its owner, with every view audited.
  */
 
 export type Role = "user" | "admin";
@@ -104,6 +106,9 @@ export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use("*", noStoreMiddleware);
 adminRoutes.use("*", requireAuth);
 adminRoutes.use("*", requireAdmin);
+
+// AI agents: their chats and run traces. Mounted after the middlewares above, so admin-only.
+adminRoutes.route("/agents", adminAgentsRoutes);
 
 /** The signed-in admin; the dashboard calls it after sign-in to check access. */
 adminRoutes.get("/me", (c) => {
@@ -291,7 +296,7 @@ adminRoutes.get("/users/:id", async (c) => {
   const db = c.env.DB;
   const nowIso = new Date().toISOString();
 
-  const [userResult, counts, sessions, devices, events] = await db.batch([
+  const [userResult, counts, sessions, devices, events, agents] = await db.batch([
     db.prepare(`SELECT ${ADMIN_USER_COLUMNS} FROM users u WHERE u.id = ?1`).bind(id),
     db
       .prepare(
@@ -319,6 +324,20 @@ adminRoutes.get("/users/:id", async (c) => {
       .prepare(
         `SELECT id, event, method, country, city, platform, network, created_at FROM audit_events
          WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 50`
+      )
+      .bind(id),
+    // The user's AI agents (names and activity only; the agent page has the content).
+    db
+      .prepare(
+        `SELECT a.user_id, a.name, u.username AS handle, a.color, a.created_at,
+                (SELECT MAX(c.last_message_at) FROM conversations c
+                  WHERE c.user_a_id = a.user_id OR c.user_b_id = a.user_id) AS last_message_at,
+                (SELECT COALESCE(SUM(c.last_message_seq), 0) FROM conversations c
+                  WHERE c.user_a_id = a.user_id OR c.user_b_id = a.user_id) AS messages,
+                (SELECT COUNT(*) FROM reminders r
+                  WHERE r.agent_user_id = a.user_id AND r.status = 'scheduled') AS scheduled_reminders
+           FROM agents a JOIN users u ON u.id = a.user_id
+          WHERE a.owner_id = ?1 ORDER BY a.created_at DESC`
       )
       .bind(id),
   ]);
@@ -374,6 +393,27 @@ adminRoutes.get("/users/:id", async (c) => {
         updatedAt: d.updated_at,
       })),
       events: (events.results as AuditRow[]).map(toAuditEvent),
+      agents: (
+        agents.results as {
+          user_id: string;
+          name: string;
+          handle: string | null;
+          color: string;
+          created_at: string;
+          last_message_at: string | null;
+          messages: number;
+          scheduled_reminders: number;
+        }[]
+      ).map((a) => ({
+        userId: a.user_id,
+        name: a.name,
+        handle: a.handle,
+        color: a.color,
+        createdAt: a.created_at,
+        lastMessageAt: a.last_message_at,
+        messages: a.messages,
+        scheduledReminders: a.scheduled_reminders,
+      })),
     },
     200
   );

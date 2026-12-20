@@ -16,9 +16,12 @@ export type AuditEvent =
   | "logout_all"
   | "password_reset"
   | "account_deleted"
-  // Admin actions, recorded on the account that was changed.
+  // Admin actions, recorded on the account that was changed or looked at.
   | "admin_role_changed"
-  | "admin_sessions_revoked";
+  | "admin_sessions_revoked"
+  // An admin opened one of the account's AI agents (persona, memory, reminders) or its chat.
+  | "admin_viewed_agent"
+  | "admin_viewed_agent_chat";
 
 export type AuthMethod = "password" | "google";
 

@@ -288,9 +288,22 @@ export default function NewChatScreen() {
                       {isBusy ? (
                         <ActivityIndicator size="small" color={theme.text} />
                       ) : managingAgents ? (
-                        <ThemedText type="smallBold" style={{ color: DANGER }}>
-                          {confirming ? 'Tap to confirm' : 'Delete'}
-                        </ThemedText>
+                        <View style={styles.manageActions}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`${agent.name}'s memory`}
+                            hitSlop={8}
+                            onPress={() =>
+                              router.push({ pathname: '/agents/memory', params: { id: agent.userId } })
+                            }>
+                            <ThemedText type="smallBold" themeColor="textSecondary">
+                              Memory
+                            </ThemedText>
+                          </Pressable>
+                          <ThemedText type="smallBold" style={{ color: DANGER }}>
+                            {confirming ? 'Tap to confirm' : 'Delete'}
+                          </ThemedText>
+                        </View>
                       ) : (
                         <Icon name="chevron-right" size={18} color={theme.textSecondary} />
                       )}
@@ -398,6 +411,11 @@ const styles = StyleSheet.create({
     marginLeft: 10,
     paddingHorizontal: 4,
     paddingVertical: 2,
+  },
+  manageActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
   },
   hint: {
     paddingHorizontal: Spacing.one,

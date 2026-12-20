@@ -3,6 +3,8 @@ import { api, ApiError, getToken, type Me, sessionExpired, setToken } from "./ap
 import { Loading } from "./components/ui.tsx";
 import { navigate, useRoute } from "./router.ts";
 import { ActivityTab } from "./tabs/activity.tsx";
+import { AgentDetailPage } from "./tabs/agent-detail.tsx";
+import { AgentsTab } from "./tabs/agents.tsx";
 import { MessagingTab } from "./tabs/messaging.tsx";
 import { OverviewTab } from "./tabs/overview.tsx";
 import { SystemTab } from "./tabs/system.tsx";
@@ -12,6 +14,7 @@ import { UsersTab } from "./tabs/users.tsx";
 const TABS = [
   { path: "/overview", label: "Overview" },
   { path: "/users", label: "Users" },
+  { path: "/agents", label: "Agents" },
   { path: "/activity", label: "Activity" },
   { path: "/messaging", label: "Messaging" },
   { path: "/system", label: "System" },
@@ -122,6 +125,8 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   let page;
   if (section === "users" && id) page = <UserDetailPage id={decodeURIComponent(id)} me={me} />;
   else if (section === "users") page = <UsersTab />;
+  else if (section === "agents" && id) page = <AgentDetailPage id={decodeURIComponent(id)} />;
+  else if (section === "agents") page = <AgentsTab />;
   else if (section === "activity") page = <ActivityTab />;
   else if (section === "messaging") page = <MessagingTab />;
   else if (section === "system") page = <SystemTab me={me} />;

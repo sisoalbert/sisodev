@@ -1,0 +1,174 @@
+/**
+ * Agent run traces and usage counters for the admin dashboard (docs/admin.md).
+ *
+ * - A trace is one agent run: every model call and tool call, with arguments, results and
+ *   timings. It is stored in the chat's own ChatRoom Durable Object (`agent_runs`), next to the
+ *   messages, so it costs no D1 writes and is deleted with the chat.
+ * - Counters are per agent, per UTC day and per metric in D1 (`agent_activity_daily`), for the
+ *   overview charts across all agents.
+ */
+
+/** Text kept per step; longer values are cut so one run stays a few KB. */
+const MAX_STEP_TEXT = 600;
+const MAX_STEP_JSON = 2000;
+/** Counter rows older than this are deleted by the hourly scheduled run. */
+export const AGENT_ACTIVITY_RETENTION_DAYS = 90;
+
+/** A JSON value (what tool arguments and results are once traced). */
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export type AgentTraceStep =
+  | {
+      kind: "model";
+      /** The model OpenRouter routed to, when the call succeeded. */
+      model: string | null;
+      ms: number;
+      ok: boolean;
+      error?: string;
+      /** Text the model wrote in this call (cut). */
+      text?: string;
+      /** Names of the tools it asked for. */
+      toolCalls?: string[];
+    }
+  | {
+      kind: "tool";
+      name: string;
+      /** The arguments as the model sent them (parsed when valid JSON, cut). */
+      args: JsonValue;
+      ok: boolean;
+      /** What the tool returned to the model (cut). */
+      result: JsonValue;
+      ms: number;
+    }
+  | { kind: "reminder"; reminderId: string; title: string };
+
+export type AgentRunTrigger = "reply" | "reminder";
+export type AgentRunOutcome = "ok" | "fallback" | "rate_limited" | "not_configured" | "error";
+
+export type AgentRun = {
+  id: string;
+  trigger: AgentRunTrigger;
+  startedAt: string;
+  durationMs: number;
+  /** The newest owner message this run answered. */
+  answeredSeq: number | null;
+  /** The agent message the run posted. */
+  replySeq: number | null;
+  outcome: AgentRunOutcome;
+  error: string | null;
+  modelCalls: number;
+  toolCalls: number;
+  steps: AgentTraceStep[];
+};
+
+/** An AgentRun as a Durable Object returns it over RPC: steps stay the stored JSON text. */
+export type StoredAgentRun = Omit<AgentRun, "steps"> & { stepsJson: string };
+
+/** The steps of a stored run; bad JSON gives an empty list. */
+export function parseRunSteps(stepsJson: string): AgentTraceStep[] {
+  try {
+    const parsed: unknown = JSON.parse(stepsJson);
+    return Array.isArray(parsed) ? (parsed as AgentTraceStep[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function cutText(value: string, max = MAX_STEP_TEXT): string {
+  return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
+/** A JSON-safe copy of `value` that is at most MAX_STEP_JSON characters when serialised. */
+export function cutJson(value: unknown): JsonValue {
+  let text: string;
+  try {
+    text = JSON.stringify(value) ?? "null";
+  } catch {
+    return "[unserialisable]";
+  }
+  if (text.length <= MAX_STEP_JSON) {
+    // Round-tripped, so the result is plain JSON (no undefined, functions or class instances).
+    return JSON.parse(text) as JsonValue;
+  }
+  return { truncated: true, preview: `${text.slice(0, MAX_STEP_JSON)}…` };
+}
+
+/** Parsed tool arguments when they are JSON, else the raw (cut) string. */
+export function traceArgs(raw: string): JsonValue {
+  try {
+    return cutJson(raw ? JSON.parse(raw) : {});
+  } catch {
+    return cutText(raw);
+  }
+}
+
+/** The counter increments one run adds. */
+export function runMetrics(run: Pick<AgentRun, "trigger" | "outcome" | "steps">): Record<string, number> {
+  const metrics: Record<string, number> = {};
+  const bump = (key: string, by = 1) => {
+    metrics[key] = (metrics[key] ?? 0) + by;
+  };
+  if (run.trigger === "reminder") {
+    bump("reminder_posted");
+    return metrics;
+  }
+  bump("run");
+  if (run.outcome !== "ok") {
+    bump("fallback");
+  }
+  for (const step of run.steps) {
+    if (step.kind === "model") {
+      bump("model_call");
+    } else if (step.kind === "tool") {
+      bump("tool_call");
+      bump(`tool:${step.name}`);
+      if (!step.ok) {
+        bump("tool_error");
+      }
+    }
+  }
+  return metrics;
+}
+
+/** Adds one run's counters to today's D1 rows. Best-effort: never throws. */
+export async function recordAgentActivity(
+  db: D1Database,
+  agentUserId: string,
+  metrics: Record<string, number>,
+  now: Date
+): Promise<void> {
+  const entries = Object.entries(metrics).filter(([, count]) => count > 0);
+  if (entries.length === 0) {
+    return;
+  }
+  const day = now.toISOString().slice(0, 10);
+  try {
+    await db.batch(
+      entries.map(([metric, count]) =>
+        db
+          .prepare(
+            `INSERT INTO agent_activity_daily (day, agent_user_id, metric, count)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (day, agent_user_id, metric) DO UPDATE SET count = count + excluded.count`
+          )
+          .bind(day, agentUserId, metric.slice(0, 60), count)
+      )
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "agent_activity_write_failed",
+        message: error instanceof Error ? error.message : "unknown_error",
+      })
+    );
+  }
+}
+
+/** Deletes counter rows past the retention window; returns how many went. */
+export async function pruneAgentActivity(db: D1Database, now: Date): Promise<number> {
+  const cutoff = new Date(now.getTime() - AGENT_ACTIVITY_RETENTION_DAYS * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const result = await db.prepare("DELETE FROM agent_activity_daily WHERE day < ?1").bind(cutoff).run();
+  return result.meta.changes ?? 0;
+}

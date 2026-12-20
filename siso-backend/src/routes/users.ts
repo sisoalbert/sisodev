@@ -2,9 +2,10 @@ import { type Context, Hono } from "hono";
 import { avatarUrl } from "../lib/avatars.ts";
 import { nextLexPrefix, type PeerUser } from "../lib/chats.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
-import { MAX_EMAIL_LENGTH, MAX_USERNAME_LENGTH } from "../lib/validation.ts";
+import { isValidTimeZone } from "../lib/timezones.ts";
+import { MAX_EMAIL_LENGTH, MAX_USERNAME_LENGTH, readBoundedJson } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
-import { noStoreMiddleware } from "../middleware/security.ts";
+import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
 
 const MIN_USERNAME_SEARCH_LENGTH = 2;
@@ -118,4 +119,26 @@ usersRoutes.get("/search", async (c) => {
     { users: results.map((row) => toPeerUser(row, c.env.ASSETS_BASE_URL)) },
     200
   );
+});
+
+/**
+ * Saves the device's IANA time zone, which agents use to schedule reminders in local time. The app
+ * sends it on every start; the conditional UPDATE writes no row when it has not changed (D1 budget).
+ */
+usersRoutes.put("/me/timezone", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const timezone = (parsed.data as { timezone?: unknown } | null)?.timezone;
+  if (!isValidTimeZone(timezone)) {
+    return c.json({ error: "timezone must be an IANA time zone, e.g. Africa/Johannesburg" }, 400);
+  }
+  await c.env.DB.prepare(
+    "UPDATE users SET timezone = ?2 WHERE id = ?1 AND timezone IS NOT ?2"
+  )
+    .bind(user.id, timezone)
+    .run();
+  return c.json({ timezone }, 200);
 });

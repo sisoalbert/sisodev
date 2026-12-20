@@ -35,12 +35,45 @@ type OpenRouterChatResponse = {
     message?: {
       content?: unknown;
       reasoning?: unknown;
+      tool_calls?: unknown;
     };
   }>;
 };
 
+/** A function call the model asked for (OpenAI-compatible shape). */
+export type AgentToolCall = {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+};
+
+/** Keeps only well-formed function calls; anything else is dropped. */
+function parseToolCalls(value: unknown): AgentToolCall[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const calls: AgentToolCall[] = [];
+  value.forEach((item, index) => {
+    const fn = (item as { function?: { name?: unknown; arguments?: unknown } } | null)?.function;
+    if (!fn || typeof fn.name !== "string" || fn.name === "") {
+      return;
+    }
+    const id = (item as { id?: unknown }).id;
+    calls.push({
+      id: typeof id === "string" && id !== "" ? id : `call_${index}`,
+      type: "function",
+      function: {
+        name: fn.name,
+        arguments:
+          typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {}),
+      },
+    });
+  });
+  return calls;
+}
+
 type AttemptResult =
-  | { ok: true; text: string; model: string }
+  | { ok: true; text: string; model: string; toolCalls: AgentToolCall[] }
   | { ok: false; status: 429 | 502; error: string; retryable: boolean };
 
 /** User-facing errors for one kind of request. */
@@ -163,10 +196,12 @@ async function attemptChat(
     typeof data.model === "string" && data.model.trim() ? data.model.trim() : OPENROUTER_FREE_MODEL;
   const rawContent = choice?.message?.content;
   const text = typeof rawContent === "string" ? rawContent.trim() : "";
+  const toolCalls = parseToolCalls(choice?.message?.tool_calls);
   // OpenRouter can report a provider failure inside a 200 response.
   const upstreamError = data.error ?? choice?.error;
 
-  if (upstreamError || !text) {
+  // A response that only calls tools has no text, and that is a valid answer.
+  if (upstreamError || (!text && toolCalls.length === 0)) {
     // Metadata only: never log the note or the model's output.
     logError(upstreamError ? "openrouter_upstream_error" : "openrouter_empty_summary", {
       attempt,
@@ -187,7 +222,7 @@ async function attemptChat(
     };
   }
 
-  return { ok: true, text, model };
+  return { ok: true, text, model, toolCalls };
 }
 
 /** Sends one chat completion, retrying once when the routed model fails or returns nothing. */
@@ -266,17 +301,6 @@ export async function transcribeHandwritingWithOpenRouter(
 
 export type AgentChatTurn = { role: "user" | "assistant"; content: string };
 
-export type AgentReplyParams = ClientParams & {
-  /** The agent's system prompt (lib/agents.ts `buildAgentSystemPrompt`). */
-  system: string;
-  /** The conversation so far, oldest first; it should end with the user's latest message. */
-  history: AgentChatTurn[];
-};
-
-export type AgentReplyResult =
-  | { ok: true; text: string; model: string }
-  | { ok: false; status: 429 | 502; error: string };
-
 const AGENT_ERRORS: ErrorLabels = {
   failed: "Could not get a reply right now",
   empty: "AI provider returned an empty reply",
@@ -285,18 +309,38 @@ const AGENT_ERRORS: ErrorLabels = {
 /** Keeps a reply well inside what one chat message can hold. */
 const AGENT_MAX_TOKENS = 1000;
 
-/** One chat reply from an agent through OpenRouter's Free Models Router. */
-export async function replyAsAgentWithOpenRouter(
-  params: AgentReplyParams
-): Promise<AgentReplyResult> {
+/** A tool the model may call (OpenAI-compatible JSON schema). */
+export type AgentToolSpec = {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+};
+
+/** A message in a tool-using conversation. */
+export type AgentToolMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string; tool_calls?: AgentToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export type AgentCompletionResult =
+  | { ok: true; text: string; toolCalls: AgentToolCall[]; model: string }
+  | { ok: false; status: 429 | 502; error: string };
+
+/**
+ * One step of an agent's reply with tools. `openrouter/free` only routes a request that carries
+ * tools to a free model that supports tool calling. The answer is either text, tool calls, or both.
+ */
+export async function agentCompletionWithOpenRouter(
+  params: ClientParams & { messages: AgentToolMessage[]; tools: AgentToolSpec[] }
+): Promise<AgentCompletionResult> {
   const body = JSON.stringify({
     model: OPENROUTER_FREE_MODEL,
     max_tokens: AGENT_MAX_TOKENS,
-    messages: [{ role: "system", content: params.system }, ...params.history],
+    messages: params.messages,
+    tools: params.tools,
   });
   const result = await chat(params, body, AGENT_ERRORS);
   if (result.ok) {
-    return { ok: true, text: result.text, model: result.model };
+    return { ok: true, text: result.text, toolCalls: result.toolCalls, model: result.model };
   }
   return { ok: false, status: result.status, error: result.error };
 }

@@ -1,4 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import { listAgentReminders, PROMPT_REMINDER_LIMIT, runAgentTurn } from "../lib/agent-tools.ts";
+import {
+  type AgentRun,
+  recordAgentActivity,
+  runMetrics,
+  type StoredAgentRun,
+} from "../lib/agent-trace.ts";
 import { buildAgentSystemPrompt, loadAgentPersona } from "../lib/agents.ts";
 import {
   type ChatMessage,
@@ -15,8 +22,10 @@ import {
   markNotificationGroupRead,
   notifyUser,
 } from "../lib/notifications.ts";
-import { type AgentChatTurn, replyAsAgentWithOpenRouter } from "../lib/openrouter.ts";
+import type { AgentChatTurn } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
+import { REMINDER_TEXT_PREFIX } from "../lib/reminders.ts";
+import { DEFAULT_TIME_ZONE } from "../lib/timezones.ts";
 import {
   MAX_CHAT_BODY_BYTES,
   MAX_CHAT_MESSAGE_LENGTH,
@@ -31,6 +40,8 @@ const SEND_RATE_LIMIT_COUNT = 30;
 const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
 /** How many recent messages an agent sees when it answers. */
 const AGENT_HISTORY_LIMIT = 20;
+/** Agent run traces kept per room (oldest dropped first). */
+const AGENT_RUN_LIMIT = 300;
 
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
 const AGENT_RATE_LIMITED_REPLY =
@@ -95,6 +106,36 @@ export type MarkReadResult =
       status: 400 | 403;
       error: string;
     };
+
+type AgentRunRow = {
+  id: string;
+  trigger: string;
+  started_at: string;
+  duration_ms: number;
+  answered_seq: number | null;
+  reply_seq: number | null;
+  outcome: string;
+  error: string | null;
+  model_calls: number;
+  tool_calls: number;
+  steps: string;
+};
+
+function mapAgentRunRow(row: AgentRunRow): StoredAgentRun {
+  return {
+    id: row.id,
+    trigger: row.trigger as AgentRun["trigger"],
+    startedAt: row.started_at,
+    durationMs: row.duration_ms,
+    answeredSeq: row.answered_seq,
+    replySeq: row.reply_seq,
+    outcome: row.outcome as AgentRun["outcome"],
+    error: row.error,
+    modelCalls: row.model_calls,
+    toolCalls: row.tool_calls,
+    stepsJson: row.steps,
+  };
+}
 
 function mapMessageRow(row: MessageRow): ChatMessage {
   return {
@@ -165,6 +206,23 @@ export class ChatRoom extends DurableObject<AppBindings> {
           id INTEGER PRIMARY KEY CHECK (id = 1),
           after_seq INTEGER NOT NULL
         );
+        -- Traces of the agent's runs (model and tool calls) for the admin dashboard; the newest
+        -- AGENT_RUN_LIMIT are kept. 'steps' is JSON (lib/agent-trace.ts AgentTraceStep[]).
+        CREATE TABLE IF NOT EXISTS agent_runs (
+          id TEXT PRIMARY KEY,
+          trigger TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          duration_ms INTEGER NOT NULL,
+          answered_seq INTEGER,
+          reply_seq INTEGER,
+          outcome TEXT NOT NULL,
+          error TEXT,
+          model_calls INTEGER NOT NULL DEFAULT 0,
+          tool_calls INTEGER NOT NULL DEFAULT 0,
+          steps TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_reply ON agent_runs(reply_seq);
       `);
     });
   }
@@ -387,8 +445,23 @@ export class ChatRoom extends DurableObject<AppBindings> {
     if (!meta) {
       return;
     }
+    // The run is traced for the admin dashboard whatever happens (lib/agent-trace.ts).
+    const startedAt = new Date();
+    const run: Omit<AgentRun, "durationMs" | "replySeq"> = {
+      id: crypto.randomUUID(),
+      trigger: "reply",
+      startedAt: startedAt.toISOString(),
+      answeredSeq: pending.after_seq,
+      outcome: "ok",
+      error: null,
+      modelCalls: 0,
+      toolCalls: 0,
+      steps: [],
+    };
+    let agentId: string | null = null;
+    let replySeq: number | null = null;
     try {
-      const agentId = await this.getAgentUserId(meta);
+      agentId = await this.getAgentUserId(meta);
       const persona = agentId ? await loadAgentPersona(this.env.DB, agentId) : null;
       if (!agentId || !persona) {
         return;
@@ -404,33 +477,206 @@ export class ChatRoom extends DurableObject<AppBindings> {
         RATE_LIMITS.agentReplyUser.windowSeconds
       );
       if (!rate.allowed) {
-        await this.sendMessage({ senderId: agentId, text: AGENT_RATE_LIMITED_REPLY });
+        run.outcome = "rate_limited";
+        const sent = await this.sendMessage({ senderId: agentId, text: AGENT_RATE_LIMITED_REPLY });
+        replySeq = sent.ok ? sent.message.seq : null;
         return;
       }
 
       const apiKey = this.env.OPENROUTER_API_KEY?.trim();
       let text = AGENT_FALLBACK_REPLY;
       if (apiKey) {
-        const result = await replyAsAgentWithOpenRouter({
+        // Who the tools act for comes from the room, never from the model.
+        const now = new Date();
+        const toolContext = {
+          db: this.env.DB,
+          ownerId: persona.ownerId,
+          agentUserId: agentId,
+          conversationId: meta.conversation_id,
+          timeZone: persona.ownerTimeZone ?? DEFAULT_TIME_ZONE,
+          now,
+        };
+        const reminders = await listAgentReminders(toolContext, PROMPT_REMINDER_LIMIT);
+        const result = await runAgentTurn({
           apiKey,
-          system: buildAgentSystemPrompt(persona),
+          system: buildAgentSystemPrompt(persona, {
+            now,
+            timeZone: toolContext.timeZone,
+            reminders,
+          }),
           history: this.recentTurnsForAgent(agentId),
+          ctx: toolContext,
         });
-        if (result.ok) {
+        run.steps = result.steps;
+        run.modelCalls = result.modelCalls;
+        run.toolCalls = result.toolCalls;
+        if (result.ok && result.text) {
           text = result.text.slice(0, MAX_CHAT_MESSAGE_LENGTH);
+        } else {
+          run.outcome = "fallback";
+          run.error = result.ok ? "empty reply" : result.error;
         }
       } else {
+        run.outcome = "not_configured";
+        run.error = "OPENROUTER_API_KEY is not set";
         console.error(JSON.stringify({ event: "chat_agent_not_configured" }));
       }
-      await this.sendMessage({ senderId: agentId, text });
+      const sent = await this.sendMessage({ senderId: agentId, text });
+      replySeq = sent.ok ? sent.message.seq : null;
     } catch (error) {
+      run.outcome = "error";
+      run.error = error instanceof Error ? error.message : "unknown_error";
       console.error(
         JSON.stringify({
           event: "chat_agent_reply_failed",
           message: error instanceof Error ? error.message : "unknown_error",
         })
       );
+    } finally {
+      if (agentId) {
+        this.saveAgentRun(agentId, { ...run, replySeq, durationMs: Date.now() - startedAt.getTime() });
+      }
     }
+  }
+
+  /**
+   * Keeps the run's trace in this room (the newest AGENT_RUN_LIMIT) and adds its counters to D1
+   * in the background. Never throws.
+   */
+  private saveAgentRun(agentUserId: string, run: AgentRun): void {
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO agent_runs (id, trigger, started_at, duration_ms, answered_seq, reply_seq,
+                                 outcome, error, model_calls, tool_calls, steps)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run.id,
+        run.trigger,
+        run.startedAt,
+        run.durationMs,
+        run.answeredSeq,
+        run.replySeq,
+        run.outcome,
+        run.error ? run.error.slice(0, 300) : null,
+        run.modelCalls,
+        run.toolCalls,
+        JSON.stringify(run.steps)
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM agent_runs WHERE id NOT IN
+           (SELECT id FROM agent_runs ORDER BY started_at DESC LIMIT ?)`,
+        AGENT_RUN_LIMIT
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "agent_run_save_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+    this.ctx.waitUntil(
+      recordAgentActivity(this.env.DB, agentUserId, runMetrics(run), new Date(run.startedAt))
+    );
+  }
+
+  /**
+   * All-time numbers for an agent chat, from the message log itself (so they include everything
+   * sent before run tracing existed), for the admin dashboard. Read-only.
+   */
+  async getAgentSummary(input: { agentUserId: string; sinceDay: string }): Promise<{
+    ownerMessages: number;
+    agentMessages: number;
+    reminderPosts: number;
+    firstMessageAt: string | null;
+    lastMessageAt: string | null;
+    byDay: { day: string; owner: number; agent: number }[];
+    tracedRuns: number;
+    firstTracedAt: string | null;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const totals = sql
+      .exec<{
+        owner_messages: number;
+        agent_messages: number;
+        reminder_posts: number;
+        first_at: string | null;
+        last_at: string | null;
+      }>(
+        `SELECT COALESCE(SUM(sender_id != ?1), 0) AS owner_messages,
+                COALESCE(SUM(sender_id = ?1), 0) AS agent_messages,
+                COALESCE(SUM(sender_id = ?1 AND text LIKE ?2), 0) AS reminder_posts,
+                MIN(created_at) AS first_at, MAX(created_at) AS last_at
+           FROM messages`,
+        input.agentUserId,
+        `${REMINDER_TEXT_PREFIX}%`
+      )
+      .one();
+    const byDay = sql
+      .exec<{ day: string; owner: number; agent: number }>(
+        `SELECT substr(created_at, 1, 10) AS day,
+                SUM(sender_id != ?1) AS owner, SUM(sender_id = ?1) AS agent
+           FROM messages WHERE created_at >= ?2 GROUP BY day ORDER BY day`,
+        input.agentUserId,
+        input.sinceDay
+      )
+      .toArray();
+    const runs = sql
+      .exec<{ runs: number; first_at: string | null }>(
+        "SELECT COUNT(*) AS runs, MIN(started_at) AS first_at FROM agent_runs"
+      )
+      .one();
+    return {
+      ownerMessages: totals.owner_messages,
+      agentMessages: totals.agent_messages,
+      reminderPosts: totals.reminder_posts,
+      firstMessageAt: totals.first_at,
+      lastMessageAt: totals.last_at,
+      byDay,
+      tracedRuns: runs.runs,
+      firstTracedAt: runs.first_at,
+    };
+  }
+
+  /**
+   * A page of this agent chat for the admin dashboard: messages newest first (like getMessages)
+   * plus the traces of the agent runs that answered or posted them. Read-only.
+   */
+  async getAgentThread(input: { beforeSeq?: number; limit?: number }): Promise<{
+    messages: ChatMessage[];
+    runs: StoredAgentRun[];
+    hasMore: boolean;
+  }> {
+    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? DEFAULT_PAGE_LIMIT)), MAX_PAGE_LIMIT);
+    const rows = this.ctx.storage.sql
+      .exec<MessageRow>(
+        `SELECT seq, id, client_id, sender_id, text, created_at FROM messages
+          WHERE seq < ? ORDER BY seq DESC LIMIT ?`,
+        input.beforeSeq ?? Number.MAX_SAFE_INTEGER,
+        limit + 1
+      )
+      .toArray();
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    if (page.length === 0) {
+      return { messages: [], runs: [], hasMore: false };
+    }
+    const newest = page[0];
+    const oldest = page[page.length - 1];
+    // Runs that produced a message on this page, plus runs that produced none (failed before
+    // posting) and started within the page's time span.
+    const runRows = this.ctx.storage.sql
+      .exec<AgentRunRow>(
+        `SELECT * FROM agent_runs
+          WHERE (reply_seq BETWEEN ? AND ?)
+             OR (reply_seq IS NULL AND started_at BETWEEN ? AND ?)
+          ORDER BY started_at`,
+        oldest.seq,
+        newest.seq,
+        oldest.created_at,
+        hasMore ? newest.created_at : "9999"
+      )
+      .toArray();
+    return { messages: page.map(mapMessageRow), runs: runRows.map(mapAgentRunRow), hasMore };
   }
 
   /**
@@ -739,6 +985,40 @@ export class ChatRoom extends DurableObject<AppBindings> {
       myReadSeq: outcome.myReadSeq,
       peerReadSeq: outcome.peerReadSeq,
     };
+  }
+
+  /**
+   * Posts a message as this room's agent without a model call (used by the reminders cron). Only
+   * the agent that belongs to this room can post; the owner is pushed like for any agent message.
+   */
+  async postAgentMessage(input: {
+    agentUserId: string;
+    text: string;
+    /** The reminder being delivered, for the admin trace. */
+    reminder?: { id: string; title: string };
+  }): Promise<SendMessageResult> {
+    const meta = this.getMeta();
+    if (!meta || (await this.getAgentUserId(meta)) !== input.agentUserId) {
+      return { ok: false, status: 403, code: "forbidden", error: "Not this room's agent" };
+    }
+    const started = Date.now();
+    const result = await this.sendMessage({ senderId: input.agentUserId, text: input.text });
+    if (input.reminder) {
+      this.saveAgentRun(input.agentUserId, {
+        id: crypto.randomUUID(),
+        trigger: "reminder",
+        startedAt: new Date(started).toISOString(),
+        durationMs: Date.now() - started,
+        answeredSeq: null,
+        replySeq: result.ok ? result.message.seq : null,
+        outcome: result.ok ? "ok" : "error",
+        error: result.ok ? null : result.error,
+        modelCalls: 0,
+        toolCalls: 0,
+        steps: [{ kind: "reminder", reminderId: input.reminder.id, title: input.reminder.title }],
+      });
+    }
+    return result;
   }
 
   async markRead(input: {

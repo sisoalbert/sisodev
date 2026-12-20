@@ -14,6 +14,7 @@ import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
 import { useChatInbox } from '@/hooks/use-chat-inbox';
 import { usePushNotifications } from '@/hooks/use-push-notifications';
+import { useSyncTimeZone } from '@/hooks/use-sync-time-zone';
 import { startUploadSync } from '@/lib/asset-sync';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
@@ -39,6 +40,7 @@ function RootNavigator() {
 
   useChatInbox();
   usePushNotifications();
+  useSyncTimeZone(session);
 
   // Uploads queued for note photos run for as long as someone is signed in, whichever screen is
   // open, so a photo is never lost by leaving the note it was added to.
@@ -84,6 +86,7 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="agents/create" />
+        <Stack.Screen name="agents/memory" />
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="automations/create" />
