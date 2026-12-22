@@ -18,23 +18,9 @@ import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
-import { formatReminderTime } from '@/lib/reminder-format';
+import { describeReminder } from '@/lib/reminder-format';
 import type { Reminder } from '@/lib/reminders-api';
 import { useRemindersStore } from '@/store/reminders-store';
-
-function describeReminder(reminder: Reminder): string {
-  const when = formatReminderTime(new Date(reminder.remindAt));
-  switch (reminder.status) {
-    case 'scheduled':
-      return reminder.repeat === 'none' ? when : `Next: ${when}`;
-    case 'sent': {
-      const verb = reminder.delivery === 'chat' ? 'Posted' : 'Sent';
-      return `${verb} ${formatReminderTime(new Date(reminder.lastSentAt ?? reminder.remindAt))}`;
-    }
-    case 'failed':
-      return `Could not be sent (${when})`;
-  }
-}
 
 export default function AutomationsScreen() {
   const theme = useTheme();
@@ -92,10 +78,11 @@ export default function AutomationsScreen() {
           { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
         ]}>
         <Pressable
-          accessibilityRole={chatId ? 'button' : undefined}
-          accessibilityHint={chatId ? 'Opens the chat this reminder is posted in' : undefined}
-          disabled={!chatId}
-          onPress={() => chatId && router.push({ pathname: '/chat/[id]', params: { id: chatId } })}
+          accessibilityRole="button"
+          accessibilityHint="Opens the reminder's details"
+          onPress={() =>
+            router.push({ pathname: '/automations/[id]', params: { id: reminder.id } })
+          }
           style={({ pressed }) => [styles.reminderMain, pressed && styles.pressed]}>
           {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
           <View style={styles.reminderText}>

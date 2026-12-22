@@ -83,7 +83,7 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 ## Client
 
 - `siso-client/src/app/(tabs)/automations.tsx` (the Automations tab, `/automations`): an
-  "Upcoming" and a "Done" list with delete, a + button that opens the create page, and a prompt
+  "Upcoming" and a "Done" list with delete (tap a reminder for its details), a + button that opens the create page, and a prompt
   to verify the email first when the account is not verified.
 - `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
   signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,
@@ -91,6 +91,17 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
   store, plays the happy creature animation (`docs/creature-animations.md`) and goes back to the
   list when it ends or on Done. Presets avoid adding a native date-picker module, so no
   dev-build rebuild is needed.
+
+- `siso-client/src/app/automations/[id]/index.tsx` (`/automations/<id>`, opened by tapping a
+  reminder in the list): status and time, repeat, how it is delivered (a chat reminder links to
+  its agent's chat), when it was created, plus Edit and a two-tap Delete.
+- `siso-client/src/app/automations/[id]/edit.tsx` (`/automations/<id>/edit`): name, notes, time and
+  repeat. It sends only the changed fields, so keeping the time never reschedules anything; a
+  finished reminder needs a new time to run again.
+
+Create and edit share `components/reminder-form.tsx`. Both `[id]` pages read the reminder from the
+store with `hooks/use-reminder.ts`, which loads the list when the page is opened from a link
+(`components/reminder-missing.tsx` covers loading, errors and deleted reminders).
 
 Data goes through `lib/reminders-api.ts` and the `useRemindersStore` Zustand store (reset on
 sign-out in `_layout.tsx`).

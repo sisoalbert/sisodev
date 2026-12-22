@@ -90,6 +90,8 @@ function RootNavigator() {
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="automations/create" />
+        <Stack.Screen name="automations/[id]/index" />
+        <Stack.Screen name="automations/[id]/edit" />
         <Stack.Screen name="verify-email" />
         <Stack.Screen name="profile/details" options={{ presentation: 'modal' }} />
         <Stack.Screen name="profile/edit" />

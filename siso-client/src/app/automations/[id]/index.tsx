@@ -1,0 +1,141 @@
+import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { useState } from 'react';
+import { ActivityIndicator, StyleSheet } from 'react-native';
+
+import { AgentAvatar } from '@/components/agent-avatar';
+import { ReminderMissing } from '@/components/reminder-missing';
+import { DANGER, Group, Row, SubPage, TINTS } from '@/components/settings-ui';
+import { ThemedText } from '@/components/themed-text';
+import { useSession } from '@/context/session';
+import { useReminder } from '@/hooks/use-reminder';
+import { describeReminder, formatReminderTime } from '@/lib/reminder-format';
+import type { ReminderRepeat } from '@/lib/reminders-api';
+import { useRemindersStore } from '@/store/reminders-store';
+
+const REPEAT_LABEL: Record<ReminderRepeat, string> = {
+  none: 'Does not repeat',
+  daily: 'Every day',
+  weekly: 'Every week',
+};
+
+const STATUS_LABEL = { scheduled: 'Scheduled', sent: 'Done', failed: 'Failed' } as const;
+
+/** One reminder (`/automations/<id>`): when and how it is sent, with edit and delete. */
+export default function ReminderDetailsScreen() {
+  const navigation = useNavigation();
+  const { session, user } = useSession();
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const current = useReminder(id);
+  const remove = useRemindersStore((state) => state.remove);
+
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  /** Kept while deleting, so the page does not turn into "no longer exists" as it slides away. */
+  const [deleting, setDeleting] = useState<typeof current>(undefined);
+  const [error, setError] = useState<string | null>(null);
+
+  const reminder = current ?? deleting;
+  if (!reminder) return <ReminderMissing />;
+
+  const isDeleting = deleting !== undefined;
+  const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
+  const agent = reminder.agent ?? null;
+
+  const handleDelete = async () => {
+    if (!session || isDeleting) return;
+    if (!confirmingDelete) {
+      setConfirmingDelete(true);
+      return;
+    }
+    setDeleting(reminder);
+    setError(null);
+    try {
+      await remove(session, reminder.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete the reminder');
+      setDeleting(undefined);
+      setConfirmingDelete(false);
+      return;
+    }
+    // Another screen (e.g. a tapped notification) may have opened on top meanwhile. `dismissTo`
+    // also lands on the right page when this one was opened from a link or refreshed.
+    if (navigation.isFocused()) router.dismissTo('/automations');
+  };
+
+  return (
+    <SubPage title={reminder.title} subtitle={reminder.notes || undefined} backHref="/automations">
+      <Group>
+        <Row
+          icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
+          tint={reminder.status === 'failed' ? TINTS.red : TINTS.blue}
+          title={STATUS_LABEL[reminder.status]}
+          subtitle={describeReminder(reminder)}
+        />
+        <Row
+          icon={{ ios: 'repeat', android: 'repeat', web: 'repeat' }}
+          tint={TINTS.violet}
+          title="Repeat"
+          subtitle={REPEAT_LABEL[reminder.repeat]}
+        />
+        {chatId ? (
+          <Row
+            icon={{ ios: 'bubble.left', android: 'chat', web: 'chat' }}
+            tint={TINTS.green}
+            title={`Posted by ${agent?.name ?? 'your agent'}`}
+            subtitle="Open the chat"
+            trailing={
+              agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : undefined
+            }
+            onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chatId } })}
+          />
+        ) : (
+          <Row
+            icon={{ ios: 'envelope', android: 'mail', web: 'mail' }}
+            tint={TINTS.green}
+            title="Emailed to you"
+            subtitle={user?.email}
+          />
+        )}
+        <Row
+          icon={{ ios: 'calendar', android: 'calendar_today', web: 'calendar_today' }}
+          title="Created"
+          subtitle={formatReminderTime(new Date(reminder.createdAt))}
+        />
+      </Group>
+
+      {error ? (
+        <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
+          {error}
+        </ThemedText>
+      ) : null}
+
+      <Group>
+        <Row
+          icon={{ ios: 'pencil', android: 'edit', web: 'edit' }}
+          tint={TINTS.amber}
+          title="Edit"
+          subtitle="Name, notes, time and repeat"
+          disabled={isDeleting}
+          onPress={() => {
+            setConfirmingDelete(false);
+            router.push({ pathname: '/automations/[id]/edit', params: { id: reminder.id } });
+          }}
+        />
+        <Row
+          icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
+          title={confirmingDelete ? 'Tap again to delete' : 'Delete'}
+          subtitle={confirmingDelete ? 'This cannot be undone' : undefined}
+          destructive
+          disabled={isDeleting}
+          trailing={isDeleting ? <ActivityIndicator size="small" color={DANGER} /> : null}
+          onPress={handleDelete}
+        />
+      </Group>
+    </SubPage>
+  );
+}
+
+const styles = StyleSheet.create({
+  errorText: {
+    color: DANGER,
+  },
+});

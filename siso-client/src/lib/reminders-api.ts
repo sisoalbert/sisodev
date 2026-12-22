@@ -2,6 +2,7 @@ import { AuthApiError, authFetch, parseErrorMessage } from '@/lib/auth-api';
 import type { AgentColor } from '@/lib/frog';
 
 export const MAX_REMINDER_TITLE_LENGTH = 120;
+export const MAX_REMINDER_NOTES_LENGTH = 1000;
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekly';
 export type ReminderStatus = 'scheduled' | 'sent' | 'failed';
@@ -60,6 +61,22 @@ export async function createReminder(token: string, input: ReminderInput): Promi
   const response = await expectOk(
     await authFetch('/api/v1/reminders', {
       method: 'POST',
+      headers: authHeaders(token, true),
+      body: JSON.stringify(input),
+    })
+  );
+  return ((await response.json()) as { reminder: Reminder }).reminder;
+}
+
+/** Changes only the given fields. A new `remindAt` also schedules a finished reminder again. */
+export async function updateReminder(
+  token: string,
+  id: string,
+  input: ReminderInput
+): Promise<Reminder> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/reminders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       headers: authHeaders(token, true),
       body: JSON.stringify(input),
     })
