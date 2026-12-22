@@ -6,7 +6,13 @@ import {
   runMetrics,
   type StoredAgentRun,
 } from "../lib/agent-trace.ts";
-import { AGENT_HISTORY_LIMIT, buildAgentSystemPrompt, loadAgentPersona } from "../lib/agents.ts";
+import {
+  AGENT_HISTORY_LIMIT,
+  buildAgentSystemPrompt,
+  loadAgentPersona,
+  stampOwnerMessage,
+  stripMessageStamp,
+} from "../lib/agents.ts";
 import {
   type ChatMessage,
   type ConversationSnapshot,
@@ -414,18 +420,19 @@ export class ChatRoom extends DurableObject<AppBindings> {
     await this.ctx.storage.setAlarm(Date.now());
   }
 
-  private recentTurnsForAgent(agentUserId: string): AgentChatTurn[] {
+  private recentTurnsForAgent(agentUserId: string, timeZone: string): AgentChatTurn[] {
     const rows = this.ctx.storage.sql
-      .exec<{ sender_id: string; text: string }>(
-        "SELECT sender_id, text FROM messages ORDER BY seq DESC LIMIT ?",
+      .exec<{ sender_id: string; text: string; created_at: string }>(
+        "SELECT sender_id, text, created_at FROM messages ORDER BY seq DESC LIMIT ?",
         AGENT_HISTORY_LIMIT
       )
       .toArray()
       .reverse();
-    return rows.map((row) => ({
-      role: row.sender_id === agentUserId ? "assistant" : "user",
-      content: row.text,
-    }));
+    return rows.map((row) =>
+      row.sender_id === agentUserId
+        ? { role: "assistant", content: row.text }
+        : { role: "user", content: stampOwnerMessage(row.text, row.created_at, timeZone) }
+    );
   }
 
   /** Answers the newest message(s) to the agent. Never throws: a failure becomes a short apology. */
@@ -502,14 +509,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
             timeZone: toolContext.timeZone,
             reminders,
           }),
-          history: this.recentTurnsForAgent(agentId),
+          history: this.recentTurnsForAgent(agentId, toolContext.timeZone),
           ctx: toolContext,
         });
         run.steps = result.steps;
         run.modelCalls = result.modelCalls;
         run.toolCalls = result.toolCalls;
-        if (result.ok && result.text) {
-          text = result.text.slice(0, MAX_CHAT_MESSAGE_LENGTH);
+        const reply = result.ok ? stripMessageStamp(result.text) : "";
+        if (reply) {
+          text = reply.slice(0, MAX_CHAT_MESSAGE_LENGTH);
         } else {
           run.outcome = "fallback";
           run.error = result.ok ? "empty reply" : result.error;

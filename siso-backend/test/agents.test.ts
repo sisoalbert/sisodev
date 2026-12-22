@@ -249,7 +249,9 @@ describe("agents", () => {
     expect(system.content).toContain("Research Assistant");
     expect(system.content).toContain("Summarizes articles");
     expect(system.content).toContain("Always answer in one sentence.");
-    expect(turns).toEqual([{ role: "user", content: "What is a frog?" }]);
+    // Owner messages carry the time they were sent, so an old "today" is not taken as today.
+    const stamped = (text: string) => expect.stringMatching(new RegExp(`^\\[Sent [^\\]]+\\] ${text}$`));
+    expect(turns).toEqual([{ role: "user", content: stamped("What is a frog\\?") }]);
 
     const messages = await messagesOf(owner.token, conversation.id);
     expect(messages.map((m) => [m.senderId, m.text])).toEqual([
@@ -269,9 +271,9 @@ describe("agents", () => {
     await api(`${CHATS}/${conversation.id}/messages`, owner.token, "POST", { text: "Thanks!" });
     await runRoomAlarm(conversation.id);
     expect(modelRequests[1].messages.slice(1)).toEqual([
-      { role: "user", content: "What is a frog?" },
+      { role: "user", content: stamped("What is a frog\\?") },
       { role: "assistant", content: "Hello from the agent" },
-      { role: "user", content: "Thanks!" },
+      { role: "user", content: stamped("Thanks!") },
     ]);
   });
 
@@ -286,7 +288,7 @@ describe("agents", () => {
     await runRoomAlarm(conversation.id);
 
     expect(modelRequests).toHaveLength(1);
-    expect(modelRequests[0].messages.slice(1).map((turn) => turn.content)).toEqual([
+    expect(modelRequests[0].messages.slice(1).map((turn) => turn.content.replace(/^\[Sent [^\]]+\] /, ""))).toEqual([
       "one",
       "two",
       "three",

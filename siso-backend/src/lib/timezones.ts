@@ -130,3 +130,36 @@ export function describeLocalNow(ms: number, timeZone: string): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${p.year}-${pad(p.month)}-${pad(p.day)} (${weekday}) ${pad(p.hour)}:${pad(p.minute)}`;
 }
+
+/** Calendar days from today to `ms` in `timeZone`: 0 is today, 1 tomorrow, -1 yesterday. */
+export function localDayOffset(ms: number, nowMs: number, timeZone: string): number {
+  const day = (at: number) => {
+    const p = localParts(at, timeZone);
+    return Date.UTC(p.year, p.month - 1, p.day);
+  };
+  return Math.round((day(ms) - day(nowMs)) / 86_400_000);
+}
+
+/** `formatLocal` with the day named when it is close, e.g. "tomorrow, Sat 19 Dec 2026, 15:00". */
+export function formatLocalRelative(ms: number, nowMs: number, timeZone: string): string {
+  const names: Record<number, string> = { [-1]: "yesterday", 0: "today", 1: "tomorrow" };
+  const name = names[localDayOffset(ms, nowMs, timeZone)];
+  return name ? `${name}, ${formatLocal(ms, timeZone)}` : formatLocal(ms, timeZone);
+}
+
+/**
+ * Yesterday, today and the next 7 days as "- today: 2026-12-19 (Saturday)" lines, so a model
+ * reads dates off a list instead of working them out.
+ */
+export function describeCalendar(nowMs: number, timeZone: string): string {
+  const today = localParts(nowMs, timeZone);
+  const names: Record<number, string> = { [-1]: "yesterday", 0: "today", 1: "tomorrow" };
+  const lines: string[] = [];
+  for (let offset = -1; offset <= 7; offset += 1) {
+    // Noon UTC of the calendar day: only the date matters here, so no zone conversion.
+    const day = new Date(Date.UTC(today.year, today.month - 1, today.day + offset, 12));
+    const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" }).format(day);
+    lines.push(`- ${names[offset] ?? `in ${offset} days`}: ${day.toISOString().slice(0, 10)} (${weekday})`);
+  }
+  return lines.join("\n");
+}

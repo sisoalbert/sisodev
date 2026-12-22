@@ -1,10 +1,11 @@
 import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Agent } from "../src/lib/agents.ts";
+import { runAgentTool } from "../src/lib/agent-tools.ts";
+import { type Agent, stripMessageStamp } from "../src/lib/agents.ts";
 import type { ChatMessage, ConversationSummary } from "../src/lib/chats.ts";
 import { OPENROUTER_API_URL } from "../src/lib/openrouter.ts";
 import { nextOccurrence, runDueReminders } from "../src/lib/reminders.ts";
-import { addLocalDays, formatLocal, zonedTimeToUtc } from "../src/lib/timezones.ts";
+import { addLocalDays, describeCalendar, formatLocal, zonedTimeToUtc } from "../src/lib/timezones.ts";
 
 const AUTH = "http://localhost/api/v1/auth";
 const AGENTS = "http://localhost/api/v1/agents";
@@ -361,6 +362,109 @@ describe("chat reminders", () => {
     expect(JSON.parse(tool!.content)).toMatchObject({ ok: false });
   });
 
+  describe("dates", () => {
+    /** Runs one tool as if it were `now`, and returns its result. */
+    async function toolAt(now: string) {
+      const { owner, agent, conversation } = await setUp();
+      return async (name: string, args: Record<string, unknown>) =>
+        (await runAgentTool(
+          { id: "call", type: "function", function: { name, arguments: JSON.stringify(args) } },
+          {
+            db: env.DB,
+            ownerId: owner.id,
+            agentUserId: agent.userId,
+            conversationId: conversation.id,
+            timeZone: SAST,
+            now: new Date(now),
+          }
+        )) as { ok: boolean; message?: string; error?: string; suggestions?: string[]; next_step?: string };
+    }
+
+    // 00:30 on Tuesday 22 Dec in Johannesburg, while it is still Monday 21 Dec in UTC.
+    const JUST_AFTER_MIDNIGHT = "2026-12-21T22:30:00.000Z";
+    // 14:05 on Tuesday 22 Dec in Johannesburg.
+    const AFTERNOON = "2026-12-22T12:05:00.000Z";
+
+    it("resolves day words in the owner's time zone", async () => {
+      const run = await toolAt(JUST_AFTER_MIDNIGHT);
+      const cases: Array<[string, string]> = [
+        ["today", "2026-12-22T08:00:00.000Z"],
+        ["Tomorrow", "2026-12-23T08:00:00.000Z"],
+        ["tuesday", "2026-12-22T08:00:00.000Z"],
+        ["friday", "2026-12-25T08:00:00.000Z"],
+        ["monday", "2026-12-28T08:00:00.000Z"],
+        ["2026-12-31", "2026-12-31T08:00:00.000Z"],
+      ];
+      for (const [date, expected] of cases) {
+        await env.DB.prepare("DELETE FROM reminders").run();
+        expect(await run("create_reminder", { title: "Call", time: "10:00", date })).toMatchObject({ ok: true });
+        expect((await reminderRows())[0].remind_at, date).toBe(expected);
+      }
+    });
+
+    it("confirms which day was saved", async () => {
+      const run = await toolAt(JUST_AFTER_MIDNIGHT);
+      const today = await run("create_reminder", { title: "Call", time: "10:00", date: "today" });
+      expect(today.message).toContain("for today, Tue");
+      const tomorrow = await run("create_reminder", { title: "Call", time: "10:00", date: "tomorrow" });
+      expect(tomorrow.message).toContain("for tomorrow, Wed");
+    });
+
+    it("suggests other times when today's time has passed", async () => {
+      const run = await toolAt(AFTERNOON);
+      const result = await run("create_reminder", { title: "Call", time: "10:00", date: "today" });
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("already passed");
+      expect(result.suggestions).toHaveLength(3);
+      expect(result.suggestions![0]).toMatch(/^today, .*22:00$/);
+      expect(result.suggestions![1]).toMatch(/^today, .*15:00$/);
+      expect(result.suggestions![2]).toMatch(/^tomorrow, .*10:00$/);
+      expect(await reminderRows()).toEqual([]);
+    });
+
+    it("refuses yesterday and points back to today", async () => {
+      const run = await toolAt(JUST_AFTER_MIDNIGHT);
+      for (const date of ["2026-12-21", "yesterday"]) {
+        const result = await run("create_reminder", { title: "Call", time: "10:00", date });
+        expect(result.ok).toBe(false);
+        expect(result.next_step).toContain("with date today");
+        expect(result.suggestions![0]).toMatch(/^today, .*10:00$/);
+      }
+      expect(await reminderRows()).toEqual([]);
+    });
+
+    it("moves a weekday to next week when its time has passed today", async () => {
+      const run = await toolAt(AFTERNOON);
+      await run("create_reminder", { title: "Call", time: "10:00", date: "tuesday" });
+      expect((await reminderRows())[0].remind_at).toBe("2026-12-29T08:00:00.000Z");
+    });
+
+    it("keeps the day when only the time changes, and the time when only the day changes", async () => {
+      const run = await toolAt(JUST_AFTER_MIDNIGHT);
+      await run("create_reminder", { title: "Call", time: "10:00", date: "friday" });
+      const { id } = (await reminderRows())[0];
+      await run("update_reminder", { id, time: "16:00" });
+      expect((await reminderRows())[0].remind_at).toBe("2026-12-25T14:00:00.000Z");
+      await run("update_reminder", { id, date: "tomorrow" });
+      expect((await reminderRows())[0].remind_at).toBe("2026-12-23T14:00:00.000Z");
+    });
+
+    it("gives the model today's date and calendar on every reply", async () => {
+      const { owner, conversation } = await setUp();
+      script = [{ content: "[Sent Tue 22 Dec 2026, 10:00] Hello!" }];
+      await say(owner.token, conversation.id, "Hi");
+      const system = modelRequests[0].messages[0].content;
+      const { year, month, day } = Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", { timeZone: SAST, year: "numeric", month: "2-digit", day: "2-digit" })
+          .formatToParts(new Date())
+          .map((part) => [part.type, part.value])
+      );
+      expect(system).toContain(`- today: ${year}-${month}-${day} (`);
+      // A stamp the model copies onto its reply never reaches the owner.
+      expect((await messagesOf(owner.token, conversation.id)).at(-1)?.text).toBe("Hello!");
+    });
+  });
+
   it("removes an agent's reminders when the agent is deleted", async () => {
     const { owner, agent, conversation } = await setUp();
     script = [
@@ -383,6 +487,23 @@ describe("time zone maths", () => {
     expect(next).toBe("2026-03-08T19:00:00.000Z"); // 15:00 EDT (UTC-4)
     // UTC repeats are a plain 24 h step, as before.
     expect(nextOccurrence(start, "daily", new Date(start))).toBe("2026-03-08T20:00:00.000Z");
+  });
+
+  it("lists the coming days in local time, across a year end", () => {
+    // 01:00 on 31 Dec in Johannesburg, still 30 Dec in UTC.
+    const lines = describeCalendar(Date.parse("2026-12-30T23:00:00.000Z"), SAST).split("\n");
+    expect(lines).toHaveLength(9);
+    expect(lines.slice(0, 4)).toEqual([
+      "- yesterday: 2026-12-30 (Wednesday)",
+      "- today: 2026-12-31 (Thursday)",
+      "- tomorrow: 2027-01-01 (Friday)",
+      "- in 2 days: 2027-01-02 (Saturday)",
+    ]);
+  });
+
+  it("strips only a leading stamp from a reply", () => {
+    expect(stripMessageStamp("[Sent Tue 22 Dec 2026, 10:00] Hi")).toBe("Hi");
+    expect(stripMessageStamp("See [Sent items] there")).toBe("See [Sent items] there");
   });
 
   it("skips missed occurrences after downtime", () => {

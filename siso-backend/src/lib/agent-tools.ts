@@ -21,7 +21,13 @@ import {
   REPEAT_VALUES,
   validateReminderInput,
 } from "./reminders.ts";
-import { formatLocal, localParts, zonedTimeToUtc } from "./timezones.ts";
+import {
+  formatLocal,
+  formatLocalRelative,
+  localDayOffset,
+  localParts,
+  zonedTimeToUtc,
+} from "./timezones.ts";
 
 /** Most model calls for one reply: each one after the first sees the previous tool results. */
 export const MAX_MODEL_CALLS = 3;
@@ -49,7 +55,7 @@ const REMINDER_TIME_PROPERTIES = {
   date: {
     type: "string",
     description:
-      "Local date YYYY-MM-DD of the first (or only) reminder. Omit for the next time the clock shows `time` (today, or tomorrow if that time has passed).",
+      "Day of the first (or only) reminder. Pass the owner's own word when they used one: today, tomorrow or a weekday name (e.g. friday, the next one coming up). Otherwise YYYY-MM-DD, read from the calendar in the prompt. Always pass today when they said today. Omit when they named no day: a new reminder then uses the next time the clock shows `time`, and an update keeps its day.",
   },
   in_minutes: {
     type: "integer",
@@ -148,7 +154,16 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
   },
 ];
 
-type ToolResult = { ok: true; message: string; [key: string]: unknown } | { ok: false; error: string };
+type ToolError = {
+  ok: false;
+  error: string;
+  /** Times that would work, ready to offer to the owner. */
+  suggestions?: string[];
+  /** What the model should do next; never shown to the owner. */
+  next_step?: string;
+};
+
+type ToolResult = { ok: true; message: string; [key: string]: unknown } | ToolError;
 
 type ReminderSummary = {
   id: string;
@@ -158,18 +173,23 @@ type ReminderSummary = {
   repeat: ReminderRepeat;
 };
 
-function summarise(row: Pick<ReminderRow, "id" | "title" | "notes" | "remind_at" | "repeat">, timeZone: string): ReminderSummary {
+function summarise(row: Pick<ReminderRow, "id" | "title" | "notes" | "remind_at" | "repeat">, timeZone: string, now: Date): ReminderSummary {
   return {
     id: row.id,
     title: row.title,
     notes: row.notes,
-    when: formatLocal(Date.parse(row.remind_at), timeZone),
+    when: formatLocalRelative(Date.parse(row.remind_at), now.getTime(), timeZone),
     repeat: row.repeat,
   };
 }
 
-function describeSchedule(remindAt: string, repeat: ReminderRepeat, timeZone: string): string {
-  const when = formatLocal(Date.parse(remindAt), timeZone);
+function describeSchedule(
+  remindAt: string,
+  repeat: ReminderRepeat,
+  timeZone: string,
+  now: Date
+): string {
+  const when = formatLocalRelative(Date.parse(remindAt), now.getTime(), timeZone);
   switch (repeat) {
     case "daily":
       return `every day, starting ${when} (${timeZone})`;
@@ -183,15 +203,50 @@ function describeSchedule(remindAt: string, repeat: ReminderRepeat, timeZone: st
 const TIME_REGEX = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+/** Days from today for the words the model may pass as `date`. */
+const DAY_WORDS: Record<string, number> = { yesterday: -1, today: 0, tomorrow: 1 };
+/** A time this recent still counts as now (the same minute the owner asked in). */
+const PAST_TOLERANCE_MS = 60_000;
+
+/** Refuses a time that has passed, with times that would work so the agent can suggest them. */
+function pastTimeError(at: number, ctx: AgentToolContext): ToolError {
+  const nowMs = ctx.now.getTime();
+  const today = localParts(nowMs, ctx.timeZone);
+  const { hour, minute } = localParts(at, ctx.timeZone);
+  const candidates = [zonedTimeToUtc({ ...today, hour, minute }, ctx.timeZone)];
+  if (hour < 12) {
+    // "10" may have meant 10 in the evening.
+    candidates.push(zonedTimeToUtc({ ...today, hour: hour + 12, minute }, ctx.timeZone));
+  }
+  // The first half hour at least 30 minutes from now.
+  candidates.push(Math.ceil((nowMs + 30 * 60_000) / (30 * 60_000)) * 30 * 60_000);
+  const laterToday = candidates.filter(
+    (option) => option > nowMs && localDayOffset(option, nowMs, ctx.timeZone) === 0
+  );
+  const tomorrow = zonedTimeToUtc({ ...today, day: today.day + 1, hour, minute }, ctx.timeZone);
+  const options = [...new Set([...laterToday.slice(0, 2), tomorrow])];
+
+  const wasToday = localDayOffset(at, nowMs, ctx.timeZone) === 0;
+  return {
+    ok: false,
+    error: `${formatLocal(at, ctx.timeZone)} has already passed. It is now ${formatLocal(nowMs, ctx.timeZone)}.`,
+    suggestions: options.map((option) => formatLocalRelative(option, nowMs, ctx.timeZone)),
+    next_step: wasToday
+      ? "Nothing was changed. Tell your owner that time has passed today and offer the suggestions."
+      : "Nothing was changed. Reminders are always in the future, so never ask about yesterday. If your owner said today, call the tool again with date today; if they named no day, call it again without a date.",
+  };
+}
+
 /**
- * Turns the model's time arguments into a UTC ISO string. `fallback` is the reminder's current
- * time when updating (so "move it to Friday" keeps the time of day).
+ * Turns the model's time arguments into a UTC ISO string. `existing` is the reminder being
+ * updated: "move it to Friday" keeps its time of day and "make it 16:00" keeps its day.
  */
 function resolveTime(
   args: Record<string, unknown>,
   ctx: AgentToolContext,
-  fallback?: string
-): { ok: true; remindAt: string | undefined } | { ok: false; error: string } {
+  existing?: Pick<ReminderRow, "remind_at" | "repeat">
+): { ok: true; remindAt: string | undefined } | ToolError {
   const nowMs = ctx.now.getTime();
   if (args.in_minutes !== undefined && args.in_minutes !== null) {
     const minutes = Number(args.in_minutes);
@@ -209,7 +264,7 @@ function resolveTime(
     return { ok: true, remindAt: undefined };
   }
 
-  const base = fallback ? localParts(Date.parse(fallback), ctx.timeZone) : null;
+  const base = existing ? localParts(Date.parse(existing.remind_at), ctx.timeZone) : null;
   let hour: number;
   let minute: number;
   if (hasTime) {
@@ -228,9 +283,28 @@ function resolveTime(
 
   const today = localParts(nowMs, ctx.timeZone);
   if (hasDate) {
-    const match = DATE_REGEX.exec((args.date as string).trim());
+    const word = (args.date as string).trim().toLowerCase();
+    if (Object.hasOwn(DAY_WORDS, word)) {
+      const day = today.day + DAY_WORDS[word];
+      const at = zonedTimeToUtc({ ...today, day, hour, minute }, ctx.timeZone);
+      return at < nowMs - PAST_TOLERANCE_MS
+        ? pastTimeError(at, ctx)
+        : { ok: true, remindAt: new Date(at).toISOString() };
+    }
+    const weekday = WEEKDAYS.indexOf(word);
+    if (weekday !== -1) {
+      const todayWeekday = new Date(Date.UTC(today.year, today.month - 1, today.day)).getUTCDay();
+      const day = today.day + ((weekday - todayWeekday + 7) % 7);
+      let at = zonedTimeToUtc({ ...today, day, hour, minute }, ctx.timeZone);
+      if (at <= nowMs) {
+        // Today is that weekday and the time has passed: next week's.
+        at = zonedTimeToUtc({ ...today, day: day + 7, hour, minute }, ctx.timeZone);
+      }
+      return { ok: true, remindAt: new Date(at).toISOString() };
+    }
+    const match = DATE_REGEX.exec(word);
     if (!match) {
-      return { ok: false, error: "date must be YYYY-MM-DD" };
+      return { ok: false, error: "date must be today, tomorrow, a weekday name or YYYY-MM-DD" };
     }
     const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
     const at = zonedTimeToUtc({ year, month, day, hour, minute }, ctx.timeZone);
@@ -238,7 +312,21 @@ function resolveTime(
     if (check.month !== month || check.day !== day) {
       return { ok: false, error: "date is not a real calendar date" };
     }
+    if (at < nowMs - PAST_TOLERANCE_MS) {
+      return pastTimeError(at, ctx);
+    }
     return { ok: true, remindAt: new Date(at).toISOString() };
+  }
+
+  // Time only on an existing reminder keeps its day. A daily one has no day to keep.
+  if (existing && base && existing.repeat !== "daily") {
+    let at = zonedTimeToUtc({ ...base, hour, minute }, ctx.timeZone);
+    if (at <= nowMs && existing.repeat === "weekly") {
+      at = zonedTimeToUtc({ ...base, day: base.day + 7, hour, minute }, ctx.timeZone);
+    }
+    return at < nowMs - PAST_TOLERANCE_MS
+      ? pastTimeError(at, ctx)
+      : { ok: true, remindAt: new Date(at).toISOString() };
   }
 
   // Time only: the next time the clock shows it (today, or tomorrow when it has passed).
@@ -350,8 +438,8 @@ async function createReminderTool(
 
   return {
     ok: true,
-    message: `Saved reminder "${row.title}" for ${describeSchedule(row.remind_at, row.repeat, ctx.timeZone)}.`,
-    reminder: summarise(row, ctx.timeZone),
+    message: `Saved reminder "${row.title}" for ${describeSchedule(row.remind_at, row.repeat, ctx.timeZone, ctx.now)}.`,
+    reminder: summarise(row, ctx.timeZone, ctx.now),
   };
 }
 
@@ -363,7 +451,7 @@ async function updateReminderTool(
   if (!existing) {
     return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
   }
-  const time = resolveTime(args, ctx, existing.remind_at);
+  const time = resolveTime(args, ctx, existing);
   if (!time.ok) {
     return time;
   }
@@ -415,8 +503,8 @@ async function updateReminderTool(
   }
   return {
     ok: true,
-    message: `Updated reminder "${row.title}": ${describeSchedule(row.remind_at, row.repeat, row.timezone)}.`,
-    reminder: summarise(row, row.timezone),
+    message: `Updated reminder "${row.title}": ${describeSchedule(row.remind_at, row.repeat, row.timezone, ctx.now)}.`,
+    reminder: summarise(row, row.timezone, ctx.now),
   };
 }
 
@@ -440,7 +528,7 @@ async function listRemindersTool(ctx: AgentToolContext): Promise<ToolResult> {
   return {
     ok: true,
     message: rows.length === 0 ? "No upcoming reminders in this chat." : `${rows.length} upcoming reminder(s).`,
-    reminders: rows.map((row) => summarise(row, row.timezone)),
+    reminders: rows.map((row) => summarise(row, row.timezone, ctx.now)),
   };
 }
 
@@ -495,6 +583,14 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
     );
     return { ok: false, error: "The tool failed. Tell the owner to try again later." };
   }
+}
+
+/** A failed tool in words for the owner, used when the model never answers in text itself. */
+function describeToolError(outcome: ToolError): string {
+  const options = outcome.suggestions?.length
+    ? ` I could do one of these instead:\n${outcome.suggestions.map((option) => `- ${option}`).join("\n")}`
+    : "";
+  return `Sorry, that didn't work: ${outcome.error}${options}`;
 }
 
 export type AgentTurnResult = (
@@ -570,7 +666,7 @@ export async function runAgentTurn(params: {
         result: cutJson(outcome),
         ms: Date.now() - toolStarted,
       });
-      lastConfirmations.push(outcome.ok ? outcome.message : `Sorry, that didn't work: ${outcome.error}`);
+      lastConfirmations.push(outcome.ok ? outcome.message : describeToolError(outcome));
       messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome) });
     }
   }
