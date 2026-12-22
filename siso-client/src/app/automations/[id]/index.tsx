@@ -1,8 +1,9 @@
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
+import { RandomCreature } from '@/components/random-creature';
 import { ReminderMissing } from '@/components/reminder-missing';
 import { DANGER, Group, Row, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -130,11 +131,18 @@ export default function ReminderDetailsScreen() {
           onPress={handleDelete}
         />
       </Group>
+
+      <View style={styles.creature}>
+        <RandomCreature size={160} />
+      </View>
     </SubPage>
   );
 }
 
 const styles = StyleSheet.create({
+  creature: {
+    alignItems: 'center',
+  },
   errorText: {
     color: DANGER,
   },

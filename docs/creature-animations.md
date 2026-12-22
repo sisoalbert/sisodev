@@ -41,3 +41,5 @@ fires after the same time.
 
 - `app/automations/create.tsx`: a saved reminder shows the `happy` pack twice (about 3 seconds),
   then goes back to the list. Done skips it.
+- `app/automations/[id]/index.tsx`: `components/random-creature.tsx` below the actions plays a random
+  mood twice, then moves on to a different one. With Reduce Motion on it keeps one still pose.

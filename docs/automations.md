@@ -83,7 +83,8 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 ## Client
 
 - `siso-client/src/app/(tabs)/automations.tsx` (the Automations tab, `/automations`): an
-  "Upcoming" and a "Done" list with delete (tap a reminder for its details), a + button that opens the create page, and a prompt
+  "Upcoming" and a "Done" list (tap a reminder for its details, where it can be edited or
+  deleted), a + button that opens the create page, and a prompt
   to verify the email first when the account is not verified.
 - `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
   signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,

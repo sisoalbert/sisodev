@@ -27,10 +27,8 @@ export default function AutomationsScreen() {
   const insets = useSafeAreaInsets();
   const contentWidth = useContentWidth();
   const { session, user } = useSession();
-  const { reminders, status, error, load, remove } = useRemindersStore();
+  const { reminders, status, error, load } = useRemindersStore();
 
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const canUse = user?.emailVerified ?? false;
@@ -50,80 +48,45 @@ export default function AutomationsScreen() {
     setIsRefreshing(false);
   }, [session, load]);
 
-  const handleDelete = useCallback(
-    async (id: string) => {
-      if (!session || deletingId) return;
-      setDeletingId(id);
-      setDeleteError(null);
-      try {
-        await remove(session, id);
-      } catch (e) {
-        setDeleteError(e instanceof Error ? e.message : 'Could not delete the reminder');
-      } finally {
-        setDeletingId(null);
-      }
-    },
-    [session, deletingId, remove]
-  );
-
   const renderReminder = (reminder: Reminder) => {
-    const isDeleting = deletingId === reminder.id;
     const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
     const agent = reminder.agent ?? null;
     return (
-      <View
+      <Pressable
         key={reminder.id}
-        style={[
+        accessibilityRole="button"
+        accessibilityHint="Opens the reminder's details"
+        onPress={() => router.push({ pathname: '/automations/[id]', params: { id: reminder.id } })}
+        style={({ pressed }) => [
           styles.reminder,
           { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+          pressed && styles.pressed,
         ]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityHint="Opens the reminder's details"
-          onPress={() =>
-            router.push({ pathname: '/automations/[id]', params: { id: reminder.id } })
-          }
-          style={({ pressed }) => [styles.reminderMain, pressed && styles.pressed]}>
-          {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
-          <View style={styles.reminderText}>
-            <ThemedText style={styles.reminderTitle} numberOfLines={2}>
-              {reminder.title}
-            </ThemedText>
-            <ThemedText
-              type="small"
-              themeColor="textSecondary"
-              style={reminder.status === 'failed' ? styles.errorText : undefined}>
-              {describeReminder(reminder)}
-            </ThemedText>
-            {reminder.repeat !== 'none' || chatId ? (
-              <View style={styles.pillRow}>
-                {reminder.repeat !== 'none' ? (
-                  <Pill
-                    label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'}
-                    color={TINTS.violet}
-                  />
-                ) : null}
-                {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
-              </View>
-            ) : null}
-          </View>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Delete reminder ${reminder.title}`}
-          disabled={isDeleting}
-          onPress={() => handleDelete(reminder.id)}
-          hitSlop={8}
-          style={({ pressed }) => [styles.deleteButton, (pressed || isDeleting) && styles.pressed]}>
-          {isDeleting ? (
-            <ActivityIndicator size="small" color={DANGER} />
-          ) : (
-            <ThemedText type="smallBold" style={styles.deleteLabel}>
-              Delete
-            </ThemedText>
-          )}
-        </Pressable>
-      </View>
+        {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
+        <View style={styles.reminderText}>
+          <ThemedText style={styles.reminderTitle} numberOfLines={2}>
+            {reminder.title}
+          </ThemedText>
+          <ThemedText
+            type="small"
+            themeColor="textSecondary"
+            style={reminder.status === 'failed' ? styles.errorText : undefined}>
+            {describeReminder(reminder)}
+          </ThemedText>
+          {reminder.repeat !== 'none' || chatId ? (
+            <View style={styles.pillRow}>
+              {reminder.repeat !== 'none' ? (
+                <Pill
+                  label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'}
+                  color={TINTS.violet}
+                />
+              ) : null}
+              {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
+            </View>
+          ) : null}
+        </View>
+        <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+      </Pressable>
     );
   };
 
@@ -177,12 +140,6 @@ export default function AutomationsScreen() {
             Reminders are sent to {user.email}. Tap to verify it.
           </ThemedText>
         </Pressable>
-      ) : null}
-
-      {deleteError ? (
-        <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
-          {deleteError}
-        </ThemedText>
       ) : null}
 
       {status === 'loading' && reminders.length === 0 ? (
@@ -303,12 +260,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: Spacing.three,
   },
-  reminderMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.three,
-  },
   reminderText: {
     flex: 1,
     gap: Spacing.one,
@@ -322,12 +273,5 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: Spacing.one,
     marginTop: Spacing.one,
-  },
-  deleteButton: {
-    minWidth: 56,
-    alignItems: 'center',
-  },
-  deleteLabel: {
-    color: DANGER,
   },
 });
