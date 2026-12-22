@@ -11,6 +11,7 @@ import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useChatComposer } from '@/hooks/use-chat-composer';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useScreenActive } from '@/hooks/use-screen-active';
 import { useTheme } from '@/hooks/use-theme';
@@ -40,6 +41,7 @@ export default function ChatDetailScreen() {
   const colorScheme = useColorScheme();
   const theme = useTheme();
   const contentWidth = useContentWidth();
+  const composerProps = useChatComposer();
   const chatBackground = CHAT_BACKGROUND[colorScheme === 'dark' ? 'dark' : 'light'];
   const { session, user } = useSession();
   const currentUserId = user?.id ?? null;
@@ -611,6 +613,7 @@ export default function ChatDetailScreen() {
         ) : (
           <View style={styles.chatContainer}>
             <Chat
+              {...composerProps}
               messages={chatMessages}
               onSend={handleSend}
               onRetryMessage={handleRetryMessage}
