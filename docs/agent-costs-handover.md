@@ -41,9 +41,6 @@ phone update unless you change the privacy policy text (see "Privacy").
   This document is not that approval.
 - Never print or commit secrets (`.dev.vars`, `.env.local`). `OPENROUTER_API_KEY` is already set in
   production.
-- **Leave the uncommitted chat work alone** unless the owner says otherwise: `docs/chats.md`,
-  `siso-client/src/app/chat/[id].tsx` and `siso-client/src/hooks/use-chat-composer.tsx` /
-  `.web.tsx`. It is already live on the web, so losing it would undo a released fix.
 
 ## What exists today
 
