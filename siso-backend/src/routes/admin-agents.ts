@@ -1,6 +1,12 @@
 import { Hono } from "hono";
 import { parseMemory } from "../lib/agent-memory.ts";
-import { parseRunSteps } from "../lib/agent-trace.ts";
+import {
+  ACTIVITY_DAYS,
+  type MetricRow,
+  parseRunSteps,
+  summariseMetrics,
+  windowStart,
+} from "../lib/agent-trace.ts";
 import { recordAuditEvent, requestOrigin } from "../lib/audit.ts";
 import type { AppEnv } from "../types.ts";
 
@@ -14,7 +20,6 @@ import type { AppEnv } from "../types.ts";
  */
 
 const DAY_MS = 86_400_000;
-const ACTIVITY_DAYS = 30;
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
 const MAX_QUERY_LENGTH = 100;
@@ -29,11 +34,6 @@ function likeContains(query: string): string {
   return `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 }
 
-/** First day (YYYY-MM-DD) of the activity window, inclusive. */
-function windowStart(now: number): string {
-  return new Date(now - (ACTIVITY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
-}
-
 /** One entry per day of the window, zero when nothing happened. */
 function fillDays(rows: { day: string; count: number }[], now: number) {
   const byDay = new Map(rows.map((row) => [row.day, row.count]));
@@ -41,42 +41,6 @@ function fillDays(rows: { day: string; count: number }[], now: number) {
     const day = new Date(now - (ACTIVITY_DAYS - 1 - i) * DAY_MS).toISOString().slice(0, 10);
     return { day, count: byDay.get(day) ?? 0 };
   });
-}
-
-type MetricRow = { metric: string; count: number };
-
-/** Splits counter rows into named totals and per-tool counts. */
-function summariseMetrics(rows: MetricRow[]) {
-  const totals = { runs: 0, modelCalls: 0, toolCalls: 0, toolErrors: 0, fallbacks: 0, remindersPosted: 0 };
-  const tools: { tool: string; count: number }[] = [];
-  for (const row of rows) {
-    switch (row.metric) {
-      case "run":
-        totals.runs = row.count;
-        break;
-      case "model_call":
-        totals.modelCalls = row.count;
-        break;
-      case "tool_call":
-        totals.toolCalls = row.count;
-        break;
-      case "tool_error":
-        totals.toolErrors = row.count;
-        break;
-      case "fallback":
-        totals.fallbacks = row.count;
-        break;
-      case "reminder_posted":
-        totals.remindersPosted = row.count;
-        break;
-      default:
-        if (row.metric.startsWith("tool:")) {
-          tools.push({ tool: row.metric.slice(5), count: row.count });
-        }
-    }
-  }
-  tools.sort((a, b) => b.count - a.count);
-  return { totals, tools };
 }
 
 /** Conversations an agent takes part in (as either participant). */

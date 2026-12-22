@@ -139,6 +139,58 @@ describe("admin agents", () => {
     expect((await SELF.fetch(ADMIN)).status).toBe(401);
   });
 
+  it("shows the owner, and only the owner, their agent's details", async () => {
+    const { owner, admin, agent } = await setUp();
+    expect((await SELF.fetch(`${AGENTS}/${agent.userId}`)).status).toBe(401);
+    // Another account gets the same answer as for an agent that does not exist, even an admin.
+    expect((await api(`${AGENTS}/${agent.userId}`, admin.token)).status).toBe(404);
+
+    const res = await api(`${AGENTS}/${agent.userId}`, owner.token);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      agent: { name: string; handle: string; instructions: string; memory: string };
+      environment: { model: string; timeZone: string };
+      capabilities: { name: string; uses: number }[];
+      usage: { runs: number; toolCalls: number; fallbacks: number };
+      scheduledReminders: number;
+      runs: Record<string, unknown>[];
+    };
+    expect(body.agent).toMatchObject({
+      name: "Reading Coach",
+      handle: "reading_coach",
+      instructions: "Be brief.",
+      memory: "",
+    });
+    expect(body.environment).toMatchObject({ model: "openrouter/free", timeZone: "UTC" });
+    expect(body.capabilities).toContainEqual({ name: "create_reminder", uses: 1 });
+    expect(body.capabilities).toContainEqual({ name: "add_memory", uses: 0 });
+    expect(body.usage).toMatchObject({ runs: 1, toolCalls: 1, fallbacks: 0 });
+    expect(body.scheduledReminders).toBe(1);
+    expect(body.runs).toHaveLength(1);
+    expect(body.runs[0]).toMatchObject({
+      trigger: "reply",
+      outcome: "ok",
+      modelCalls: 2,
+      model: "mock/free-model",
+      tools: [{ name: "create_reminder", ok: true }],
+    });
+    expect(body.runs[0]).not.toHaveProperty("error");
+  });
+
+  it("shows details for an agent that has no chat yet", async () => {
+    const owner = await register("new@example.com");
+    const created = await api(AGENTS, owner.token, "POST", {
+      name: "Fresh",
+      handle: "fresh_agent",
+      color: "blue",
+      eyes: 0,
+    });
+    const agent = ((await created.json()) as { agent: Agent }).agent;
+    const res = await api(`${AGENTS}/${agent.userId}`, owner.token);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ usage: { runs: 0 }, scheduledReminders: 0, runs: [] });
+  });
+
   it("counts runs, model calls and tool calls", async () => {
     const { admin } = await setUp();
     const stats = (await (await api(`${ADMIN}/stats`, admin.token)).json()) as {

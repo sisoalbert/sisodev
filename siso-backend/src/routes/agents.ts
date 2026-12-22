@@ -1,6 +1,16 @@
 import { Hono } from "hono";
 import { loadAgentMemory, MAX_MEMORY_LENGTH, validateMemoryInput } from "../lib/agent-memory.ts";
+import { AGENT_TOOLS, MAX_MODEL_CALLS } from "../lib/agent-tools.ts";
 import {
+  ACTIVITY_DAYS,
+  type MetricRow,
+  parseRunSteps,
+  type StoredAgentRun,
+  summariseMetrics,
+  windowStart,
+} from "../lib/agent-trace.ts";
+import {
+  AGENT_HISTORY_LIMIT,
   AGENT_SELECT_COLUMNS,
   type AgentRow,
   agentEmail,
@@ -10,7 +20,9 @@ import {
   toAgent,
 } from "../lib/agents.ts";
 import { AGENT_PASSWORD_HASH } from "../lib/crypto.ts";
+import { OPENROUTER_FREE_MODEL } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
+import { DEFAULT_TIME_ZONE, isValidTimeZone } from "../lib/timezones.ts";
 import { isUniqueConstraintError } from "../lib/usernames.ts";
 import {
   MAX_AGENT_BODY_BYTES,
@@ -20,6 +32,28 @@ import {
 import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
+
+/** Agent runs listed on the details page. */
+const RECENT_RUNS = 10;
+
+/** What the owner sees of a run: what happened, not the raw errors or tool payloads. */
+function toRunSummary({ stepsJson, ...run }: StoredAgentRun) {
+  const steps = parseRunSteps(stepsJson);
+  return {
+    id: run.id,
+    trigger: run.trigger,
+    startedAt: run.startedAt,
+    durationMs: run.durationMs,
+    outcome: run.outcome,
+    modelCalls: run.modelCalls,
+    /** The model that wrote the reply (the free router picks one per call). */
+    model: steps.reduce<string | null>(
+      (last, step) => (step.kind === "model" && step.model ? step.model : last),
+      null
+    ),
+    tools: steps.flatMap((step) => (step.kind === "tool" ? [{ name: step.name, ok: step.ok }] : [])),
+  };
+}
 
 export const agentsRoutes = new Hono<AppEnv>();
 
@@ -105,6 +139,80 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Could not create the agent" }, 500);
   }
   return c.json({ agent: toAgent(row) }, 201);
+});
+
+/**
+ * Everything the owner can see about one of their agents: persona, memory, the environment it runs
+ * in, its tools with 30-day usage, and its latest runs. The runs come from the owner's own chat.
+ */
+agentsRoutes.get("/:id", async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const db = c.env.DB;
+
+  const row = await db
+    .prepare(
+      `SELECT ${AGENT_SELECT_COLUMNS}, a.instructions, a.memory_md
+         FROM agents a INNER JOIN users u ON u.id = a.user_id
+        WHERE a.user_id = ?1 AND a.owner_id = ?2`
+    )
+    .bind(id, user.id)
+    .first<AgentRow & { instructions: string; memory_md: string }>();
+  if (!row) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+
+  const [metrics, conversations, reminders, owner] = await db.batch([
+    db
+      .prepare(
+        `SELECT metric, SUM(count) AS count FROM agent_activity_daily
+          WHERE agent_user_id = ?1 AND day >= ?2 GROUP BY metric`
+      )
+      .bind(id, windowStart(Date.now())),
+    db
+      .prepare(
+        `SELECT id FROM conversations
+          WHERE (user_a_id = ?1 AND user_b_id = ?2) OR (user_a_id = ?2 AND user_b_id = ?1)`
+      )
+      .bind(id, user.id),
+    db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM reminders WHERE agent_user_id = ?1 AND status = 'scheduled'"
+      )
+      .bind(id),
+    db.prepare("SELECT timezone FROM users WHERE id = ?1").bind(user.id),
+  ]);
+
+  const conversation = conversations.results[0] as { id: string } | undefined;
+  const runs = conversation
+    ? await c.env.CHAT_ROOMS.getByName(conversation.id).getRecentAgentRuns(RECENT_RUNS)
+    : [];
+  const { totals, tools } = summariseMetrics(metrics.results as MetricRow[]);
+  const toolCounts = new Map(tools.map((item) => [item.tool, item.count]));
+  const timezone = (owner.results[0] as { timezone: string | null } | undefined)?.timezone ?? null;
+
+  return c.json(
+    {
+      agent: { ...toAgent(row), instructions: row.instructions, memory: row.memory_md },
+      environment: {
+        provider: "OpenRouter",
+        model: OPENROUTER_FREE_MODEL,
+        ready: Boolean(c.env.OPENROUTER_API_KEY),
+        timeZone: isValidTimeZone(timezone) ? timezone : DEFAULT_TIME_ZONE,
+        historyMessages: AGENT_HISTORY_LIMIT,
+        maxModelCalls: MAX_MODEL_CALLS,
+        maxMemoryLength: MAX_MEMORY_LENGTH,
+      },
+      capabilities: AGENT_TOOLS.map(({ function: { name } }) => ({
+        name,
+        uses: toolCounts.get(name) ?? 0,
+      })),
+      usage: { days: ACTIVITY_DAYS, ...totals },
+      scheduledReminders: (reminders.results[0] as { count: number }).count,
+      runs: runs.map(toRunSummary),
+    },
+    200
+  );
 });
 
 /** The agent's memory note, for the owner to read in the app. */

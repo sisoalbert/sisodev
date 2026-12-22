@@ -96,6 +96,13 @@ export default function ProfileTabScreen() {
             onPress={() => router.push('/profile/details')}
           />
           <Row
+            icon={{ ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' }}
+            tint={TINTS.violet}
+            title="Agent Space"
+            subtitle="Your AI agents"
+            onPress={() => router.push('/profile/space')}
+          />
+          <Row
             icon={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
             tint={TINTS.red}
             title="Notifications"

@@ -1,5 +1,6 @@
 /**
- * Agent run traces and usage counters for the admin dashboard (docs/admin.md).
+ * Agent run traces and usage counters, for the admin dashboard (docs/admin.md) and the owner's
+ * chat details page (docs/agents.md).
  *
  * - A trace is one agent run: every model call and tool call, with arguments, results and
  *   timings. It is stored in the chat's own ChatRoom Durable Object (`agent_runs`), next to the
@@ -171,4 +172,48 @@ export async function pruneAgentActivity(db: D1Database, now: Date): Promise<num
     .slice(0, 10);
   const result = await db.prepare("DELETE FROM agent_activity_daily WHERE day < ?1").bind(cutoff).run();
   return result.meta.changes ?? 0;
+}
+
+/** Days covered by the usage numbers shown to admins and owners. */
+export const ACTIVITY_DAYS = 30;
+
+/** First day (YYYY-MM-DD) of the activity window, inclusive. */
+export function windowStart(now: number): string {
+  return new Date(now - (ACTIVITY_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
+}
+
+export type MetricRow = { metric: string; count: number };
+
+/** Splits counter rows into named totals and per-tool counts. */
+export function summariseMetrics(rows: MetricRow[]) {
+  const totals = { runs: 0, modelCalls: 0, toolCalls: 0, toolErrors: 0, fallbacks: 0, remindersPosted: 0 };
+  const tools: { tool: string; count: number }[] = [];
+  for (const row of rows) {
+    switch (row.metric) {
+      case "run":
+        totals.runs = row.count;
+        break;
+      case "model_call":
+        totals.modelCalls = row.count;
+        break;
+      case "tool_call":
+        totals.toolCalls = row.count;
+        break;
+      case "tool_error":
+        totals.toolErrors = row.count;
+        break;
+      case "fallback":
+        totals.fallbacks = row.count;
+        break;
+      case "reminder_posted":
+        totals.remindersPosted = row.count;
+        break;
+      default:
+        if (row.metric.startsWith("tool:")) {
+          tools.push({ tool: row.metric.slice(5), count: row.count });
+        }
+    }
+  }
+  tools.sort((a, b) => b.count - a.count);
+  return { totals, tools };
 }

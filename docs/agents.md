@@ -12,7 +12,8 @@ An agent is an AI assistant you create and then chat with like a person. The MVP
 
 ## API (`/api/v1/agents`, signed in)
 
-- `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, createdAt }] }`. Instructions are never sent back.
+- `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, createdAt }] }`, without instructions.
+- `GET /:id` is everything the owner can see about one agent (`404` for anyone else's): `agent` (with `instructions` and `memory`), `environment` (provider, model, whether it is set up, time zone, limits), `capabilities` (each tool with its 30-day `uses`), `usage` (30-day totals), `scheduledReminders` and `runs` (the newest 10: trigger, outcome, duration, model and tools, without raw errors or tool payloads).
 - `POST /` creates one. Body `{ name, handle, description?, instructions?, color, eyes }`: `name` 1-40 characters, `handle` 3-20 of `a-z 0-9 _` (a leading `@` is dropped; same reserved words as usernames, `409` if taken), `description` up to 120, `instructions` up to 2000, `color` one of `blue purple green amber red sky`, `eyes` an integer 0-12. Returns `201 { agent }`; the client then opens a normal chat with `POST /chats/direct { peerUserId: agent.userId }`.
 - `DELETE /:id` deletes the agent (`:id` is its `userId`), its chats and their rooms (`204`; `404` unless you own it).
 
@@ -27,7 +28,9 @@ Deleting an account also deletes the agents it owns (`DELETE /auth/me`).
 ## Client
 
 - `New chat` (`app/new-chat.tsx`) has the **Create new agent** card and **Your agents** (tap to chat, **Manage** to delete with a second tap to confirm).
-- `app/agents/create.tsx` (`/agents/create`) is the form: color and eyes picker with a live preview, name, @username (follows the name until edited), description, instructions.
+- Profile → **Agent Space** (`app/profile/space.tsx`, `/profile/space`) lists your agents too: tap one to chat, or create a new one.
+- `app/agents/create.tsx` (`/agents/create`) starts with everything picked: the next free `Agent N` name, a @username, a random color and eyes, so **Create Agent** is one tap. **Edit** opens the color and eyes pickers, name, @username (follows the name until edited), description and instructions. Usernames are global, so picked ones get a random ending, and a taken one that follows the name is retried with an ending.
+- Tapping the header of a chat opens `app/chat/[id]/details.tsx` (`/chat/<id>/details`). For an agent, `components/agent-details.tsx` shows `GET /agents/:id`: usage, environment, instructions, memory (with a link to edit it), capabilities, upcoming reminders and recent activity. For a person it shows their photo, @username and when the chat started. Name new tools in its `CAPABILITIES` map.
 - `lib/agents-api.ts` and `store/agents-store.ts` (reset on sign-out) talk to the API.
 
 ## Deploying
@@ -46,7 +49,7 @@ Status of the core elements of an agent system, checked against the current code
 - [ ] **Context and state management.** Partial: persona, the owner's local time and time zone, and up to 10 upcoming reminders are loaded per reply, and history is truncated to the last 20 messages. Missing: summarization, a working scratchpad and task state.
 - [x] **Memory layer.** Short-term: chat history in each ChatRoom Durable Object's `messages` table. Long-term: per-agent `memory_md` written by the `add_memory` / `remove_memory` tools and editable by the owner (see [Memory](#memory-memory_md)). Missing: memory shared across agents and retrieval beyond injecting the whole (capped) note.
 - [x] **Guardrails and permissions.** Ownership checks, input validation, reply token and character caps, per-owner rate limits, sign-in disabled for agent accounts. Tools act only for the room's owner and agent (never from model arguments), reuse the reminder validation and the 50-reminder cap, and the reminder list and memory in the prompt are fenced as data. Missing: a cost budget and human approval gates.
-- [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab, with daily counters per agent and per tool. Failures also log structured `console.error` events. Missing: token usage and cost per call.
+- [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab (and summarised for the owner in the chat's details page), with daily counters per agent and per tool. Failures also log structured `console.error` events. Missing: token usage and cost per call.
 - [ ] **Evaluation and replay.** Partial: `test/agents.test.ts`, `test/chat-reminders.test.ts` and `test/agent-memory.test.ts` cover the API, the reply flow and scripted tool calls (reminders, memory, bad arguments, the 3-call cap, prompt fencing). Missing: scored scenario suites against real models and replay of saved conversations.
 
 ## Chat reminders and the tool loop

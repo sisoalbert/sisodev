@@ -109,8 +109,8 @@ export default function AutomationsScreen() {
           <ThemedText type="title" style={styles.title}>
             Automations
           </ThemedText>
-          <ThemedText themeColor="textSecondary">
-            Reminders you add here are emailed to you. Ones your agents set are posted in their chat.
+          <ThemedText themeColor="textSecondary" numberOfLines={1}>
+            Reminders by email or in chat.
           </ThemedText>
         </View>
         <Pressable

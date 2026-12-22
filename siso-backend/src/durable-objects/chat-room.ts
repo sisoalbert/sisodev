@@ -6,7 +6,7 @@ import {
   runMetrics,
   type StoredAgentRun,
 } from "../lib/agent-trace.ts";
-import { buildAgentSystemPrompt, loadAgentPersona } from "../lib/agents.ts";
+import { AGENT_HISTORY_LIMIT, buildAgentSystemPrompt, loadAgentPersona } from "../lib/agents.ts";
 import {
   type ChatMessage,
   type ConversationSnapshot,
@@ -38,8 +38,6 @@ const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
 const SEND_RATE_LIMIT_COUNT = 30;
 const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
-/** How many recent messages an agent sees when it answers. */
-const AGENT_HISTORY_LIMIT = 20;
 /** Agent run traces kept per room (oldest dropped first). */
 const AGENT_RUN_LIMIT = 300;
 
@@ -635,6 +633,14 @@ export class ChatRoom extends DurableObject<AppBindings> {
       tracedRuns: runs.runs,
       firstTracedAt: runs.first_at,
     };
+  }
+
+  /** The newest agent runs in this chat, newest first, for the owner's details page. Read-only. */
+  async getRecentAgentRuns(limit: number): Promise<StoredAgentRun[]> {
+    return this.ctx.storage.sql
+      .exec<AgentRunRow>("SELECT * FROM agent_runs ORDER BY started_at DESC LIMIT ?", limit)
+      .toArray()
+      .map(mapAgentRunRow);
   }
 
   /**

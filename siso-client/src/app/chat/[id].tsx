@@ -536,7 +536,14 @@ export default function ChatDetailScreen() {
           <Icon name="arrow-left" size={20} color={theme.text} />
         </Pressable>
 
-        <View style={styles.titleGroup}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={peerAgent ? `${peerAgent.name}, agent details` : 'Chat details'}
+          disabled={!conversation || missingConversation}
+          onPress={() =>
+            router.push({ pathname: '/chat/[id]/details', params: { id: conversationId } })
+          }
+          style={({ pressed }) => [styles.titleGroup, pressed && styles.pressed]}>
           <AvatarBadge
             username={peerUsername}
             imageUrl={peerAvatarUrl}
@@ -563,7 +570,10 @@ export default function ChatDetailScreen() {
             ) : null}
           </View>
           {socketState === 'reconnecting' ? <Pill label="OFFLINE" color={TINTS.amber} /> : null}
-        </View>
+          {conversation && !missingConversation ? (
+            <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+          ) : null}
+        </Pressable>
       </View>
 
       <View

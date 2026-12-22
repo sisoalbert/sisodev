@@ -88,6 +88,7 @@ function RootNavigator() {
         <Stack.Screen name="agents/create" />
         <Stack.Screen name="agents/memory" />
         <Stack.Screen name="chat/[id]" />
+        <Stack.Screen name="chat/[id]/details" />
         <Stack.Screen name="note/[id]" />
         <Stack.Screen name="automations/create" />
         <Stack.Screen name="automations/[id]/index" />
@@ -97,6 +98,7 @@ function RootNavigator() {
         <Stack.Screen name="profile/edit" />
         <Stack.Screen name="profile/notifications" />
         <Stack.Screen name="profile/settings" />
+        <Stack.Screen name="profile/space" />
         <Stack.Screen name="profile/terms" />
         <Stack.Screen name="profile/update-details" />
       </Stack.Protected>

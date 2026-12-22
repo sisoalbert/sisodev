@@ -59,6 +59,56 @@ export async function createAgent(token: string, input: AgentInput): Promise<Age
   return ((await response.json()) as { agent: Agent }).agent;
 }
 
+export type AgentRunSummary = {
+  id: string;
+  trigger: 'reply' | 'reminder';
+  startedAt: string;
+  durationMs: number;
+  outcome: 'ok' | 'fallback' | 'rate_limited' | 'not_configured' | 'error';
+  modelCalls: number;
+  /** The model that wrote the reply; null when none answered. */
+  model: string | null;
+  tools: { name: string; ok: boolean }[];
+};
+
+export type AgentDetails = {
+  agent: Agent & { instructions: string; memory: string };
+  environment: {
+    provider: string;
+    model: string;
+    ready: boolean;
+    timeZone: string;
+    historyMessages: number;
+    maxModelCalls: number;
+    maxMemoryLength: number;
+  };
+  capabilities: { name: string; uses: number }[];
+  /** Totals for the last `days` days. */
+  usage: {
+    days: number;
+    runs: number;
+    modelCalls: number;
+    toolCalls: number;
+    toolErrors: number;
+    fallbacks: number;
+    remindersPosted: number;
+  };
+  scheduledReminders: number;
+  /** Newest first. */
+  runs: AgentRunSummary[];
+};
+
+/** Everything you can see about one of your agents (chat details page). */
+export async function getAgentDetails(token: string, userId: string): Promise<AgentDetails> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/agents/${encodeURIComponent(userId)}`, {
+      method: 'GET',
+      headers: authHeaders(token),
+    })
+  );
+  return (await response.json()) as AgentDetails;
+}
+
 /** Matches `MAX_MEMORY_LENGTH` in siso-backend/src/lib/agent-memory.ts. */
 export const MAX_AGENT_MEMORY_LENGTH = 4000;
 

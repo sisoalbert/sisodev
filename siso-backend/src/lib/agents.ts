@@ -5,6 +5,8 @@ import type { AgentColor } from "./validation.ts";
 
 /** Most agents one account can own. */
 export const MAX_AGENTS_PER_USER = 10;
+/** Newest chat messages (both sides) the agent sees when it replies. */
+export const AGENT_HISTORY_LIMIT = 20;
 
 /** What the clients need to draw an agent's avatar (a frog with one of the eye sets). */
 export type AgentAppearance = {

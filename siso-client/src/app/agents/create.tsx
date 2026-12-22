@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
@@ -10,12 +10,14 @@ import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import {
+  type Agent,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_HANDLE_LENGTH,
   MAX_AGENT_INSTRUCTIONS_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MIN_AGENT_HANDLE_LENGTH,
 } from '@/lib/agents-api';
+import { AuthApiError } from '@/lib/auth-api';
 import {
   AGENT_COLOR_KEYS,
   AGENT_COLORS,
@@ -38,6 +40,28 @@ function handleFromName(name: string): string {
     .slice(0, MAX_AGENT_HANDLE_LENGTH);
 }
 
+/** Usernames are shared by everyone, so a random ending keeps the ones we pick free. */
+function withSuffix(handle: string, suffix: string): string {
+  const base = handle.slice(0, MAX_AGENT_HANDLE_LENGTH - suffix.length - 1).replace(/_+$/, '');
+  return `${base || 'agent'}_${suffix}`;
+}
+
+function randomSuffix(): string {
+  return Array.from({ length: 4 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
+}
+
+function randomItem<T>(items: readonly T[]): T {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+/** `Agent 1`, or the first number none of the user's agents has yet. */
+function nextAgentName(agents: Agent[]): string {
+  const taken = new Set(agents.map((agent) => agent.name.toLowerCase()));
+  let number = 1;
+  while (taken.has(`agent ${number}`)) number += 1;
+  return `Agent ${number}`;
+}
+
 function cleanHandle(raw: string): string {
   return raw
     .replace(/^@/, '')
@@ -48,42 +72,66 @@ function cleanHandle(raw: string): string {
 
 type FieldProps = {
   label: string;
-  required?: boolean;
   optional?: boolean;
   children: React.ReactNode;
 };
 
-function Field({ label, required, optional, children }: FieldProps) {
+function Field({ label, optional, children }: FieldProps) {
   return (
     <View style={styles.field}>
       <SectionLabel>
         {label}
-        {required ? ' *' : optional ? ' (optional)' : ''}
+        {optional ? ' (optional)' : ''}
       </SectionLabel>
       {children}
     </View>
   );
 }
 
+/**
+ * Everything is picked up front (name, @username, color and eyes), so creating an agent takes one
+ * tap. Edit opens the same choices for changing.
+ */
 export default function CreateAgentScreen() {
   const theme = useTheme();
   const { session } = useSession();
+  const agents = useAgentsStore((state) => state.agents);
+  const loadAgents = useAgentsStore((state) => state.load);
   const createAgent = useAgentsStore((state) => state.create);
   const openDirectChat = useChatStore((state) => state.openDirectChat);
 
-  const [color, setColor] = useState<AgentColor>('blue');
-  const [eyes, setEyes] = useState(0);
-  const [name, setName] = useState('');
-  const [handle, setHandle] = useState('');
-  // Until the person edits the @username themselves it follows the name.
-  const [handleTouched, setHandleTouched] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [color, setColor] = useState<AgentColor>(() => randomItem(AGENT_COLOR_KEYS));
+  const [eyes, setEyes] = useState(() => randomItem(EYE_OPTIONS));
+  const [suffix] = useState(randomSuffix);
+  // `null` until edited; the picked values are used until then, and again when left empty.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [handleDraft, setHandleDraft] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
   const [focused, setFocused] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
+  // Held while saving: the new agent joins the list first, which would move on to the next name.
+  const [saving, setSaving] = useState<{ name: string; handle: string } | null>(null);
+  const isSaving = saving !== null;
   const [formError, setFormError] = useState<string | null>(null);
 
   const accent = AGENT_COLORS[color];
+  const autoName = nextAgentName(agents);
+  const name = saving?.name ?? (nameDraft?.trim() || autoName);
+  const nameHandle = handleFromName(name);
+  // The @username follows the name until it is edited.
+  const autoHandle =
+    name === autoName || nameHandle.length < MIN_AGENT_HANDLE_LENGTH
+      ? withSuffix(nameHandle, suffix)
+      : nameHandle;
+  const handle = saving?.handle ?? (handleDraft || autoHandle);
+
+  // The next free "Agent N" needs the list, also when the page is opened from a link.
+  useEffect(() => {
+    if (session) {
+      void loadAgents(session);
+    }
+  }, [session, loadAgents]);
 
   const inputStyle = useCallback(
     (key: string) => [
@@ -98,35 +146,31 @@ export default function CreateAgentScreen() {
     [theme, focused]
   );
 
-  const handleChangeName = (value: string) => {
-    setName(value);
-    if (!handleTouched) {
-      setHandle(handleFromName(value));
-    }
-  };
-
-  const handleCreate = useCallback(async () => {
+  const handleCreate = async () => {
     if (!session || isSaving) return;
-    if (!name.trim()) {
-      setFormError('Give your agent a name.');
-      return;
-    }
     if (handle.length < MIN_AGENT_HANDLE_LENGTH) {
       setFormError(
         `The @username needs ${MIN_AGENT_HANDLE_LENGTH}-${MAX_AGENT_HANDLE_LENGTH} letters, numbers or underscores.`
       );
       return;
     }
-    setIsSaving(true);
+    setSaving({ name, handle });
     setFormError(null);
+    const input = {
+      name,
+      handle,
+      description: description.trim(),
+      instructions: instructions.trim(),
+      color,
+      eyes,
+    };
     try {
-      const agent = await createAgent(session, {
-        name: name.trim(),
-        handle,
-        description: description.trim(),
-        instructions: instructions.trim(),
-        color,
-        eyes,
+      const agent = await createAgent(session, input).catch((error: unknown) => {
+        // A username we picked is ours to change when someone already has it.
+        if (!handleDraft && error instanceof AuthApiError && error.status === 409) {
+          return createAgent(session, { ...input, handle: withSuffix(handle, randomSuffix()) });
+        }
+        throw error;
       });
       try {
         const conversation = await openDirectChat(session, agent.userId);
@@ -137,9 +181,9 @@ export default function CreateAgentScreen() {
       }
     } catch (error) {
       setFormError(error instanceof Error ? error.message : 'Could not create the agent.');
-      setIsSaving(false);
+      setSaving(null);
     }
-  }, [session, isSaving, name, handle, description, instructions, color, eyes, createAgent, openDirectChat]);
+  };
 
   const eyeButtons = useMemo(
     () =>
@@ -175,7 +219,7 @@ export default function CreateAgentScreen() {
   return (
     <SubPage
       title="Create agent"
-      subtitle="Customize your new AI assistant."
+      subtitle="Ready to go. Edit it if you like."
       backHref="/new-chat">
       <View style={styles.form}>
         <View
@@ -186,108 +230,128 @@ export default function CreateAgentScreen() {
           <View style={styles.previewRow}>
             <AgentAvatar color={color} eyes={eyes} size={72} />
             <View style={styles.previewText}>
-              <ThemedText style={styles.previewTitle}>Avatar &amp; Color</ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">
-                Pick an accent color and a pair of eyes.
+              <ThemedText numberOfLines={1} style={styles.previewTitle}>
+                {name}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                @{handle}
               </ThemedText>
             </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isEditing ? 'Done editing' : 'Edit agent'}
+              accessibilityState={{ expanded: isEditing }}
+              onPress={() => setIsEditing((value) => !value)}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.editButton,
+                { borderColor: theme.backgroundSelected, backgroundColor: theme.background },
+                pressed && styles.pressed,
+              ]}>
+              <ThemedText type="smallBold">{isEditing ? 'Done' : 'Edit'}</ThemedText>
+            </Pressable>
           </View>
 
-          <View style={styles.swatches} accessibilityRole="radiogroup" accessibilityLabel="Color">
-            {AGENT_COLOR_KEYS.map((key) => {
-              const selected = key === color;
-              return (
-                <Pressable
-                  key={key}
-                  accessibilityRole="radio"
-                  accessibilityLabel={key}
-                  accessibilityState={{ checked: selected }}
-                  onPress={() => setColor(key)}
-                  style={[
-                    styles.swatchRing,
-                    { borderColor: selected ? theme.text : 'transparent' },
-                  ]}>
-                  <View style={[styles.swatch, { backgroundColor: AGENT_COLORS[key] }]} />
-                </Pressable>
-              );
-            })}
-          </View>
+          {isEditing ? (
+            <>
+              <View style={styles.swatches} accessibilityRole="radiogroup" accessibilityLabel="Color">
+                {AGENT_COLOR_KEYS.map((key) => {
+                  const selected = key === color;
+                  return (
+                    <Pressable
+                      key={key}
+                      accessibilityRole="radio"
+                      accessibilityLabel={key}
+                      accessibilityState={{ checked: selected }}
+                      onPress={() => setColor(key)}
+                      style={[
+                        styles.swatchRing,
+                        { borderColor: selected ? theme.text : 'transparent' },
+                      ]}>
+                      <View style={[styles.swatch, { backgroundColor: AGENT_COLORS[key] }]} />
+                    </Pressable>
+                  );
+                })}
+              </View>
 
-          <View style={styles.eyes} accessibilityRole="radiogroup" accessibilityLabel="Eyes">
-            {eyeButtons}
-          </View>
+              <View style={styles.eyes} accessibilityRole="radiogroup" accessibilityLabel="Eyes">
+                {eyeButtons}
+              </View>
+            </>
+          ) : null}
         </View>
 
-        <Field label="Agent Name" required>
-          <TextInput
-            value={name}
-            onChangeText={handleChangeName}
-            onFocus={() => setFocused('name')}
-            onBlur={() => setFocused(null)}
-            placeholder="e.g., Research Assistant"
-            placeholderTextColor={theme.textSecondary}
-            maxLength={MAX_AGENT_NAME_LENGTH}
-            returnKeyType="next"
-            accessibilityLabel="Agent name"
-            style={inputStyle('name')}
-          />
-        </Field>
+        {isEditing ? (
+          <>
+            <Field label="Name">
+              <TextInput
+                value={nameDraft ?? autoName}
+                onChangeText={setNameDraft}
+                onFocus={() => setFocused('name')}
+                onBlur={() => setFocused(null)}
+                placeholder={autoName}
+                placeholderTextColor={theme.textSecondary}
+                maxLength={MAX_AGENT_NAME_LENGTH}
+                returnKeyType="next"
+                accessibilityLabel="Agent name"
+                style={inputStyle('name')}
+              />
+            </Field>
 
-        <Field label="@username / handle" required>
-          <View style={[...inputStyle('handle'), styles.handleBox]}>
-            <ThemedText themeColor="textSecondary" style={styles.at}>
-              @
-            </ThemedText>
-            <TextInput
-              value={handle}
-              onChangeText={(value) => {
-                setHandleTouched(true);
-                setHandle(cleanHandle(value));
-              }}
-              onFocus={() => setFocused('handle')}
-              onBlur={() => setFocused(null)}
-              placeholder="research_bot"
-              placeholderTextColor={theme.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={MAX_AGENT_HANDLE_LENGTH}
-              returnKeyType="next"
-              accessibilityLabel="Agent username"
-              style={[styles.handleInput, WebNoOutlineStyle, { color: theme.text }]}
-            />
-          </View>
-        </Field>
+            <Field label="Username">
+              <View style={[...inputStyle('handle'), styles.handleBox]}>
+                <ThemedText themeColor="textSecondary" style={styles.at}>
+                  @
+                </ThemedText>
+                <TextInput
+                  value={handleDraft ?? autoHandle}
+                  onChangeText={(value) => setHandleDraft(cleanHandle(value))}
+                  onFocus={() => setFocused('handle')}
+                  onBlur={() => setFocused(null)}
+                  placeholder={autoHandle}
+                  placeholderTextColor={theme.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={MAX_AGENT_HANDLE_LENGTH}
+                  returnKeyType="next"
+                  accessibilityLabel="Agent username"
+                  style={[styles.handleInput, WebNoOutlineStyle, { color: theme.text }]}
+                />
+              </View>
+            </Field>
 
-        <Field label="Short Description" optional>
-          <TextInput
-            value={description}
-            onChangeText={setDescription}
-            onFocus={() => setFocused('description')}
-            onBlur={() => setFocused(null)}
-            placeholder="Summarizes articles, papers & notes"
-            placeholderTextColor={theme.textSecondary}
-            maxLength={MAX_AGENT_DESCRIPTION_LENGTH}
-            returnKeyType="next"
-            accessibilityLabel="Short description"
-            style={inputStyle('description')}
-          />
-        </Field>
+            <Field label="Description" optional>
+              <TextInput
+                value={description}
+                onChangeText={setDescription}
+                onFocus={() => setFocused('description')}
+                onBlur={() => setFocused(null)}
+                placeholder="Summarizes articles, papers & notes"
+                placeholderTextColor={theme.textSecondary}
+                maxLength={MAX_AGENT_DESCRIPTION_LENGTH}
+                returnKeyType="next"
+                accessibilityLabel="Short description"
+                style={inputStyle('description')}
+              />
+            </Field>
 
-        <Field label="System Instructions" optional>
-          <TextInput
-            value={instructions}
-            onChangeText={setInstructions}
-            onFocus={() => setFocused('instructions')}
-            onBlur={() => setFocused(null)}
-            placeholder="Define personality, rules, tone, and how this agent should respond…"
-            placeholderTextColor={theme.textSecondary}
-            maxLength={MAX_AGENT_INSTRUCTIONS_LENGTH}
-            multiline
-            textAlignVertical="top"
-            accessibilityLabel="System instructions"
-            style={[...inputStyle('instructions'), styles.multiline]}
-          />
-        </Field>
+            <Field label="Instructions" optional>
+              <TextInput
+                value={instructions}
+                onChangeText={setInstructions}
+                onFocus={() => setFocused('instructions')}
+                onBlur={() => setFocused(null)}
+                placeholder="Define personality, rules, tone, and how this agent should respond…"
+                placeholderTextColor={theme.textSecondary}
+                maxLength={MAX_AGENT_INSTRUCTIONS_LENGTH}
+                multiline
+                textAlignVertical="top"
+                accessibilityLabel="System instructions"
+                style={[...inputStyle('instructions'), styles.multiline]}
+              />
+            </Field>
+          </>
+        ) : null}
 
         {formError ? (
           <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
@@ -340,6 +404,12 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '600',
     lineHeight: 22,
+  },
+  editButton: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
   },
   swatches: {
     flexDirection: 'row',
