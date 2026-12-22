@@ -88,7 +88,8 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 - `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
   signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,
   Tomorrow 9 AM, Next week) and a Once / Daily / Weekly control. Saving adds the reminder to the
-  store and goes back to the list. Presets avoid adding a native date-picker module, so no
+  store, plays the happy creature animation (`docs/creature-animations.md`) and goes back to the
+  list when it ends or on Done. Presets avoid adding a native date-picker module, so no
   dev-build rebuild is needed.
 
 Data goes through `lib/reminders-api.ts` and the `useRemindersStore` Zustand store (reset on

@@ -1,7 +1,8 @@
-import { router } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { router, useNavigation } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { CreatureAnimation } from '@/components/creature-animation';
 import { SegmentedControl } from '@/components/segmented-control';
 import { DANGER, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -9,7 +10,7 @@ import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import { formatReminderTime } from '@/lib/reminder-format';
-import { MAX_REMINDER_TITLE_LENGTH, type ReminderRepeat } from '@/lib/reminders-api';
+import { MAX_REMINDER_TITLE_LENGTH, type Reminder, type ReminderRepeat } from '@/lib/reminders-api';
 import { useRemindersStore } from '@/store/reminders-store';
 
 type PresetKey = 'hour' | 'evening' | 'morning' | 'week';
@@ -67,6 +68,51 @@ function goBackToList() {
   }
 }
 
+/** Shown once the reminder is saved: a happy creature, then back to the list. */
+function ReminderCreated({ reminder }: { reminder: Reminder }) {
+  const theme = useTheme();
+  const navigation = useNavigation();
+  const hasLeft = useRef(false);
+
+  const leave = () => {
+    // The screen stays mounted while it slides away, and another screen (e.g. a tapped
+    // notification) can open on top of it: never go back twice or from the wrong screen.
+    if (hasLeft.current || !navigation.isFocused()) return;
+    hasLeft.current = true;
+    goBackToList();
+  };
+
+  return (
+    <View style={[styles.created, { backgroundColor: theme.background }]}>
+      <CreatureAnimation mood="happy" size={240} loops={2} onFinish={leave} />
+      <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.createdText}>
+        <ThemedText type="subtitle" style={styles.centeredText}>
+          Reminder set
+        </ThemedText>
+        <ThemedText themeColor="textSecondary" numberOfLines={2} style={styles.centeredText}>
+          {reminder.title}
+        </ThemedText>
+        <ThemedText type="small" themeColor="textSecondary" style={styles.centeredText}>
+          {formatReminderTime(new Date(reminder.remindAt))}
+        </ThemedText>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        onPress={leave}
+        style={({ pressed }) => [
+          styles.primaryButton,
+          styles.doneButton,
+          { backgroundColor: theme.text },
+          pressed && styles.pressed,
+        ]}>
+        <ThemedText type="smallBold" style={{ color: theme.background }}>
+          Done
+        </ThemedText>
+      </Pressable>
+    </View>
+  );
+}
+
 export default function CreateReminderScreen() {
   const theme = useTheme();
   const { session, user } = useSession();
@@ -78,6 +124,7 @@ export default function CreateReminderScreen() {
   const [titleFocused, setTitleFocused] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [created, setCreated] = useState<Reminder | null>(null);
   // Re-read the clock whenever the chosen preset changes, so the preview stays current.
   const [now, setNow] = useState(() => new Date());
 
@@ -99,17 +146,19 @@ export default function CreateReminderScreen() {
     setIsSaving(true);
     setFormError(null);
     try {
-      await create(session, {
+      const reminder = await create(session, {
         title: trimmed,
         remindAt: presetDate(preset, new Date()).toISOString(),
         repeat,
       });
-      goBackToList();
+      setCreated(reminder);
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Could not save the reminder');
       setIsSaving(false);
     }
   }, [session, isSaving, title, preset, repeat, create]);
+
+  if (created) return <ReminderCreated reminder={created} />;
 
   return (
     <SubPage
@@ -276,6 +325,24 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  created: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.four,
+    padding: Spacing.four,
+  },
+  createdText: {
+    alignItems: 'center',
+    gap: Spacing.one,
+  },
+  centeredText: {
+    textAlign: 'center',
+  },
+  doneButton: {
+    minWidth: 160,
+    paddingHorizontal: Spacing.four,
   },
   pressed: {
     opacity: 0.65,
