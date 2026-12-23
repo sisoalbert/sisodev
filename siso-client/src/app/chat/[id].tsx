@@ -1,5 +1,6 @@
-import { Chat, type IMessage } from '@kesha-antonov/react-native-chat';
+import { Chat, type IMessage, type MessageMenuItem } from '@kesha-antonov/react-native-chat';
 import { router, useLocalSearchParams } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,6 +27,7 @@ import {
 } from '@/lib/chat-api';
 import { playChatSound, preloadChatSounds } from '@/lib/chat-sounds';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
 
 // A message sent over the socket that is not acknowledged in this time is marked as failed.
@@ -33,6 +35,32 @@ const ACK_TIMEOUT_MS = 15_000;
 
 // Chat canvas color, passed to the Chat theme and reused by the header and screen so they match.
 const CHAT_BACKGROUND = { light: '#F4F5F7', dark: '#0F1115' } as const;
+
+const CHAT_REPLY = { isEnabled: false } as const;
+
+function renderCopyIcon({ color, size }: { color: string; size: number }) {
+  return (
+    <SymbolView
+      name={{ ios: 'doc.on.doc', android: 'content_copy', web: 'content_copy' }}
+      size={size}
+      tintColor={color}
+      weight="regular"
+      style={styles.menuIcon}
+    />
+  );
+}
+
+function renderRetryIcon({ color, size }: { color: string; size: number }) {
+  return (
+    <SymbolView
+      name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+      size={size}
+      tintColor={color}
+      weight="regular"
+      style={styles.menuIcon}
+    />
+  );
+}
 
 export default function ChatDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -469,6 +497,33 @@ export default function ChatDetailScreen() {
     [currentUserId, conversationId, dispatchMessage]
   );
 
+  const getMessageActions = useCallback(
+    (message: IMessage): MessageMenuItem[] => {
+      if (message.system) {
+        return [];
+      }
+      const items: MessageMenuItem[] = [];
+      if (message.isFailed && currentUserId != null && message.user._id === currentUserId) {
+        items.push({
+          key: 'retry',
+          label: 'Retry',
+          icon: renderRetryIcon,
+          onPress: () => handleRetryMessage(message),
+        });
+      }
+      if (message.text) {
+        items.push({
+          key: 'copy',
+          label: 'Copy',
+          icon: renderCopyIcon,
+          onPress: () => copyTextToClipboard(message.text),
+        });
+      }
+      return items;
+    },
+    [currentUserId, handleRetryMessage]
+  );
+
   const peerUsername = conversation?.peer.username ?? null;
   const peerAvatarUrl = conversation?.peer.avatarUrl ?? null;
   const peerAgent = conversation?.peer.agent ?? null;
@@ -614,9 +669,13 @@ export default function ChatDetailScreen() {
           <View style={styles.chatContainer}>
             <Chat
               {...composerProps}
+              enableGestureHandlerRootView={false}
               messages={chatMessages}
               onSend={handleSend}
               onRetryMessage={handleRetryMessage}
+              reply={CHAT_REPLY}
+              defaultMessageActions={false}
+              messageActions={getMessageActions}
               user={{
                 _id: user?.id ?? 'me',
                 name: user?.username ? `@${user.username}` : 'You',
@@ -721,5 +780,8 @@ const styles = StyleSheet.create({
   },
   chatContainer: {
     flex: 1,
+  },
+  menuIcon: {
+    pointerEvents: 'none',
   },
 });
