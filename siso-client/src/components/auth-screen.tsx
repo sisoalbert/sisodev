@@ -1,8 +1,6 @@
 import { type ComponentProps, type ComponentRef, type PropsWithChildren, type Ref } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +8,7 @@ import {
   View,
 } from 'react-native';
 
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
@@ -30,9 +29,7 @@ export function AuthScreen({ tag, title, subtitle, error, notice, children }: Au
   const message = error ?? notice;
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoider style={[styles.flex, { backgroundColor: theme.background }]}>
       <ScrollView
         style={[styles.flex, { backgroundColor: theme.background }]}
         contentInsetAdjustmentBehavior="automatic"
@@ -64,7 +61,7 @@ export function AuthScreen({ tag, title, subtitle, error, notice, children }: Au
 
         <View style={styles.form}>{children}</View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

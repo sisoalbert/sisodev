@@ -1,14 +1,13 @@
 import { useState } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   StyleSheet,
   TextInput,
   View,
 } from 'react-native';
 
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -62,7 +61,7 @@ export function LinkSheet({ dialog, onSave, onOpen, onRemove, onClose }: Props) 
 
   return (
     <Modal transparent visible animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
+      <KeyboardAvoider style={styles.fill}>
         <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={onClose} />
         <View style={[styles.card, { backgroundColor: theme.background, borderColor: theme.backgroundSelected }]}>
           <ThemedText type="smallBold">{editing ? 'Edit link' : 'Add link'}</ThemedText>
@@ -153,7 +152,7 @@ export function LinkSheet({ dialog, onSave, onOpen, onRemove, onClose }: Props) 
             </Pressable>
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </Modal>
   );
 }

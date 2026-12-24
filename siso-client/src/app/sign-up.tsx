@@ -2,8 +2,6 @@ import { Link, router } from 'expo-router';
 import { type ComponentRef, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +10,7 @@ import {
 } from 'react-native';
 
 import { GoogleSignInButton } from '@/components/google-sign-in-button';
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { AuthLegalNotice } from '@/components/legal-document';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
@@ -97,9 +96,7 @@ export default function SignUpScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: theme.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoider style={[styles.flex, { backgroundColor: theme.background }]}>
       <ScrollView
         style={[styles.flex, { backgroundColor: theme.background }]}
         contentInsetAdjustmentBehavior="automatic"
@@ -266,7 +263,7 @@ export default function SignUpScreen() {
 
         <AuthLegalNotice variant="sign-up" />
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

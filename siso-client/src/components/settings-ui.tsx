@@ -5,6 +5,7 @@ import { Pressable, type RefreshControlProps, ScrollView, StyleSheet, View } fro
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/icon';
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
@@ -152,7 +153,7 @@ export function SubPage({
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+    <KeyboardAvoider style={[styles.screen, { backgroundColor: theme.background }]}>
       {/* Full-width header: the back button sits at the screen edge on wide web windows. */}
       <View
         style={[
@@ -204,7 +205,7 @@ export function SubPage({
 
         {children}
       </ScrollView>
-    </View>
+    </KeyboardAvoider>
   );
 }
 
