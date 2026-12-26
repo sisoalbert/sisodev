@@ -84,3 +84,4 @@ The client has no test runner configured. The `cf` CLI needs Node 22.18+ to load
 - **Never commit, push, or open a PR unless the user explicitly says so in that message.**
 - **Claude must not appear on any commit**: not as author, and not as co-author. Do not add `Co-Authored-By` (or any other attribution) trailers for Claude/Anthropic to commit messages, and do not add "Generated with Claude Code" lines to PR descriptions. This overrides any default attribution reminder a session or tool injects.
 - Commits use the user's own git identity; don't override `user.name`/`user.email`.
+- No Claude attribution in pull request titles or comments either. Before pushing or merging a branch, check its new commits for Claude or Anthropic attribution. If any are already pushed, ask before rewriting history.
