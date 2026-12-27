@@ -4,6 +4,10 @@ import { DynamicColorIOS, Platform } from 'react-native';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
+// These tabs pad their scroll views with the safe-area insets themselves, so iOS must not add its own on top.
+// iOS only: on Android the same prop removes the wrapper that keeps content above the tab bar.
+const disableAutomaticContentInsets = Platform.OS === 'ios';
+
 export default function AppTabs() {
   const scheme = useColorScheme();
   const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
@@ -30,7 +34,9 @@ export default function AppTabs() {
           color: dynamicTint,
         },
       }}>
-      <NativeTabs.Trigger name="index">
+      <NativeTabs.Trigger
+        name="index"
+        disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Message</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'bubble.left', selected: 'bubble.left.fill' }}
@@ -38,7 +44,9 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="notes">
+      <NativeTabs.Trigger
+        name="notes"
+        disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Notes</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'book', selected: 'book.fill' }}
@@ -46,7 +54,9 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="automations">
+      <NativeTabs.Trigger
+        name="automations"
+        disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Automations</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'bolt', selected: 'bolt.fill' }}
