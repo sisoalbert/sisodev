@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { AuthButton, AuthField, AuthLink, AuthScreen } from '@/components/auth-screen';
 import { useSession } from '@/context/session';
 import { AuthApiError } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const CODE_REGEX = /^\d{6}$/;
 
@@ -25,6 +26,7 @@ export default function VerifyEmailScreen() {
     if (isSubmitting) return;
 
     if (!CODE_REGEX.test(code.trim())) {
+      haptic('error');
       setError('Enter the 6-digit code from your email.');
       return;
     }
@@ -34,8 +36,10 @@ export default function VerifyEmailScreen() {
     setIsSubmitting(true);
     try {
       await verifyEmail(code);
+      haptic('success');
       router.replace('/');
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message
@@ -54,12 +58,14 @@ export default function VerifyEmailScreen() {
     setIsResending(true);
     try {
       await resendVerification();
+      haptic('success');
       setNotice('We sent you a new code.');
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 409) {
         router.replace('/');
         return;
       }
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message

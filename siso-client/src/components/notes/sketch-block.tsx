@@ -1,8 +1,9 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { type Brush, type EraserSettings, NoteSketchPad, type SketchTool } from '@/components/note-sketch-pad';
 import type { PanScrollPhase } from '@/components/note-sketch-pad.types';
 import { NoteIcon } from '@/components/notes/note-icons';
+import { Pressable } from '@/components/pressable';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import { type InkBlock, type InkEdit, PAGE_WIDTH } from '@/lib/canvas-note';
 
@@ -87,6 +88,7 @@ export function SketchBlock({
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            haptic="warning"
             accessibilityLabel="Delete the sketch"
             onPress={() => actions.onDelete(pageId, block.id)}
             style={({ pressed }) => [styles.barButton, pressed && styles.pressed]}>

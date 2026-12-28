@@ -1,3 +1,5 @@
+import { deviceHeaders } from '@/lib/device-name';
+
 export const API_BASE_URL = (
   process.env.EXPO_PUBLIC_API_URL ?? 'https://siso-backend.sisodev-com.workers.dev'
 ).replace(/\/+$/, '');
@@ -59,6 +61,7 @@ export async function loginWithEmail(
     headers: {
       'Content-Type': 'application/json',
       'X-Auth-Mode': 'bearer',
+      ...deviceHeaders(),
     },
     body: JSON.stringify({ email: email.trim(), password }),
   });
@@ -76,6 +79,7 @@ export async function loginWithGoogle(idToken: string): Promise<AuthSessionRespo
     headers: {
       'Content-Type': 'application/json',
       'X-Auth-Mode': 'bearer',
+      ...deviceHeaders(),
     },
     body: JSON.stringify({ idToken }),
   });
@@ -96,6 +100,7 @@ export async function registerWithEmail(
     headers: {
       'Content-Type': 'application/json',
       'X-Auth-Mode': 'bearer',
+      ...deviceHeaders(),
     },
     body: JSON.stringify({ email: email.trim(), password }),
   });
@@ -112,6 +117,7 @@ export async function fetchCurrentUser(sessionToken: string): Promise<AuthUser> 
     method: 'GET',
     headers: {
       Authorization: `Bearer ${sessionToken}`,
+      ...deviceHeaders(),
     },
   });
 

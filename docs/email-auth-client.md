@@ -135,6 +135,8 @@ All client auth requests use `siso-backend`'s **Native / Bearer** mode:
 | `fetchCurrentUser(token)` | `GET /api/v1/auth/me` | `Authorization: Bearer <token>` |
 | `logoutSession(token)` | `POST /api/v1/auth/logout` | `Authorization: Bearer <token>` |
 | `logoutAllSessions(token)` | `POST /api/v1/auth/logout-all` | `Authorization: Bearer <token>` |
+| `listConnections(token)` (`lib/connections-api.ts`) | `GET /api/v1/auth/sessions` | `Authorization: Bearer <token>` |
+| `revokeConnection(token, id)` (`lib/connections-api.ts`) | `DELETE /api/v1/auth/sessions/:id` | `Authorization: Bearer <token>` |
 | `deleteAccountWithPassword(token, password)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
 | `deleteAccountWithGoogle(token, googleIdToken)` | `DELETE /api/v1/auth/me` | `Content-Type: application/json`, `Authorization: Bearer <token>` |
 | `verifyEmailWithCode(token, code)` | `POST /api/v1/auth/verify-email` | `Authorization: Bearer <token>` |
@@ -144,6 +146,8 @@ All client auth requests use `siso-backend`'s **Native / Bearer** mode:
 | `resendVerificationEmail(token)` | `POST /api/v1/auth/resend-verification` | `Authorization: Bearer <token>` |
 | `requestPasswordReset(email)` | `POST /api/v1/auth/forgot-password` | none |
 | `resetPasswordWithCode(email, code, newPassword)` | `POST /api/v1/auth/reset-password` | none |
+
+On iOS and Android, register, login, Google sign-in and `fetchCurrentUser` also send `X-Device-Name` (`lib/device-name.ts`): the URI-encoded phone model, never the name its owner gave it. It names the device on **Profile → Connections** (`app/profile/connections.tsx`), which lists every signed-in device and signs others out.
 
 Errors returned by the API (`{ error: "..." }`) or network failures are surfaced as typed `AuthApiError` instances with `.status` and `.message`, displayed inline in the form alert banner.
 

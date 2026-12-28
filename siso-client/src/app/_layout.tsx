@@ -95,6 +95,7 @@ function RootNavigator() {
         <Stack.Screen name="automations/[id]/index" />
         <Stack.Screen name="automations/[id]/edit" />
         <Stack.Screen name="verify-email" />
+        <Stack.Screen name="profile/connections" />
         <Stack.Screen name="profile/details" options={{ presentation: 'modal' }} />
         <Stack.Screen name="profile/edit" />
         <Stack.Screen name="profile/notifications" />

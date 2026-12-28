@@ -1,8 +1,9 @@
 import { Link } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { DocumentHead } from '@/components/document-head';
 import { ExternalLink } from '@/components/external-link';
+import { Pressable } from '@/components/pressable';
 import { SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';

@@ -1,8 +1,9 @@
 import { router, useNavigation } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { CreatureAnimation } from '@/components/creature-animation';
+import { Pressable } from '@/components/pressable';
 import { ReminderForm } from '@/components/reminder-form';
 import { SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';

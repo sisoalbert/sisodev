@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
-import { BackHandler, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { BackHandler, Modal, Platform, StyleSheet, View } from 'react-native';
 
+import { Pressable } from '@/components/pressable';
 import { DANGER } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -81,6 +82,7 @@ export function ConfirmDeleteDialog({
           </Pressable>
           <Pressable
             accessibilityRole="button"
+            haptic="warning"
             disabled={deleting}
             onPress={onConfirm}
             style={({ pressed }) => [

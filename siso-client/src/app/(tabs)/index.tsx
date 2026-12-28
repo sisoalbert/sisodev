@@ -3,7 +3,6 @@ import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } 
 import {
   ActivityIndicator,
   Platform,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -15,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { HeaderAddButton } from '@/components/header-add-button';
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
@@ -22,6 +22,7 @@ import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 import { type PeerUser, searchUsers } from '@/lib/chat-api';
+import { haptic } from '@/lib/haptics';
 import { useChatStore } from '@/store/chat-store';
 
 function formatTimestamp(iso: string): string {
@@ -142,6 +143,7 @@ export default function MessageScreen() {
 
   const handleRefresh = useCallback(async () => {
     if (!session) return;
+    haptic('tap');
     setIsRefreshing(true);
     await loadConversations(session);
     setIsRefreshing(false);
@@ -157,6 +159,7 @@ export default function MessageScreen() {
         setQuery('');
         router.push({ pathname: '/chat/[id]', params: { id: conversation.id } });
       } catch (err) {
+        haptic('error');
         setActionError(err instanceof Error ? err.message : 'Could not open chat.');
       } finally {
         setOpeningUserId(null);
@@ -209,6 +212,7 @@ export default function MessageScreen() {
           },
         ]}>
         <Pressable
+          haptic={false}
           accessible={false}
           tabIndex={-1}
           onPress={() => searchInputRef.current?.focus()}

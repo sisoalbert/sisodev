@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 
 import { AgentAvatar } from '@/components/agent-avatar';
 import { Icon } from '@/components/icon';
 import { Chair, Desk, DESK_ITEMS, type DeskItem, Monitor } from '@/components/office/furniture';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import type { AgentStatus } from '@/lib/agent-status';
 import type { Agent } from '@/lib/agents-api';

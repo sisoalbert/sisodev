@@ -1,15 +1,17 @@
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AvatarBadge } from '@/components/avatar-badge';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, Pill, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import { AuthApiError } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 import { pickAvatarImage } from '@/lib/pick-avatar';
 
 function formatMemberSince(value: string | undefined): string {
@@ -33,6 +35,7 @@ export default function ProfileScreen() {
     try {
       await action();
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError ? err.message : 'Something went wrong. Please try again.'
       );
@@ -50,6 +53,7 @@ export default function ProfileScreen() {
       }
       if (result.status === 'picked') {
         await updateAvatar(result.image);
+        haptic('success');
       }
     });
 

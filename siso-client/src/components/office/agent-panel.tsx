@@ -1,9 +1,10 @@
-import { ActivityIndicator, Modal, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Modal, StyleSheet, View } from 'react-native';
 import Animated, { SlideInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AgentAvatar } from '@/components/agent-avatar';
 import { STATUS_COLORS } from '@/components/office/workstation';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Pill } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';

@@ -1,5 +1,5 @@
 import { type ComponentRef, type RefObject, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import {
   FORMAT_ITEMS,
@@ -10,6 +10,7 @@ import {
 import { type InsertActions, InsertMenu } from '@/components/notes/insert-menu';
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import type { StyleState } from '@/components/notes/rich-page-editor';
+import { Pressable } from '@/components/pressable';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 

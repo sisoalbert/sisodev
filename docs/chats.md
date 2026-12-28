@@ -36,7 +36,7 @@ Users find each other by username prefix or exact email address and chat in real
 
 ## Deleting messages
 
-Long-press a message → **Delete** (after Copy), then confirm. It is a hard delete for both participants: no "message deleted" placeholder is left.
+Long-press a message → **Delete** (after Copy and Share), then confirm. It is a hard delete for both participants: no "message deleted" placeholder is left.
 
 - **Who**: you can delete messages you sent. In an agent chat the owner can also delete the agent's messages. You cannot delete what another person sent you. `ChatRoom.deleteMessage` enforces this; the client only hides the button. A burst limit (30 / 10s per user) applies.
 - **What goes**: the row in the room's `messages`, the preview, unread count and order in D1 (recomputed from what is left; `lastMessage` is `null` when nothing is), the recipient's entry in the notifications list if it still shows that message, and, in agent chats, the text, tool arguments and results in the traces (`agent_runs`) of the run that answered or posted it (timings, tokens and costs stay). The agent no longer sees it in its history, and a message deleted before the agent got to it is not answered. What the agent already saved to its memory or as reminders stays, and a push already shown on a device cannot be recalled.

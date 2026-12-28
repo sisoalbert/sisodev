@@ -33,6 +33,8 @@ export type CreatedSession = {
 export type SessionMeta = {
   ipAddress: string | null;
   userAgent: string | null;
+  /** Phone model from the native apps (lib/connections.ts), or null. */
+  deviceName: string | null;
 };
 
 export async function createSession(
@@ -49,10 +51,20 @@ export async function createSession(
 
   await db
     .prepare(
-      `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, ip_address, user_agent)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
+      `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, ip_address, user_agent, device_name)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`
     )
-    .bind(id, userId, tokenHash, expiresAt, nowIso, nowIso, meta.ipAddress, meta.userAgent)
+    .bind(
+      id,
+      userId,
+      tokenHash,
+      expiresAt,
+      nowIso,
+      nowIso,
+      meta.ipAddress,
+      meta.userAgent,
+      meta.deviceName
+    )
     .run();
 
   return { id, token, expiresAt };

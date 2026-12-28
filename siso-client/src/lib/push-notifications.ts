@@ -32,17 +32,24 @@ Notifications.setNotificationHandler({
   }),
 });
 
-/** Android channels the backend sends to (`channelId` in lib/push.ts). */
+/**
+ * Android channels the backend sends to (`channelId` in lib/push.ts). Android fixes a channel's
+ * vibration when it is first created, so installs from before 1.4.0 keep their old setting.
+ */
 async function ensureChannels(): Promise<void> {
   if (Platform.OS !== 'android') return;
   await Promise.all([
     Notifications.setNotificationChannelAsync('default', {
       name: 'General',
       importance: AndroidImportance.HIGH,
+      enableVibrate: true,
+      vibrationPattern: [0, 250, 150, 250],
     }),
     Notifications.setNotificationChannelAsync('chat', {
       name: 'Messages',
       importance: AndroidImportance.HIGH,
+      enableVibrate: true,
+      vibrationPattern: [0, 250, 150, 250],
     }),
   ]);
 }

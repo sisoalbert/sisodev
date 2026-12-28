@@ -10,6 +10,12 @@ import {
 import { unlinkOwnerModelCalls } from "../lib/agent-costs.ts";
 import { recordAuditEvent, requestOrigin } from "../lib/audit.ts";
 import { avatarUrl, importGoogleAvatar } from "../lib/avatars.ts";
+import {
+  deviceNameFrom,
+  listConnections,
+  rememberDeviceName,
+  revokeConnection,
+} from "../lib/connections.ts";
 import { verifyGoogleIdToken } from "../lib/google-oidc.ts";
 import { assignUsername, isUniqueConstraintError } from "../lib/usernames.ts";
 import { sendEmail } from "../lib/email.ts";
@@ -152,6 +158,7 @@ authRoutes.post("/register", async (c) => {
   const session = await createSession(c.env.DB, userId, {
     ipAddress: ip === "unknown" ? null : ip,
     userAgent: c.req.header("User-Agent") ?? null,
+    deviceName: deviceNameFrom(c.req.raw),
   });
 
   const user: AuthUser = {
@@ -265,6 +272,7 @@ authRoutes.post("/login", async (c) => {
   const session = await createSession(c.env.DB, userRow.id, {
     ipAddress: ip === "unknown" ? null : ip,
     userAgent: c.req.header("User-Agent") ?? null,
+    deviceName: deviceNameFrom(c.req.raw),
   });
 
   const user: AuthUser = {
@@ -498,6 +506,7 @@ authRoutes.post("/google", async (c) => {
   const session = await createSession(c.env.DB, userRow.id, {
     ipAddress: ip === "unknown" ? null : ip,
     userAgent: c.req.header("User-Agent") ?? null,
+    deviceName: deviceNameFrom(c.req.raw),
   });
 
   const user: AuthUser = {
@@ -551,8 +560,34 @@ authRoutes.post("/logout-all", requireAuth, requireCsrfForCookieAuth, async (c) 
   return c.body(null, 204);
 });
 
+/** The devices this account is signed in on (Profile → Connections). */
+authRoutes.get("/sessions", requireAuth, async (c) => {
+  const sessions = await listConnections(c.env.DB, c.get("user").id, c.get("session").id);
+  return c.json({ sessions }, 200);
+});
+
+/** Signs one other device out. This device uses `/logout`, which also clears its cookie. */
+authRoutes.delete("/sessions/:id", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  if (id === c.get("session").id) {
+    return c.json({ error: "Use sign out for this device" }, 400);
+  }
+  if (!(await revokeConnection(c.env.DB, user.id, id))) {
+    return c.json({ error: "Device not found" }, 404);
+  }
+  await recordAuditEvent(c.env.DB, {
+    event: "session_revoked",
+    userId: user.id,
+    origin: requestOrigin(c.req.raw),
+  });
+  return c.body(null, 204);
+});
+
 authRoutes.get("/me", requireAuth, async (c) => {
   const user = c.get("user");
+  // The apps call this on launch, which names sessions from before device names were sent.
+  await rememberDeviceName(c.env.DB, c.get("session").id, deviceNameFrom(c.req.raw));
   if (user.username) {
     return c.json({ user }, 200);
   }

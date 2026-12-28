@@ -5,6 +5,7 @@ import { AgentModelPicker } from '@/components/agent-model-picker';
 import { DANGER, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { useSession } from '@/context/session';
+import { haptic } from '@/lib/haptics';
 import { useAgentsStore } from '@/store/agents-store';
 
 /** Picks the AI model an agent replies with (`/agents/model?id=…`). A tap saves it. */
@@ -29,7 +30,9 @@ export default function AgentModelScreen() {
     setError(null);
     try {
       await setModel(session, id, model);
+      haptic('success');
     } catch (e) {
+      haptic('error');
       setError(e instanceof Error ? e.message : 'Could not change the model');
     } finally {
       setSavingId(null);

@@ -1,13 +1,15 @@
 import { type Href, router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, StyleSheet, View } from 'react-native';
 
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, Pill, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
+import { haptic } from '@/lib/haptics';
 import { type AppNotification, type NotificationType, sendTestNotification } from '@/lib/notifications-api';
 import {
   enablePushNotifications,
@@ -81,6 +83,7 @@ export default function NotificationsScreen() {
 
   const handleRefresh = useCallback(async () => {
     if (!session) return;
+    haptic('tap');
     setRefreshing(true);
     const [nextPush] = await Promise.all([getPushStatus(), load(session)]);
     setPush(nextPush);
@@ -94,11 +97,14 @@ export default function NotificationsScreen() {
     try {
       const permission = await enablePushNotifications(session);
       if (permission === 'granted') {
+        haptic('success');
         setMessage({ text: 'Notifications are on for this device.', error: false });
       } else if (permission === 'denied') {
+        haptic('error');
         setMessage({ text: 'Notifications are blocked. Allow them to get alerts.', error: true });
       }
     } catch (e) {
+      haptic('error');
       setMessage({ text: errorText(e, 'Could not turn on notifications.'), error: true });
     } finally {
       setPush(await getPushStatus());
@@ -112,6 +118,7 @@ export default function NotificationsScreen() {
     setMessage(null);
     try {
       const { delivered } = await sendTestNotification(session);
+      haptic('success');
       setMessage({
         text:
           delivered > 0
@@ -121,6 +128,7 @@ export default function NotificationsScreen() {
       });
       void load(session);
     } catch (e) {
+      haptic('error');
       setMessage({ text: errorText(e, 'Could not send a test notification.'), error: true });
     } finally {
       setTesting(false);
@@ -141,6 +149,7 @@ export default function NotificationsScreen() {
     try {
       await remove(session, id);
     } catch (e) {
+      haptic('error');
       setMessage({ text: errorText(e, 'Could not delete the notification.'), error: true });
     } finally {
       setBusyId(null);
@@ -152,6 +161,7 @@ export default function NotificationsScreen() {
     try {
       await markAllRead(session);
     } catch (e) {
+      haptic('error');
       setMessage({ text: errorText(e, 'Could not mark notifications as read.'), error: true });
     }
   };
@@ -162,6 +172,7 @@ export default function NotificationsScreen() {
     try {
       await clear(session);
     } catch (e) {
+      haptic('error');
       setMessage({ text: errorText(e, 'Could not clear notifications.'), error: true });
     } finally {
       setBusyId(null);
@@ -382,6 +393,7 @@ export default function NotificationsScreen() {
         {notifications.length > 0 ? (
           <Pressable
             accessibilityRole="button"
+            haptic="warning"
             disabled={busyId !== null}
             onPress={handleClear}
             style={({ pressed }) => [styles.clearButton, (pressed || busyId === 'all') && styles.pressed]}>

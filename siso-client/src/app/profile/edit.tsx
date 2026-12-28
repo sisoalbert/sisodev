@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { AuthButton, AuthField, AuthLink, AuthScreen } from '@/components/auth-screen';
 import { useSession } from '@/context/session';
 import { AuthApiError } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const MIN_USERNAME_LENGTH = 3;
 const MAX_USERNAME_LENGTH = 20;
@@ -48,6 +49,7 @@ export default function EditProfileScreen() {
 
     const validationError = validateUsername(normalized);
     if (validationError) {
+      haptic('error');
       setError(validationError);
       return;
     }
@@ -58,8 +60,10 @@ export default function EditProfileScreen() {
     try {
       await updateUsername(normalized);
       setUsername(normalized);
+      haptic('success');
       setNotice('Username updated.');
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message

@@ -1,11 +1,12 @@
 import { type Href, router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { Children, Fragment, type PropsWithChildren, type ReactElement, type ReactNode } from 'react';
-import { Pressable, type RefreshControlProps, ScrollView, StyleSheet, View } from 'react-native';
+import { type RefreshControlProps, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/icon';
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
@@ -85,6 +86,7 @@ export function Row({
 
   return (
     <Pressable
+      haptic={destructive ? 'warning' : 'tap'}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={accessibilityLabel ?? title}
       disabled={disabled || !onPress}

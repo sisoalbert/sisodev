@@ -119,6 +119,7 @@ const EVENT_LABELS: Record<string, string> = {
   google_linked: "Linked Google",
   logout: "Signed out",
   logout_all: "Signed out everywhere",
+  session_revoked: "Signed out another device",
   password_reset: "Reset password",
   account_deleted: "Deleted account",
   admin_role_changed: "Role changed by admin",

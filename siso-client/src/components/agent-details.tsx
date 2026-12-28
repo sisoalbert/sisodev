@@ -1,9 +1,10 @@
 import { router, useFocusEffect } from 'expo-router';
 import { type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AgentContextCard } from '@/components/agent-context-card';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, Pill, Row, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';

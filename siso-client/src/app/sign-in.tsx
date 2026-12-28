@@ -2,7 +2,6 @@ import { Link, router, useLocalSearchParams } from 'expo-router';
 import { type ComponentRef, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -12,12 +11,14 @@ import {
 import { GoogleSignInButton } from '@/components/google-sign-in-button';
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { AuthLegalNotice } from '@/components/legal-document';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 import { AuthApiError } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -43,8 +44,10 @@ export default function SignInScreen() {
     setIsGoogleSubmitting(true);
     try {
       await signInWithGoogle(idToken);
+      haptic('success');
       router.replace('/');
     } catch (err) {
+      haptic('error');
       if (err instanceof AuthApiError) {
         setError(err.message);
       } else {
@@ -60,10 +63,12 @@ export default function SignInScreen() {
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      haptic('error');
       setError('Enter a valid email address.');
       return;
     }
     if (password.length === 0) {
+      haptic('error');
       setError('Enter your password.');
       return;
     }
@@ -72,8 +77,10 @@ export default function SignInScreen() {
     setIsSubmitting(true);
     try {
       await signIn(trimmedEmail, password);
+      haptic('success');
       router.replace('/');
     } catch (err) {
+      haptic('error');
       if (err instanceof AuthApiError) {
         setError(err.message);
       } else {
@@ -193,6 +200,7 @@ export default function SignInScreen() {
             accessibilityLabel="Sign in"
             accessibilityState={{ disabled: isBusy, busy: isSubmitting }}
             disabled={isBusy}
+            haptic="press"
             onPress={handleSubmit}
             style={({ pressed }) => [
               styles.submitButton,

@@ -94,7 +94,9 @@ The cursor is `<createdAt>|<id>`; pass the previous page's `nextCursor` back unc
   `subscribeToNotificationOpens`, `subscribeToNotificationsReceived`, `setAppBadgeCount`.
   - Native: `expo-notifications`. Foreground notifications show as banners; Android channels
     `default` ("General") and `chat` ("Messages") are created before asking for permission;
-    the Expo token uses the EAS `projectId` from `app.json`.
+    the Expo token uses the EAS `projectId` from `app.json`. Both channels vibrate since 1.4.0,
+    but Android fixes that when a channel is first created: installs updated from an older
+    version keep the old setting until the app is reinstalled.
     **Never call `getDevicePushTokenAsync` (or `getExpoPushTokenAsync` without `devicePushToken`)
     from a push-token listener**: fetching the device token fires the listener again. The hook's
     listener passes the event's token on and is not forced; registrations also share one

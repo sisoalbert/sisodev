@@ -2,7 +2,6 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,12 +12,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { HeaderAddButton } from '@/components/header-add-button';
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { haptic } from '@/lib/haptics';
 import {
   describeReminder,
   REMINDER_STATE_LABEL,
@@ -68,6 +69,7 @@ export default function AutomationsScreen() {
 
   const handleRefresh = useCallback(async () => {
     if (!session) return;
+    haptic('tap');
     setIsRefreshing(true);
     await load(session);
     setIsRefreshing(false);

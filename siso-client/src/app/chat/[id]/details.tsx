@@ -1,11 +1,12 @@
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AgentDetailsSections } from '@/components/agent-details';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, HeaderButton, Row, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
