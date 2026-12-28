@@ -123,11 +123,38 @@ export function Pill({ label, color, soft = true }: { label: string; color: stri
   );
 }
 
+type HeaderButtonProps = PropsWithChildren<{
+  accessibilityLabel: string;
+  onPress: () => void;
+}>;
+
+/** Round icon button for a `SubPage` top bar. */
+export function HeaderButton({ accessibilityLabel, onPress, children }: HeaderButtonProps) {
+  const theme = useTheme();
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      hitSlop={8}
+      style={({ pressed }) => [
+        styles.headerButton,
+        { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
+        pressed && styles.pressed,
+      ]}>
+      {children}
+    </Pressable>
+  );
+}
+
 type SubPageProps = PropsWithChildren<{
   title: string;
   subtitle?: string;
   /** Where the back button goes when there is no history (e.g. a page opened from a link). */
   backHref?: Href;
+  /** Shown at the top right, opposite the back button (a `HeaderButton`). */
+  headerAction?: ReactNode;
   /** Pull-to-refresh for the page body. */
   refreshControl?: ReactElement<RefreshControlProps>;
 }>;
@@ -137,6 +164,7 @@ export function SubPage({
   title,
   subtitle,
   backHref = '/profile',
+  headerAction,
   refreshControl,
   children,
 }: SubPageProps) {
@@ -164,18 +192,10 @@ export function SubPage({
             paddingRight: Math.max(Spacing.four, insets.right),
           },
         ]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={handleBack}
-          hitSlop={8}
-          style={({ pressed }) => [
-            styles.backButton,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-            pressed && styles.pressed,
-          ]}>
+        <HeaderButton accessibilityLabel="Back" onPress={handleBack}>
           <Icon name="arrow-left" size={20} color={theme.text} />
-        </Pressable>
+        </HeaderButton>
+        {headerAction}
       </View>
 
       <ScrollView
@@ -227,9 +247,11 @@ const styles = StyleSheet.create({
   },
   topBar: {
     width: '100%',
-    alignItems: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-  backButton: {
+  headerButton: {
     width: 40,
     height: 40,
     borderRadius: 20,
