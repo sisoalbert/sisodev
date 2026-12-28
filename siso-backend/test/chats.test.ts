@@ -342,13 +342,13 @@ describe("1:1 realtime chats", () => {
         type: "room.ready",
         myReadSeq: 0,
         peerReadSeq: 0,
-        lastSeq: 0,
+        lastSeq: 0, deletedMessageIds: [],
       });
       expect(await bobRoom.nextJson()).toEqual({
         type: "room.ready",
         myReadSeq: 0,
         peerReadSeq: 0,
-        lastSeq: 0,
+        lastSeq: 0, deletedMessageIds: [],
       });
 
       // Alice sends a message over WebSocket with clientId
@@ -694,6 +694,90 @@ describe("1:1 realtime chats", () => {
         unreadCount: 0,
         myReadSeq: 2,
       });
+    });
+  });
+
+  describe("deleting messages", () => {
+    async function openWithMessages(texts: string[]) {
+      const alice = await register("rm-alice@example.com", "rm_alice");
+      const bob = await register("rm-bob@example.com", "rm_bob");
+      const { conversation } = (
+        await (await api(`${CHATS}/direct`, alice.token, "POST", { peerUserId: bob.id })).json()
+      ) as { conversation: ConversationSummary };
+      const messages: ChatMessage[] = [];
+      for (const text of texts) {
+        const res = await api(`${CHATS}/${conversation.id}/messages`, alice.token, "POST", { text });
+        expect(res.status).toBe(201);
+        messages.push(((await res.json()) as { message: ChatMessage }).message);
+      }
+      const url = `${CHATS}/${conversation.id}`;
+      const summary = async (token: string) =>
+        ((await (await api(url, token)).json()) as { conversation: ConversationSummary }).conversation;
+      return { alice, bob, url, conversationId: conversation.id, messages, summary };
+    }
+
+    it("deletes a message for both people and moves the preview and unread count back", async () => {
+      const { alice, bob, url, conversationId, messages, summary } = await openWithMessages([
+        "first",
+        "second",
+      ]);
+      const ticket = await mintTicket(bob.token, { scope: "room", conversationId });
+      const room = await connectSocket(`${url}/ws?ticket=${encodeURIComponent(ticket)}`);
+      expect(await room.nextJson()).toMatchObject({ type: "room.ready", deletedMessageIds: [] });
+      const inboxTicket = await mintTicket(bob.token, { scope: "inbox" });
+      const inbox = await connectSocket(`${CHATS}/ws?ticket=${encodeURIComponent(inboxTicket)}`);
+      expect(await inbox.nextJson()).toEqual({ type: "inbox.ready" });
+
+      const res = await api(`${url}/messages/${messages[1].id}`, alice.token, "DELETE");
+      expect(res.status).toBe(204);
+
+      expect(await room.nextJson()).toEqual({ type: "message.deleted", messageId: messages[1].id });
+      expect(await inbox.nextJson()).toMatchObject({
+        type: "conversation.updated",
+        lastMessage: { id: messages[0].id, text: "first" },
+        unreadCount: 1,
+      });
+      const page = (await (await api(`${url}/messages`, bob.token)).json()) as {
+        messages: ChatMessage[];
+      };
+      expect(page.messages.map((m) => m.text)).toEqual(["first"]);
+      expect(await summary(bob.token)).toMatchObject({
+        lastMessage: { text: "first" },
+        unreadCount: 1,
+      });
+
+      // Deleting the only message left clears the preview.
+      expect((await api(`${url}/messages/${messages[0].id}`, alice.token, "DELETE")).status).toBe(204);
+      expect(await summary(bob.token)).toMatchObject({ lastMessage: null, unreadCount: 0 });
+
+      // A device that was offline learns about both deletions when it reconnects.
+      const later = await mintTicket(bob.token, { scope: "room", conversationId });
+      const reconnected = await connectSocket(`${url}/ws?ticket=${encodeURIComponent(later)}`);
+      expect(await reconnected.nextJson()).toMatchObject({
+        type: "room.ready",
+        lastSeq: 0,
+        deletedMessageIds: [messages[0].id, messages[1].id],
+      });
+
+      // New messages still get a fresh, higher seq.
+      const next = await api(`${url}/messages`, alice.token, "POST", { text: "third" });
+      expect(((await next.json()) as { message: ChatMessage }).message.seq).toBe(3);
+
+      room.close();
+      inbox.close();
+      reconnected.close();
+    });
+
+    it("only lets participants delete their own messages", async () => {
+      const { alice, bob, url, messages } = await openWithMessages(["mine"]);
+      const eve = await register("rm-eve@example.com", "rm_eve");
+      const target = `${url}/messages/${messages[0].id}`;
+
+      expect((await api(target, null, "DELETE")).status).toBe(401);
+      expect((await api(target, eve.token, "DELETE")).status).toBe(404);
+      expect((await api(target, bob.token, "DELETE")).status).toBe(403);
+      expect((await api(target, alice.token, "DELETE")).status).toBe(204);
+      expect((await api(target, alice.token, "DELETE")).status).toBe(404);
     });
   });
 

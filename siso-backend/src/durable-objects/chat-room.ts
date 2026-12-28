@@ -4,6 +4,7 @@ import { listAgentReminders, PROMPT_REMINDER_LIMIT, runAgentTurn } from "../lib/
 import {
   type AgentRun,
   recordAgentActivity,
+  redactRunSteps,
   runMetrics,
   type StoredAgentRun,
 } from "../lib/agent-trace.ts";
@@ -29,6 +30,7 @@ import {
   chatNotificationGroup,
   markNotificationGroupRead,
   notifyUser,
+  retractNotification,
 } from "../lib/notifications.ts";
 import type { AgentChatTurn } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
@@ -48,6 +50,8 @@ const SEND_RATE_LIMIT_COUNT = 30;
 const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
 /** Agent run traces kept per room (oldest dropped first). */
 const AGENT_RUN_LIMIT = 300;
+/** Deleted message ids kept per room (never their text) for clients that were offline. */
+const DELETED_MESSAGE_LIMIT = 200;
 
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
 const AGENT_RATE_LIMITED_REPLY =
@@ -116,6 +120,14 @@ export type MarkReadResult =
       error: string;
     };
 
+export type DeleteMessageResult =
+  | { ok: true }
+  | {
+      ok: false;
+      status: 403 | 404 | 429;
+      error: string;
+    };
+
 type AgentRunRow = {
   id: string;
   trigger: string;
@@ -169,7 +181,7 @@ function mapMessageRow(row: MessageRow): ChatMessage {
  * - Syncs conversation summaries to D1 and pushes live updates to both participants' `UserInbox` DOs.
  */
 export class ChatRoom extends DurableObject<AppBindings> {
-  // Short-window in-memory burst limiter per participant (safe to reset across hibernation).
+  // Short-window in-memory burst limiter per participant and action (safe to reset across hibernation).
   private readonly sendTimestamps = new Map<string, number[]>();
   // The AI agent in this room, if any. `undefined` until looked up; a room's participants never
   // change, so the answer is kept for as long as the object stays in memory.
@@ -204,6 +216,10 @@ export class ChatRoom extends DurableObject<AppBindings> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_client
           ON messages(sender_id, client_id) WHERE client_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS deleted_messages (
+          n INTEGER PRIMARY KEY AUTOINCREMENT,
+          message_id TEXT NOT NULL UNIQUE
+        );
         CREATE TABLE IF NOT EXISTS sync_state (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           version INTEGER NOT NULL DEFAULT 0,
@@ -758,16 +774,16 @@ export class ChatRoom extends DurableObject<AppBindings> {
     }
   }
 
-  private checkBurstRateLimit(userId: string): boolean {
+  private checkBurstRateLimit(key: string): boolean {
     const now = Date.now();
     const cutoff = now - SEND_RATE_LIMIT_WINDOW_MS;
-    const history = (this.sendTimestamps.get(userId) ?? []).filter((ts) => ts > cutoff);
+    const history = (this.sendTimestamps.get(key) ?? []).filter((ts) => ts > cutoff);
     if (history.length >= SEND_RATE_LIMIT_COUNT) {
-      this.sendTimestamps.set(userId, history);
+      this.sendTimestamps.set(key, history);
       return false;
     }
     history.push(now);
-    this.sendTimestamps.set(userId, history);
+    this.sendTimestamps.set(key, history);
     return true;
   }
 
@@ -1035,6 +1051,129 @@ export class ChatRoom extends DurableObject<AppBindings> {
   }
 
   /**
+   * Deletes one message for both participants. People can delete what they sent; in an agent chat
+   * the owner can also delete the agent's messages. The text is removed everywhere it was copied:
+   * this log, the D1 preview, the recipient's notification and the agent's run traces.
+   */
+  async deleteMessage(input: { userId: string; messageId: string }): Promise<DeleteMessageResult> {
+    const meta = this.getMeta();
+    if (!meta || (input.userId !== meta.user_a_id && input.userId !== meta.user_b_id)) {
+      return { ok: false, status: 403, error: "Not a participant in this chat" };
+    }
+    if (!this.checkBurstRateLimit(`delete:${input.userId}`)) {
+      return {
+        ok: false,
+        status: 429,
+        error: "You are deleting messages too quickly. Please wait a moment.",
+      };
+    }
+
+    const agentId = await this.getAgentUserId(meta);
+    const sql = this.ctx.storage.sql;
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const row = sql
+        .exec<MessageRow>(
+          "SELECT seq, id, client_id, sender_id, text, created_at FROM messages WHERE id = ?",
+          input.messageId
+        )
+        .toArray()[0];
+      if (!row) {
+        return { status: 404 as const };
+      }
+      if (row.sender_id !== input.userId && row.sender_id !== agentId) {
+        return { status: 403 as const };
+      }
+
+      sql.exec("DELETE FROM messages WHERE seq = ?", row.seq);
+      sql.exec("INSERT OR IGNORE INTO deleted_messages (message_id) VALUES (?)", row.id);
+      sql.exec(
+        "DELETE FROM deleted_messages WHERE n <= (SELECT MAX(n) FROM deleted_messages) - ?",
+        DELETED_MESSAGE_LIMIT
+      );
+
+      if (agentId) {
+        const runs = sql
+          .exec<{ id: string; steps: string }>(
+            "SELECT id, steps FROM agent_runs WHERE reply_seq = ?1 OR answered_seq = ?1",
+            row.seq
+          )
+          .toArray();
+        for (const run of runs) {
+          sql.exec("UPDATE agent_runs SET steps = ? WHERE id = ?", redactRunSteps(run.steps), run.id);
+        }
+        // Nothing left to answer: drop the reply the agent still owes.
+        sql.exec(
+          `DELETE FROM agent_pending WHERE NOT EXISTS (
+             SELECT 1 FROM messages WHERE sender_id != ?1
+               AND seq > COALESCE((SELECT MAX(seq) FROM messages WHERE sender_id = ?1), 0))`,
+          agentId
+        );
+      }
+
+      return { status: 200 as const, row, snapshot: this.buildSnapshotSync(meta, true) };
+    });
+
+    if (outcome.status === 404) {
+      return { ok: false, status: 404, error: "Message not found" };
+    }
+    if (outcome.status === 403) {
+      return { ok: false, status: 403, error: "You can only delete messages you sent" };
+    }
+
+    const { row, snapshot } = outcome;
+    this.broadcast({ type: "message.deleted", messageId: row.id });
+    await this.syncD1(meta, snapshot);
+    await this.notifyInboxes(meta, snapshot, (state) => ({
+      type: "conversation.updated",
+      updatedAt: snapshot.lastMessage?.createdAt ?? new Date().toISOString(),
+      ...state,
+    }));
+
+    const recipientId = row.sender_id === meta.user_a_id ? meta.user_b_id : meta.user_a_id;
+    if (recipientId !== agentId) {
+      await this.retractMessageNotification(meta, recipientId, row.text);
+    }
+    return { ok: true };
+  }
+
+  /** Removes a deleted message's text from the recipient's notifications. Best-effort. */
+  private async retractMessageNotification(
+    meta: RoomMetaRow,
+    recipientId: string,
+    text: string
+  ): Promise<void> {
+    const { myReadSeq } = this.getReadWatermarks(recipientId);
+    const newestUnread = this.ctx.storage.sql
+      .exec<{ text: string }>(
+        "SELECT text FROM messages WHERE sender_id != ? AND seq > ? ORDER BY seq DESC LIMIT 1",
+        recipientId,
+        myReadSeq
+      )
+      .toArray()[0];
+    try {
+      await retractNotification(this.env.DB, {
+        userId: recipientId,
+        groupKey: chatNotificationGroup(meta.conversation_id),
+        body: truncatePreview(text),
+        replacement: newestUnread
+          ? {
+              body: truncatePreview(newestUnread.text),
+              count: this.countUnreadForUser(recipientId, myReadSeq),
+            }
+          : null,
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_notification_retract_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
+    }
+  }
+
+  /**
    * Posts a message as this room's agent without a model call (used by the reminders cron). Only
    * the agent that belongs to this room can post; the owner is pushed like for any agent message.
    */
@@ -1207,7 +1346,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     );
     await this.healD1IfDirty(meta);
 
-    const { myReadSeq, peerReadSeq, lastSeq } = this.ctx.storage.transactionSync(() => {
+    const { myReadSeq, peerReadSeq, lastSeq, deletedMessageIds } = this.ctx.storage.transactionSync(() => {
       const watermarks = this.getReadWatermarks(userId);
       const maxSeqRow = this.ctx.storage.sql
         .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")
@@ -1216,6 +1355,10 @@ export class ChatRoom extends DurableObject<AppBindings> {
         myReadSeq: watermarks.myReadSeq,
         peerReadSeq: watermarks.peerReadSeq,
         lastSeq: maxSeqRow.max_seq,
+        deletedMessageIds: this.ctx.storage.sql
+          .exec<{ message_id: string }>("SELECT message_id FROM deleted_messages ORDER BY n DESC")
+          .toArray()
+          .map((row) => row.message_id),
       };
     });
 
@@ -1231,6 +1374,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       myReadSeq,
       peerReadSeq,
       lastSeq,
+      deletedMessageIds,
     });
 
     return new Response(null, { status: 101, webSocket: client });

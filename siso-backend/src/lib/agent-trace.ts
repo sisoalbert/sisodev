@@ -85,6 +85,27 @@ export function parseRunSteps(stepsJson: string): AgentTraceStep[] {
   }
 }
 
+/**
+ * A stored run's steps without anything quoted from the chat (text, tool arguments and results,
+ * reminder titles), for when one of its messages is deleted. Timings, tokens and costs stay.
+ */
+export function redactRunSteps(stepsJson: string): string {
+  return JSON.stringify(
+    parseRunSteps(stepsJson).map((step): AgentTraceStep => {
+      switch (step.kind) {
+        case "model": {
+          const { text: _text, ...rest } = step;
+          return rest;
+        }
+        case "tool":
+          return { ...step, args: null, result: null };
+        case "reminder":
+          return { ...step, title: "" };
+      }
+    })
+  );
+}
+
 export function cutText(value: string, max = MAX_STEP_TEXT): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }

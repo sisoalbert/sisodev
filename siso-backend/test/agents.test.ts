@@ -1,5 +1,6 @@
 import { SELF, env, listDurableObjectIds, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ChatRoom } from "../src/durable-objects/chat-room.ts";
 import type { Agent } from "../src/lib/agents.ts";
 import { AGENT_MODELS, DEFAULT_AGENT_MODEL } from "../src/lib/agent-models.ts";
 import type { ChatMessage, ConversationSummary, PeerUser } from "../src/lib/chats.ts";
@@ -65,6 +66,10 @@ async function messagesOf(token: string, conversationId: string): Promise<ChatMe
   const res = await api(`${CHATS}/${conversationId}/messages`, token);
   expect(res.status).toBe(200);
   return ((await res.json()) as { messages: ChatMessage[] }).messages.reverse();
+}
+
+function roomOf(conversationId: string): DurableObjectStub<ChatRoom> {
+  return env.CHAT_ROOMS.getByName(conversationId) as unknown as DurableObjectStub<ChatRoom>;
 }
 
 /** Runs the room's alarm, which is where the agent's reply is written. */
@@ -391,6 +396,46 @@ describe("agents", () => {
     expect(inboxIds.map((id) => id.toString())).not.toContain(
       env.USER_INBOXES.idFromName(agent.userId).toString()
     );
+  });
+
+  it("lets the owner delete the agent's messages, from its history and traces too", async () => {
+    const owner = await register("owner@example.com");
+    const agent = await createAgent(owner.token);
+    const conversation = await openChat(owner.token, agent.userId);
+    const url = `${CHATS}/${conversation.id}/messages`;
+    await api(url, owner.token, "POST", { text: "Hi" });
+    modelReply = { status: 200, content: "A secret reply" };
+    await runRoomAlarm(conversation.id);
+    const stub = roomOf(conversation.id);
+    expect((await stub.getRecentAgentRuns(1))[0].stepsJson).toContain("A secret reply");
+
+    const [, reply] = await messagesOf(owner.token, conversation.id);
+    expect((await api(`${url}/${reply.id}`, owner.token, "DELETE")).status).toBe(204);
+
+    expect((await messagesOf(owner.token, conversation.id)).map((m) => m.text)).toEqual(["Hi"]);
+    const [run] = await stub.getRecentAgentRuns(1);
+    expect(run.stepsJson).toContain('"kind":"model"');
+    expect(run.stepsJson).not.toContain("A secret reply");
+
+    await api(url, owner.token, "POST", { text: "Again" });
+    await runRoomAlarm(conversation.id);
+    expect(JSON.stringify(modelRequests[1].messages)).not.toContain("A secret reply");
+  });
+
+  it("does not answer a message deleted before the agent got to it", async () => {
+    const owner = await register("owner@example.com");
+    const agent = await createAgent(owner.token);
+    const conversation = await openChat(owner.token, agent.userId);
+    const url = `${CHATS}/${conversation.id}/messages`;
+    const stub = roomOf(conversation.id);
+    const sent = await api(url, owner.token, "POST", { text: "Never mind" });
+    const { message } = (await sent.json()) as { message: ChatMessage };
+
+    expect((await stub.deleteMessage({ userId: owner.id, messageId: message.id })).ok).toBe(true);
+    await runRoomAlarm(conversation.id);
+
+    expect(modelRequests).toHaveLength(0);
+    expect(await messagesOf(owner.token, conversation.id)).toEqual([]);
   });
 
   it("deletes an agent together with its chats", async () => {

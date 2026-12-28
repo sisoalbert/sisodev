@@ -167,6 +167,40 @@ export async function markNotificationGroupRead(
     .run();
 }
 
+/**
+ * Takes a deleted chat message out of the notifications list. Only acts while the entry still
+ * shows that message: it then shows `replacement` (the newest message still unread), or is removed
+ * when there is none. A push already delivered to a device cannot be recalled.
+ */
+export async function retractNotification(
+  db: D1Database,
+  input: {
+    userId: string;
+    groupKey: string;
+    body: string;
+    replacement: { body: string; count: number } | null;
+  }
+): Promise<void> {
+  const body = clip(input.body, MAX_BODY_LENGTH);
+  const statement = input.replacement
+    ? db
+        .prepare(
+          `UPDATE notifications SET body = ?4, count = ?5
+            WHERE user_id = ?1 AND group_key = ?2 AND body = ?3`
+        )
+        .bind(
+          input.userId,
+          input.groupKey,
+          body,
+          clip(input.replacement.body, MAX_BODY_LENGTH),
+          input.replacement.count
+        )
+    : db
+        .prepare("DELETE FROM notifications WHERE user_id = ?1 AND group_key = ?2 AND body = ?3")
+        .bind(input.userId, input.groupKey, body);
+  await statement.run();
+}
+
 export function chatNotificationGroup(conversationId: string): string {
   return `chat:${conversationId}`;
 }

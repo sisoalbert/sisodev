@@ -413,6 +413,26 @@ chatsRoutes.post("/:id/messages", requireAuth, requireCsrfForCookieAuth, async (
   );
 });
 
+/** Deletes one message for both participants (docs/chats.md, Deleting messages). */
+chatsRoutes.delete("/:id/messages/:messageId", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const conversationId = c.req.param("id");
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const result = await c.env.CHAT_ROOMS.getByName(conversationId).deleteMessage({
+    userId: user.id,
+    messageId: c.req.param("messageId"),
+  });
+  if (!result.ok) {
+    return c.json({ error: result.error }, result.status);
+  }
+  return c.body(null, 204);
+});
+
 chatsRoutes.post("/:id/read", requireAuth, requireCsrfForCookieAuth, async (c) => {
   const user = c.get("user");
   const conversationId = c.req.param("id");

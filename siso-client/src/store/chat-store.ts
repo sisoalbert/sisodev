@@ -120,6 +120,16 @@ function mergeMessages(
   });
 }
 
+/** Leaves out deleted messages, e.g. from a page that was requested before the deletion. */
+function withoutDeleted(
+  messages: ChatMessageItem[],
+  deleted: Record<string, true>
+): ChatMessageItem[] {
+  return messages.some((item) => deleted[item.id])
+    ? messages.filter((item) => !deleted[item.id])
+    : messages;
+}
+
 const MAX_CATCH_UP_PAGES = 5;
 
 function errorMessage(error: unknown): string {
@@ -131,6 +141,8 @@ type ChatState = {
   conversationsStatus: 'idle' | 'loading' | 'ready' | 'error';
   conversationsError: string | null;
   deletedConversationIds: Record<string, true>;
+  /** Messages deleted while the app is open, so a late page or event cannot bring them back. */
+  deletedMessageIds: Record<string, true>;
   threads: Record<string, ThreadState>;
 
   loadConversations: (token: string) => Promise<void>;
@@ -147,6 +159,8 @@ type ChatState = {
     message: ChatMessage,
     currentUserId: string
   ) => void;
+  /** Drops messages (by server id, or local id for unsent ones) from the cached thread. */
+  removeMessages: (conversationId: string, messageIds: string[]) => void;
   markOptimisticFailed: (conversationId: string, clientId: string) => void;
   retryOptimistic: (conversationId: string, clientId: string) => void;
   applyRoomReady: (conversationId: string, myReadSeq: number, peerReadSeq: number) => void;
@@ -165,6 +179,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   conversationsStatus: 'idle',
   conversationsError: null,
   deletedConversationIds: {},
+  deletedMessageIds: {},
   threads: {},
 
   loadConversations: async (token) => {
@@ -305,7 +320,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...state.threads,
             [conversationId]: {
               ...latest,
-              messages: mergeMessages(baseMessages, incoming),
+              messages: withoutDeleted(
+                mergeMessages(baseMessages, incoming),
+                state.deletedMessageIds
+              ),
               status: 'ready',
               error: null,
               hasMore: nextHasMore,
@@ -372,7 +390,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...state.threads,
             [conversationId]: {
               ...latest,
-              messages: mergeMessages(latest.messages, page.messages.map(toMessageItem)),
+              messages: withoutDeleted(
+                mergeMessages(latest.messages, page.messages.map(toMessageItem)),
+                state.deletedMessageIds
+              ),
               hasMore: page.hasMore,
               loadingEarlier: false,
             },
@@ -428,7 +449,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ...state.threads,
               [conversationId]: {
                 ...latest,
-                messages: mergeMessages(latest.messages, page.messages.map(toMessageItem)),
+                messages: withoutDeleted(
+                mergeMessages(latest.messages, page.messages.map(toMessageItem)),
+                state.deletedMessageIds
+              ),
                 status: 'ready',
                 myReadSeq: Math.max(latest.myReadSeq, page.myReadSeq),
                 peerReadSeq: Math.max(latest.peerReadSeq, page.peerReadSeq),
@@ -461,7 +485,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...state.threads,
             [conversationId]: {
               ...latest,
-              messages: mergeMessages(unsent, page.messages.map(toMessageItem)),
+              messages: withoutDeleted(
+                mergeMessages(unsent, page.messages.map(toMessageItem)),
+                state.deletedMessageIds
+              ),
               status: 'ready',
               hasMore: page.hasMore,
               myReadSeq: Math.max(latest.myReadSeq, page.myReadSeq),
@@ -495,6 +522,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   reconcileServerMessage: (conversationId, message, currentUserId) => {
     set((state) => {
+      if (state.deletedMessageIds[message.id]) {
+        return state;
+      }
       const current = state.threads[conversationId] ?? {
         ...EMPTY_THREAD,
         status: 'ready',
@@ -534,6 +564,31 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.threads,
           [conversationId]: nextThread,
         },
+      };
+    });
+  },
+
+  removeMessages: (conversationId, messageIds) => {
+    if (messageIds.length === 0) {
+      return;
+    }
+    set((state) => {
+      const deletedMessageIds = { ...state.deletedMessageIds };
+      for (const id of messageIds) {
+        deletedMessageIds[id] = true;
+      }
+      const current = state.threads[conversationId];
+      return {
+        deletedMessageIds,
+        threads: current
+          ? {
+              ...state.threads,
+              [conversationId]: {
+                ...current,
+                messages: withoutDeleted(current.messages, deletedMessageIds),
+              },
+            }
+          : state.threads,
       };
     });
   },
@@ -661,7 +716,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return {
           ...conv,
-          lastMessage: event.lastMessage ?? conv.lastMessage,
+          // Null once every message in the chat has been deleted.
+          lastMessage: event.lastMessage,
           unreadCount: event.unreadCount,
           myReadSeq: Math.max(conv.myReadSeq, event.myReadSeq),
           peerReadSeq: Math.max(conv.peerReadSeq, event.peerReadSeq),
@@ -695,6 +751,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       conversationsStatus: 'idle',
       conversationsError: null,
       deletedConversationIds: {},
+      deletedMessageIds: {},
       threads: {},
     }),
 }));

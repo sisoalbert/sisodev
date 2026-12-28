@@ -2,10 +2,11 @@ import { Chat, type IMessage, type MessageMenuItem } from '@kesha-antonov/react-
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AvatarBadge } from '@/components/avatar-badge';
+import { DeleteMessageDialog } from '@/components/delete-message-dialog';
 import { Icon } from '@/components/icon';
 import { DANGER, Pill, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -19,6 +20,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { AuthApiError } from '@/lib/auth-api';
 import {
   buildWebSocketUrl,
+  deleteMessage,
   generateClientId,
   markConversationRead,
   requestWsTicket,
@@ -62,6 +64,18 @@ function renderRetryIcon({ color, size }: { color: string; size: number }) {
   );
 }
 
+function renderDeleteIcon({ size }: { size: number }) {
+  return (
+    <SymbolView
+      name={{ ios: 'trash', android: 'delete', web: 'delete' }}
+      size={size}
+      tintColor={DANGER}
+      weight="regular"
+      style={styles.menuIcon}
+    />
+  );
+}
+
 export default function ChatDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const conversationId = typeof id === 'string' ? id : '';
@@ -92,6 +106,12 @@ export default function ChatDetailScreen() {
     conversationId: string;
     messageId: string | null;
   } | null>(null);
+  // The message waiting for the user to confirm its deletion.
+  const [deleteTarget, setDeleteTarget] = useState<{
+    conversationId: string;
+    messageId: string;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [missingFor, setMissingFor] = useState<string | null>(null);
   // Set once a fresh message page for this visit has succeeded (not just cached history).
   const [initialLoadFor, setInitialLoadFor] = useState<string | null>(null);
@@ -272,8 +292,10 @@ export default function ChatDetailScreen() {
 
         if (event.type === 'room.ready') {
           store.applyRoomReady(conversationId, event.myReadSeq, event.peerReadSeq);
+          // Messages deleted while this device was not connected.
+          store.removeMessages(conversationId, event.deletedMessageIds ?? []);
 
-          const currentMessages = store.threads[conversationId]?.messages ?? [];
+          const currentMessages = useChatStore.getState().threads[conversationId]?.messages ?? [];
           const localMaxSeq = currentMessages.reduce(
             (max, item) => (item.seq !== null && item.seq > max ? item.seq : max),
             0
@@ -302,6 +324,11 @@ export default function ChatDetailScreen() {
           clearAckTimeout(event.message.clientId);
           setSendError(null);
           store.reconcileServerMessage(conversationId, event.message, currentUserId);
+          return;
+        }
+
+        if (event.type === 'message.deleted') {
+          store.removeMessages(conversationId, [event.messageId]);
           return;
         }
 
@@ -497,6 +524,48 @@ export default function ChatDetailScreen() {
     [currentUserId, conversationId, dispatchMessage]
   );
 
+  const requestDelete = useCallback(
+    (message: IMessage) => {
+      const messageId = String(message._id);
+      if (message.isFailed) {
+        // Never reached the server, so there is nothing to confirm or delete there.
+        useChatStore.getState().removeMessages(conversationId, [messageId]);
+        return;
+      }
+      Keyboard.dismiss();
+      setDeleteTarget({ conversationId, messageId });
+    },
+    [conversationId]
+  );
+
+  const confirmDelete = async () => {
+    if (!session || !deleteTarget || deleting) {
+      return;
+    }
+    const target = deleteTarget;
+    setDeleting(true);
+    setSendError(null);
+    try {
+      await deleteMessage(session, target.conversationId, target.messageId);
+      const store = useChatStore.getState();
+      store.removeMessages(target.conversationId, [target.messageId]);
+      // Every loaded message is gone but older ones exist: fetch them.
+      const left = useChatStore.getState().threads[target.conversationId];
+      if (left?.hasMore && !left.messages.some((item) => item.seq !== null)) {
+        void store.loadMessages(session, target.conversationId);
+      }
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Could not delete message.');
+    } finally {
+      setDeleting(false);
+      setDeleteTarget(null);
+    }
+  };
+
+  const peerUsername = conversation?.peer.username ?? null;
+  const peerAvatarUrl = conversation?.peer.avatarUrl ?? null;
+  const peerAgent = conversation?.peer.agent ?? null;
+
   const getMessageActions = useCallback(
     (message: IMessage): MessageMenuItem[] => {
       if (message.system) {
@@ -519,14 +588,25 @@ export default function ChatDetailScreen() {
           onPress: () => copyTextToClipboard(message.text),
         });
       }
+      // Your own messages, and in an agent chat the agent's too (the server enforces the same).
+      const canDelete =
+        !message.pending &&
+        currentUserId != null &&
+        (message.user._id === currentUserId || peerAgent !== null);
+      if (canDelete) {
+        items.push({
+          key: 'delete',
+          label: 'Delete',
+          icon: renderDeleteIcon,
+          destructive: true,
+          onPress: () => requestDelete(message),
+        });
+      }
       return items;
     },
-    [currentUserId, handleRetryMessage]
+    [currentUserId, peerAgent, handleRetryMessage, requestDelete]
   );
 
-  const peerUsername = conversation?.peer.username ?? null;
-  const peerAvatarUrl = conversation?.peer.avatarUrl ?? null;
-  const peerAgent = conversation?.peer.agent ?? null;
   const peerReadSeq = thread?.peerReadSeq ?? conversation?.peerReadSeq ?? 0;
 
   const chatMessages = useMemo<IMessage[]>(() => {
@@ -562,6 +642,11 @@ export default function ChatDetailScreen() {
     peerAgent,
     peerReadSeq,
   ]);
+
+  // False once the message is gone, e.g. deleted on another device while the dialog is open.
+  const deleteTargetExists =
+    deleteTarget?.conversationId === conversationId &&
+    Boolean(thread?.messages.some((item) => item.id === deleteTarget.messageId));
 
   const handleLoadEarlier = useCallback(() => {
     if (session && conversationId) {
@@ -700,6 +785,15 @@ export default function ChatDetailScreen() {
           </View>
         )}
       </View>
+
+      {deleteTargetExists && !missingConversation ? (
+        <DeleteMessageDialog
+          forBoth={peerAgent === null}
+          deleting={deleting}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => void confirmDelete()}
+        />
+      ) : null}
     </View>
   );
 }

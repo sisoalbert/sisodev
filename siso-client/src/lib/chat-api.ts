@@ -49,8 +49,16 @@ export type MessagePageResponse = {
 };
 
 export type RoomServerEvent =
-  | { type: 'room.ready'; myReadSeq: number; peerReadSeq: number; lastSeq: number }
+  | {
+      type: 'room.ready';
+      myReadSeq: number;
+      peerReadSeq: number;
+      lastSeq: number;
+      /** Recently deleted messages; missing from a server older than message deletion. */
+      deletedMessageIds?: string[];
+    }
   | { type: 'message.created'; message: ChatMessage }
+  | { type: 'message.deleted'; messageId: string }
   | { type: 'read.updated'; userId: string; readSeq: number; readAt: string }
   | { type: 'error'; code: string; message: string; clientId?: string };
 
@@ -187,6 +195,24 @@ export async function sendMessageHttp(
     myReadSeq: number;
     peerReadSeq: number;
   };
+}
+
+/** Deletes a message for both participants. A message that is already gone counts as deleted. */
+export async function deleteMessage(
+  token: string,
+  conversationId: string,
+  messageId: string
+): Promise<void> {
+  const response = await authFetch(
+    `/api/v1/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    }
+  );
+  if (response.status !== 404) {
+    await expectOk(response);
+  }
 }
 
 export async function markConversationRead(

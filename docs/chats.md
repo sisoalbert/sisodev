@@ -27,10 +27,21 @@ Users find each other by username prefix or exact email address and chat in real
 - `GET /api/v1/chats/:id` — single conversation summary (`404` for non-participants).
 - `GET /api/v1/chats/:id/messages?beforeSeq=<n>&afterSeq=<n>&limit=<n>` — cursor pagination (`beforeSeq`) and reconnect catch-up (`afterSeq`).
 - `POST /api/v1/chats/:id/messages` — REST send fallback (`{ text, clientId? }`).
+- `DELETE /api/v1/chats/:id/messages/:messageId` — delete one message for both participants (`204`; `403` for a message you may not delete, `404` when it is already gone).
 - `POST /api/v1/chats/:id/read` — REST mark-read fallback (`{ readSeq }`).
 - `POST /api/v1/chats/ws-ticket` — mint a single-use 30-second scoped ticket (`{ scope: "inbox" }` or `{ scope: "room", conversationId }`).
 - `GET /api/v1/chats/ws?ticket=...` — upgrade to `UserInbox` DO (validates `Origin` when present: allowed website origins, or the Worker's own origin, which is what React Native sends on every native handshake). These routes run before authentication, so failed attempts are rate-limited by IP (30/min) and the ticket's user id must be UUID-shaped and belong to an existing user (one D1 read) before any Durable Object is addressed, preventing unauthenticated DO creation or flooding.
 - `GET /api/v1/chats/:id/ws?ticket=...` — upgrade to `ChatRoom` DO (validates `Origin`, ticket scope, and D1 membership).
+
+## Deleting messages
+
+Long-press a message → **Delete** (after Copy), then confirm. It is a hard delete for both participants: no "message deleted" placeholder is left.
+
+- **Who**: you can delete messages you sent. In an agent chat the owner can also delete the agent's messages. You cannot delete what another person sent you. `ChatRoom.deleteMessage` enforces this; the client only hides the button. A burst limit (30 / 10s per user) applies.
+- **What goes**: the row in the room's `messages`, the preview, unread count and order in D1 (recomputed from what is left; `lastMessage` is `null` when nothing is), the recipient's entry in the notifications list if it still shows that message, and, in agent chats, the text, tool arguments and results in the traces (`agent_runs`) of the run that answered or posted it (timings, tokens and costs stay). The agent no longer sees it in its history, and a message deleted before the agent got to it is not answered. What the agent already saved to its memory or as reminders stays, and a push already shown on a device cannot be recalled.
+- **Live updates**: the room broadcasts `message.deleted` and both inboxes get a `conversation.updated`. The room keeps the ids (never the text) of its last 200 deletions in `deleted_messages` and sends them in `room.ready` as `deletedMessageIds`, so a device that was offline drops its cached copies.
+- **Client**: `store/chat-store.ts` `removeMessages` drops them and remembers the ids until the app closes, so a page requested before the deletion cannot bring one back. A message that failed to send is removed locally without asking. `components/delete-message-dialog.tsx` is the confirmation.
+- Needs no D1 migration. Deploy the backend before the client.
 
 ## Account deletion
 

@@ -553,6 +553,28 @@ describe("notification sources", () => {
     await waitFor(async () => (await list(bob.token)).unreadCount === 0);
   });
 
+  it("takes a deleted chat message out of the recipient's notifications", async () => {
+    const alice = await register("chat-alice@example.com", "alice");
+    const bob = await register("chat-bob@example.com", "bob");
+    const direct = await api(alice.token, `${CHATS}/direct`, "POST", { peerUserId: bob.id });
+    const conversationId = ((await direct.json()) as { conversation: { id: string } }).conversation.id;
+    const messagesUrl = `${CHATS}/${conversationId}/messages`;
+    const send = async (text: string) => {
+      const res = await api(alice.token, messagesUrl, "POST", { text });
+      const { message } = (await res.json()) as { message: { id: string } };
+      await waitFor(async () => (await list(bob.token)).notifications[0]?.body === text);
+      return message.id;
+    };
+    const first = await send("Hello Bob");
+    const second = await send("Wrong chat");
+
+    expect((await api(alice.token, `${messagesUrl}/${second}`, "DELETE")).status).toBe(204);
+    expect((await list(bob.token)).notifications).toMatchObject([{ body: "Hello Bob", count: 1 }]);
+
+    expect((await api(alice.token, `${messagesUrl}/${first}`, "DELETE")).status).toBe(204);
+    expect((await list(bob.token)).notifications).toEqual([]);
+  });
+
   it("pushes due reminders to the owner's devices", async () => {
     const user = await register("reminder-push@example.com");
     const phone = expoToken("reminder-phone");

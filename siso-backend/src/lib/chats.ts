@@ -43,8 +43,16 @@ export type ConversationSummary = {
 };
 
 export type RoomServerEvent =
-  | { type: "room.ready"; myReadSeq: number; peerReadSeq: number; lastSeq: number }
+  | {
+      type: "room.ready";
+      myReadSeq: number;
+      peerReadSeq: number;
+      lastSeq: number;
+      /** Recently deleted messages, so a client that was offline can drop its cached copies. */
+      deletedMessageIds: string[];
+    }
   | { type: "message.created"; message: ChatMessage }
+  | { type: "message.deleted"; messageId: string }
   | { type: "read.updated"; userId: string; readSeq: number; readAt: string }
   | { type: "error"; code: string; message: string; clientId?: string };
 
@@ -283,6 +291,7 @@ export async function getConversationMembership(
 /**
  * Writes a ChatRoom snapshot into the D1 conversation index. The `sync_version < ?` guard makes
  * the write last-writer-wins by version, so a slow older write can never overwrite a newer one.
+ * A snapshot without a last message (every message was deleted) clears the preview.
  * Returns whether the row was updated.
  */
 export async function syncConversationSnapshot(
@@ -294,16 +303,16 @@ export async function syncConversationSnapshot(
   const result = await db
     .prepare(
       `UPDATE conversations
-       SET last_message_id = COALESCE(?2, last_message_id),
-           last_message_seq = COALESCE(?3, last_message_seq),
-           last_message_text = COALESCE(?4, last_message_text),
-           last_message_sender_id = COALESCE(?5, last_message_sender_id),
-           last_message_at = COALESCE(?6, last_message_at),
+       SET last_message_id = ?2,
+           last_message_seq = COALESCE(?3, 0),
+           last_message_text = ?4,
+           last_message_sender_id = ?5,
+           last_message_at = ?6,
            user_a_read_seq = ?7,
            user_b_read_seq = ?8,
            user_a_unread_count = ?9,
            user_b_unread_count = ?10,
-           updated_at = COALESCE(?6, updated_at),
+           updated_at = COALESCE(?6, created_at),
            sync_version = ?11
        WHERE id = ?1 AND sync_version < ?11`
     )
