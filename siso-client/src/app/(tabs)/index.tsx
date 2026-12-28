@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AvatarBadge } from '@/components/avatar-badge';
+import { HeaderAddButton } from '@/components/header-add-button';
 import { Icon } from '@/components/icon';
 import { DANGER, Group, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -196,17 +197,7 @@ export default function MessageScreen() {
           </ThemedText>
           <ThemedText themeColor="textSecondary">Direct chats in real time.</ThemedText>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New chat"
-          onPress={() => router.push('/new-chat')}
-          style={({ pressed }) => [
-            styles.addButton,
-            { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-            pressed && styles.pressed,
-          ]}>
-          <Icon name="plus" size={20} color={theme.text} />
-        </Pressable>
+        <HeaderAddButton accessibilityLabel="New chat" onPress={() => router.push('/new-chat')} />
       </View>
 
       <View
@@ -482,14 +473,6 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 40,
     lineHeight: 44,
-  },
-  addButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   pressed: {
     opacity: 0.7,

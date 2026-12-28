@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AgentAvatar } from '@/components/agent-avatar';
+import { HeaderAddButton } from '@/components/header-add-button';
 import { Icon } from '@/components/icon';
 import { DANGER, Pill, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -113,17 +114,10 @@ export default function AutomationsScreen() {
             Reminders by email or in chat.
           </ThemedText>
         </View>
-        <Pressable
-          accessibilityRole="button"
+        <HeaderAddButton
           accessibilityLabel="New reminder"
           onPress={() => router.push('/automations/create')}
-          style={({ pressed }) => [
-            styles.addButton,
-            { borderColor: theme.text },
-            pressed && styles.pressed,
-          ]}>
-          <Icon name="plus" size={20} color={theme.text} />
-        </Pressable>
+        />
       </View>
 
       {user && !canUse ? (
@@ -209,14 +203,6 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 40,
     lineHeight: 44,
-  },
-  addButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   notice: {
     borderWidth: StyleSheet.hairlineWidth,

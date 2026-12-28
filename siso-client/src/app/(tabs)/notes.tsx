@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Icon } from '@/components/icon';
+import { HeaderAddButton } from '@/components/header-add-button';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
@@ -92,22 +92,7 @@ export default function NotesScreen() {
           </ThemedText>
           <ThemedText themeColor="textSecondary">Your pages, all in one place.</ThemedText>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New note"
-          disabled={isCreating}
-          onPress={handleCreate}
-          style={({ pressed }) => [
-            styles.addButton,
-            { borderColor: theme.text },
-            (pressed || isCreating) && styles.pressed,
-          ]}>
-          {isCreating ? (
-            <ActivityIndicator color={theme.text} />
-          ) : (
-            <Icon name="plus" size={20} color={theme.text} />
-          )}
-        </Pressable>
+        <HeaderAddButton accessibilityLabel="New note" busy={isCreating} onPress={handleCreate} />
       </View>
 
       {createError ? (
@@ -204,14 +189,6 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 40,
     lineHeight: 44,
-  },
-  addButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   pressed: {
     opacity: 0.65,
