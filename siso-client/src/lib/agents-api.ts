@@ -7,6 +7,8 @@ export const MAX_AGENT_HANDLE_LENGTH = 20;
 export const MAX_AGENT_NAME_LENGTH = 40;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 120;
 export const MAX_AGENT_INSTRUCTIONS_LENGTH = 2000;
+/** Matches `MAX_AGENTS_PER_USER` in siso-backend/src/lib/agents.ts. */
+export const MAX_AGENTS_PER_USER = 10;
 
 export type Agent = {
   /** The agent's own user id: open a chat with it using `openDirectChat`. */

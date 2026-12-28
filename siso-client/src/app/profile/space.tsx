@@ -122,7 +122,7 @@ export default function AgentSpaceScreen() {
         />
       )}
 
-      <CreateAgentButton onPress={handleCreate} />
+      <CreateAgentButton agentCount={agents.length} onPress={handleCreate} />
 
       {selected ? (
         <AgentPanel

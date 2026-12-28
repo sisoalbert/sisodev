@@ -4,12 +4,41 @@ import { Icon } from '@/components/icon';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { MAX_AGENTS_PER_USER } from '@/lib/agents-api';
 
 const ACCENT = '#7C5CF0';
 
-/** The pill under the office that opens the create-agent screen. */
-export function CreateAgentButton({ onPress }: { onPress: () => void }) {
+/** The pill under the office that opens the create-agent screen, or says that every desk is taken. */
+export function CreateAgentButton({
+  agentCount,
+  onPress,
+}: {
+  agentCount: number;
+  onPress: () => void;
+}) {
   const theme = useTheme();
+
+  if (agentCount >= MAX_AGENTS_PER_USER) {
+    return (
+      <View
+        accessible
+        style={[
+          styles.button,
+          styles.full,
+          { borderColor: theme.backgroundSelected, backgroundColor: theme.backgroundElement },
+        ]}>
+        <View style={styles.text}>
+          <ThemedText style={styles.title}>
+            {`${agentCount} of ${MAX_AGENTS_PER_USER} desks used`}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            To free a desk, delete an agent in New chat → Manage.
+          </ThemedText>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -42,6 +71,9 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: ACCENT,
     backgroundColor: `${ACCENT}1F`,
+  },
+  full: {
+    paddingLeft: Spacing.four,
   },
   plus: {
     width: 48,
