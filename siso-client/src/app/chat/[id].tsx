@@ -7,13 +7,14 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AgentAvatar } from '@/components/agent-avatar';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { DeleteMessageDialog } from '@/components/delete-message-dialog';
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Pill, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
@@ -37,6 +38,8 @@ import {
 import { playChatSound, preloadChatSounds } from '@/lib/chat-sounds';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { haptic, hapticIncoming } from '@/lib/haptics';
+import { canShareText, shareText } from '@/lib/share';
 import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
 
 // A message sent over the socket that is not acknowledged in this time is marked as failed.
@@ -54,6 +57,18 @@ function renderCopyIcon({ color, size }: { color: string; size: number }) {
   return (
     <SymbolView
       name={{ ios: 'doc.on.doc', android: 'content_copy', web: 'content_copy' }}
+      size={size}
+      tintColor={color}
+      weight="regular"
+      style={styles.menuIcon}
+    />
+  );
+}
+
+function renderShareIcon({ color, size }: { color: string; size: number }) {
+  return (
+    <SymbolView
+      name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
       size={size}
       tintColor={color}
       weight="regular"
@@ -333,6 +348,7 @@ export default function ChatDetailScreen() {
           ) {
             // A new message from the other person while the chat is on screen.
             playChatSound('receive');
+            hapticIncoming();
           }
           clearAckTimeout(event.message.clientId);
           setSendError(null);
@@ -356,6 +372,7 @@ export default function ChatDetailScreen() {
         }
 
         if (event.type === 'error') {
+          haptic('error');
           if (event.clientId) {
             clearAckTimeout(event.clientId);
             store.markOptimisticFailed(conversationId, event.clientId);
@@ -477,6 +494,7 @@ export default function ChatDetailScreen() {
       } catch (err) {
         clearAckTimeout(clientId);
         useChatStore.getState().markOptimisticFailed(conversationId, clientId);
+        haptic('error');
         setSendError(err instanceof Error ? err.message : 'Could not send message.');
       }
     },
@@ -493,6 +511,7 @@ export default function ChatDetailScreen() {
         const trimmed = incoming.text.trim();
         if (!trimmed) continue;
 
+        haptic('press');
         const clientId = generateClientId();
         const optimistic: ChatMessageItem = {
           id: clientId,
@@ -523,6 +542,7 @@ export default function ChatDetailScreen() {
       const text = (existing?.text ?? failed.text).trim();
       if (!text) return;
 
+      haptic('press');
       if (existing) {
         // Flip the existing failed bubble back to pending (a plain merge would keep it failed).
         useChatStore.getState().retryOptimistic(conversationId, clientId);
@@ -545,6 +565,7 @@ export default function ChatDetailScreen() {
   const requestDelete = useCallback(
     (message: IMessage) => {
       const messageId = String(message._id);
+      haptic('tap');
       if (message.isFailed) {
         // Never reached the server, so there is nothing to confirm or delete there.
         useChatStore.getState().removeMessages(conversationId, [messageId]);
@@ -573,6 +594,7 @@ export default function ChatDetailScreen() {
         void store.loadMessages(session, target.conversationId);
       }
     } catch (err) {
+      haptic('error');
       setSendError(err instanceof Error ? err.message : 'Could not delete message.');
     } finally {
       setDeleting(false);
@@ -603,8 +625,25 @@ export default function ChatDetailScreen() {
           key: 'copy',
           label: 'Copy',
           icon: renderCopyIcon,
-          onPress: () => copyTextToClipboard(message.text),
+          onPress: () => {
+            haptic('select');
+            copyTextToClipboard(message.text);
+          },
         });
+        if (canShareText) {
+          items.push({
+            key: 'share',
+            label: 'Share',
+            icon: renderShareIcon,
+            onPress: () => {
+              haptic('tap');
+              shareText(message.text).catch(() => {
+                haptic('error');
+                setSendError('Could not share the message.');
+              });
+            },
+          });
+        }
       }
       // Your own messages, and in an agent chat the agent's too (the server enforces the same).
       const canDelete =
@@ -653,6 +692,7 @@ export default function ChatDetailScreen() {
       const active = reactions.some(
         (item) => item.emoji === emoji && item.userIds.includes(currentUserId)
       );
+      haptic('select');
       setSendError(null);
       useChatStore.getState().showReactions(conversationId, messageId, reactions);
 

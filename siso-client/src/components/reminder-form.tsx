@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
+import { Pressable } from '@/components/pressable';
 import { SegmentedControl } from '@/components/segmented-control';
 import { DANGER, SectionLabel } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { haptic } from '@/lib/haptics';
 import { formatReminderTime } from '@/lib/reminder-format';
 import {
   MAX_REMINDER_NOTES_LENGTH,
@@ -106,11 +108,13 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
     const trimmedTitle = title.trim();
     const trimmedNotes = notes.trim();
     if (!trimmedTitle) {
+      haptic('error');
       setFormError('Give your reminder a name.');
       return;
     }
     // A finished reminder only runs again with a new time, so a repeat alone would do nothing.
     if (isFinished && !preset && repeat !== reminder.repeat) {
+      haptic('error');
       setFormError('Pick a new time to schedule it again.');
       return;
     }
@@ -125,7 +129,9 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
     setFormError(null);
     try {
       await onSubmit(input);
+      haptic('success');
     } catch (e) {
+      haptic('error');
       setFormError(e instanceof Error ? e.message : 'Could not save the reminder');
       setIsSaving(false);
     }
@@ -250,6 +256,7 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
       <Pressable
         accessibilityRole="button"
         disabled={isSaving || disabled}
+        haptic="press"
         onPress={handleSubmit}
         style={({ pressed }) => [
           styles.primaryButton,

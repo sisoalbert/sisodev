@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 
 import { AvatarBadge } from '@/components/avatar-badge';
+import { Pressable } from '@/components/pressable';
 import { Group, Pill, Row, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
@@ -121,6 +122,13 @@ export default function ProfileTabScreen() {
               ) : undefined
             }
             onPress={() => router.push('/profile/notifications')}
+          />
+          <Row
+            icon={{ ios: 'laptopcomputer.and.iphone', android: 'devices', web: 'devices' }}
+            tint={TINTS.green}
+            title="Connections"
+            subtitle="Devices signed in to your account"
+            onPress={() => router.push('/profile/connections')}
           />
           <Row
             icon={{ ios: 'gearshape', android: 'settings', web: 'settings' }}

@@ -35,6 +35,7 @@ sequenceDiagram
 | Google OIDC ID token verifier (JWKS + Web Crypto RS256) | `siso-backend/src/lib/google-oidc.ts` |
 | Password hashing, tokens & SHA-256 | `siso-backend/src/lib/crypto.ts` |
 | Session CRUD & cookie builders | `siso-backend/src/lib/sessions.ts` |
+| Signed-in devices (Profile → Connections) | `siso-backend/src/lib/connections.ts` |
 | D1-backed rate limiting | `siso-backend/src/lib/rate-limit.ts` |
 | Input validation & 4 KB bounded JSON parser | `siso-backend/src/lib/validation.ts` |
 | Auth extraction middleware (`requireAuth`) | `siso-backend/src/middleware/auth.ts` |
@@ -54,7 +55,7 @@ Defined in `siso-backend/migrations/0001_init_auth.sql`:
 
 - **`users`**: Stores `id` (UUID v4), `email` (unique, trimmed and lowercased), `password_hash` (`pbkdf2_sha256$100000$...` or the non-verifiable sentinel `oauth_only` for passwordless OAuth accounts), `email_verified` (`0` or `1`), `username` (`0004`, unique, always set; see Usernames), `avatar_key` (`0005`, R2 object key of the profile photo or `NULL`), `created_at`, and `updated_at`.
 - **`oauth_identities`** (`0008_oauth_identities.sql`): Stores external OAuth links (`id`, `user_id`, `provider`, `provider_user_id` = immutable JWT `sub`, `email`, `created_at`) with `UNIQUE(provider, provider_user_id)` and `ON DELETE CASCADE` to `users.id`.
-- **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, and `user_agent`. Indexed on `user_id` and `expires_at`.
+- **`sessions`**: Stores `id` (UUID v4), `user_id` (foreign key to `users.id` with `ON DELETE CASCADE`), `token_hash` (unique SHA-256 hex digest of the raw token), `expires_at`, `created_at`, `last_seen_at`, `ip_address`, `user_agent`, and `device_name` (`0024_session_devices.sql`, the phone model from `X-Device-Name`, `NULL` for browsers). Indexed on `user_id` and `expires_at`.
 - **`email_tokens`** (`0002_email_tokens.sql`): One active one-time code per `(user_id, purpose)` where `purpose` is `verify_email` or `reset_password`. Stores `code_hash` (SHA-256 of `purpose:userId:code`, never the code), `attempts`, `expires_at`, and `created_at`. Cascades on user delete.
 - **`rate_limits`**: Stores `key` (primary key, hashed IP or email), `count`, and `reset_at` (Unix timestamp in seconds). Indexed on `reset_at`.
 - **Sign-up origin** (`0012_audit_events.sql`): `users.signup_country`, `signup_city`, `signup_platform` (`web` / `ios` / `android` / `unknown`) and `signup_network` (Cloudflare `asOrganization`, e.g. `Google LLC`), set once at registration or Google sign-up. `NULL` for older accounts.
@@ -67,7 +68,7 @@ Defined in `siso-backend/migrations/0001_init_auth.sql`:
 `src/lib/audit.ts` records security-relevant account events in D1 so you can see where users are and what happened to an account after Cloudflare's own request logs (about 3 days) have expired.
 
 - **Columns**: `id`, `user_id`, `event`, `method` (`password` / `google`), `country`, `city`, `platform`, `network`, `created_at`. Location and network come from `request.cf`; platform from the User-Agent (`detectPlatform`: browsers → `web`, okhttp/Dalvik → `android`, CFNetwork/Darwin → `ios`). **No raw IP, email, password or token is stored.**
-- **Events**: `signup`, `login`, `login_failed`, `google_linked`, `logout`, `logout_all`, `password_reset`, `account_deleted`. A failed password login for an email with no account is recorded with `user_id = NULL`; both failure paths do the same writes so timing does not reveal whether the account exists.
+- **Events**: `signup`, `login`, `login_failed`, `google_linked`, `logout`, `logout_all`, `session_revoked`, `password_reset`, `account_deleted`. A failed password login for an email with no account is recorded with `user_id = NULL`; both failure paths do the same writes so timing does not reveal whether the account exists.
 - **Best-effort**: `recordAuditEvent` catches and logs (`audit_write_failed`) its own errors, so an audit failure never fails sign-in.
 - **Account deletion** removes the user's audit rows in the same batch, then writes a single `account_deleted` row (no foreign key, so it outlives the user).
 - **Retention**: 90 days (`AUDIT_RETENTION_DAYS`). The scheduled handler prunes old rows once an hour (on minute `00`).
@@ -186,6 +187,8 @@ misbehaving client from exhausting the free-plan 100k rows written per day.
 | `PUT` / `DELETE` | `/api/v1/avatar` | Required | `200 OK` | Upload (raw JPEG/PNG/WebP body, max 256 KB) or remove the profile photo; returns `{ user }`. Details in `docs/avatar.md` |
 | `POST` | `/api/v1/auth/logout` | Required | `204 No Content` | Revokes the current session (and clears cookie in cookie mode) |
 | `POST` | `/api/v1/auth/logout-all` | Required | `204 No Content` | Revokes all sessions for the current user across all devices |
+| `GET` | `/api/v1/auth/sessions` | Required | `200 OK` | The devices this account is signed in on: `{ sessions: [{ id, name, platform, current, pushEnabled, createdAt, lastSeenAt }] }`, this one first. `pushEnabled` and `platform` come from the session's `push_devices` row. Never returns push tokens, session tokens or IP addresses |
+| `DELETE` | `/api/v1/auth/sessions/:id` | Required | `204 No Content` | Signs one other device out and stops its push (`400` for the current session, `404` if it is not yours or already gone). A chat WebSocket that device already has open lives until it disconnects, as with `logout-all` |
 | `POST` | `/api/v1/auth/verify-email` | Required | `200 OK` | Body `{ code }`. Consumes the emailed code, sets `email_verified`, returns `{ user }` (`400` on wrong/expired code) |
 | `POST` | `/api/v1/auth/resend-verification` | Required | `204 No Content` | Issues and emails a fresh verification code (`409` if already verified, `502` if the email provider fails) |
 | `POST` | `/api/v1/auth/forgot-password` | Public | `202 Accepted` | Body `{ email }`. Always returns the same message; emails a reset code only if the account exists |

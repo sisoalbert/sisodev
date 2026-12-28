@@ -1,8 +1,9 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
+import { Pressable } from '@/components/pressable';
 import { DANGER, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
@@ -10,6 +11,7 @@ import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import { getAgentMemory, MAX_AGENT_MEMORY_LENGTH, saveAgentMemory } from '@/lib/agents-api';
 import { AGENT_COLORS } from '@/lib/frog';
+import { haptic } from '@/lib/haptics';
 import { useAgentsStore } from '@/store/agents-store';
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -70,8 +72,10 @@ export default function AgentMemoryScreen() {
       const stored = await saveAgentMemory(session, id, memory);
       setSaved(stored);
       setDraft(stored);
+      haptic('success');
       setNotice(stored ? 'Memory saved.' : 'Memory cleared.');
     } catch (err) {
+      haptic('error');
       setError(err instanceof Error ? err.message : 'Could not save the memory');
     } finally {
       setIsSaving(false);
@@ -187,6 +191,7 @@ export default function AgentMemoryScreen() {
               <Pressable
                 accessibilityRole="button"
                 disabled={isSaving}
+                haptic="warning"
                 onPress={handleClear}
                 style={({ pressed }) => [styles.clearButton, pressed && styles.pressed]}>
                 <ThemedText type="smallBold" style={styles.errorText}>

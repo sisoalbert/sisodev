@@ -4,6 +4,7 @@ import { type TextInput } from 'react-native';
 
 import { AuthButton, AuthField, AuthLink, AuthScreen } from '@/components/auth-screen';
 import { AuthApiError, requestPasswordReset, resetPasswordWithCode } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const CODE_REGEX = /^\d{6}$/;
@@ -36,22 +37,27 @@ export default function ResetPasswordScreen() {
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      haptic('error');
       setError('Enter a valid email address.');
       return;
     }
     if (!CODE_REGEX.test(code.trim())) {
+      haptic('error');
       setError('Enter the 6-digit code from your email.');
       return;
     }
     if (password.length < MIN_PASSWORD_LENGTH) {
+      haptic('error');
       setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (password.length > MAX_PASSWORD_LENGTH) {
+      haptic('error');
       setError(`Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (password !== confirmPassword) {
+      haptic('error');
       setError('Passwords do not match.');
       return;
     }
@@ -61,8 +67,10 @@ export default function ResetPasswordScreen() {
     setIsSubmitting(true);
     try {
       await resetPasswordWithCode(trimmedEmail, code, password);
+      haptic('success');
       router.replace({ pathname: '/sign-in', params: { notice: 'password-reset' } });
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message
@@ -78,6 +86,7 @@ export default function ResetPasswordScreen() {
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      haptic('error');
       setError('Enter a valid email address.');
       return;
     }
@@ -87,8 +96,10 @@ export default function ResetPasswordScreen() {
     setIsResending(true);
     try {
       await requestPasswordReset(trimmedEmail);
+      haptic('success');
       setNotice('If an account exists for that email, we sent a new code.');
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message

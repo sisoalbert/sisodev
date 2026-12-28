@@ -9,6 +9,7 @@ import { DANGER, Group, Row, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { useSession } from '@/context/session';
 import { useReminder } from '@/hooks/use-reminder';
+import { haptic } from '@/lib/haptics';
 import {
   describeReminder,
   formatReminderTime,
@@ -88,7 +89,9 @@ export default function ReminderDetailsScreen() {
     setError(null);
     try {
       await remove(session, reminder.id);
+      haptic('success');
     } catch (e) {
+      haptic('error');
       setError(e instanceof Error ? e.message : 'Could not delete the reminder');
       setDeleting(undefined);
       setConfirmingDelete(false);

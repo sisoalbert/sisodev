@@ -1,7 +1,6 @@
 import { type ComponentProps, type ComponentRef, type PropsWithChildren, type Ref } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -9,6 +8,7 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoider } from '@/components/keyboard-avoider';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useContentWidth } from '@/hooks/use-content-width';
@@ -102,6 +102,7 @@ export function AuthButton({ label, onPress, loading = false, disabled = false }
 
   return (
     <Pressable
+      haptic="press"
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: isDisabled, busy: loading }}

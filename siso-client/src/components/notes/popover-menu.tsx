@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, StyleSheet, View } from 'react-native';
 
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -23,7 +24,7 @@ export function PopoverMenu({ visible, onClose, top, right, left, children }: Po
   const theme = useTheme();
   return (
     <Modal transparent visible={visible} animationType="fade" onRequestClose={onClose}>
-      <Pressable accessibilityLabel="Close menu" style={StyleSheet.absoluteFill} onPress={onClose} />
+      <Pressable haptic={false} accessibilityLabel="Close menu" style={StyleSheet.absoluteFill} onPress={onClose} />
       <View
         accessibilityRole="menu"
         style={[
@@ -50,6 +51,7 @@ export function MenuItem({ label, icon, onPress, destructive, disabled, trailing
   const color = destructive ? '#e5484d' : theme.text;
   return (
     <Pressable
+      haptic={destructive ? 'warning' : 'tap'}
       accessibilityRole="menuitem"
       accessibilityState={{ disabled }}
       disabled={disabled}

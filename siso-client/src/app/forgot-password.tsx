@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { AuthButton, AuthField, AuthLink, AuthScreen } from '@/components/auth-screen';
 import { AuthApiError, requestPasswordReset } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -16,6 +17,7 @@ export default function ForgotPasswordScreen() {
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      haptic('error');
       setError('Enter a valid email address.');
       return;
     }
@@ -24,8 +26,10 @@ export default function ForgotPasswordScreen() {
     setIsSubmitting(true);
     try {
       await requestPasswordReset(trimmedEmail);
+      haptic('success');
       router.push({ pathname: '/reset-password', params: { email: trimmedEmail } });
     } catch (err) {
+      haptic('error');
       setError(
         err instanceof AuthApiError
           ? err.message

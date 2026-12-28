@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
 import { GoogleSignInButton } from '@/components/google-sign-in-button';
+import { Pressable } from '@/components/pressable';
 import { SegmentedControl } from '@/components/segmented-control';
 import { Group, DANGER, Row, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -12,6 +13,7 @@ import { type ThemePreference, useThemePreference } from '@/context/theme-prefer
 import { UPDATE_STATUS_LABEL, useAppUpdates } from '@/hooks/use-app-updates';
 import { useTheme } from '@/hooks/use-theme';
 import { AuthApiError } from '@/lib/auth-api';
+import { haptic } from '@/lib/haptics';
 
 const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -43,6 +45,7 @@ export default function SettingsScreen() {
   const handleDeleteAccount = async () => {
     if (deleting || signingOut) return;
     if (deletePassword.length === 0) {
+      haptic('error');
       setDeleteError('Enter your current password to confirm.');
       return;
     }
@@ -52,6 +55,7 @@ export default function SettingsScreen() {
     try {
       await deleteAccount(deletePassword);
     } catch (error) {
+      haptic('error');
       setDeleteError(
         error instanceof AuthApiError
           ? error.message
@@ -70,6 +74,7 @@ export default function SettingsScreen() {
     try {
       await deleteAccountWithGoogle(googleIdToken);
     } catch (error) {
+      haptic('error');
       setDeleteError(
         error instanceof AuthApiError
           ? error.message
@@ -107,6 +112,13 @@ export default function SettingsScreen() {
             title="Email verification"
             subtitle={user?.emailVerified ? 'Your email is verified' : 'Verify your email address'}
             onPress={user && !user.emailVerified ? () => router.push('/verify-email') : undefined}
+          />
+          <Row
+            icon={{ ios: 'laptopcomputer.and.iphone', android: 'devices', web: 'devices' }}
+            tint={TINTS.green}
+            title="Connections"
+            subtitle="Devices signed in to your account"
+            onPress={() => router.push('/profile/connections')}
           />
           <Row
             icon={{ ios: 'iphone.and.arrow.forward', android: 'devices', web: 'devices' }}
@@ -248,6 +260,7 @@ export default function SettingsScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Confirm delete account"
                     disabled={deleting}
+                    haptic="warning"
                     onPress={handleDeleteAccount}
                     style={({ pressed }) => [
                       styles.button,

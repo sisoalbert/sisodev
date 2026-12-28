@@ -7,6 +7,7 @@ import {
   requestWsTicket,
 } from '@/lib/chat-api';
 import { ReconnectingChatSocket } from '@/lib/chat-socket';
+import { hapticIncoming } from '@/lib/haptics';
 import { useChatStore } from '@/store/chat-store';
 
 /**
@@ -37,7 +38,14 @@ export function useChatInbox() {
         }
       },
       onEvent: (event) => {
-        useChatStore.getState().applyInboxEvent(session, event, userId);
+        const store = useChatStore.getState();
+        if (event.type === 'conversation.updated') {
+          // More unread than before means a new message, not a read receipt or a deletion.
+          const known = store.conversations.find((conv) => conv.id === event.conversationId);
+          const isNewer = !known || event.version > known.syncVersion;
+          if (isNewer && event.unreadCount > (known?.unreadCount ?? 0)) hapticIncoming();
+        }
+        store.applyInboxEvent(session, event, userId);
       },
     });
 

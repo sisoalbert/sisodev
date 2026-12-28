@@ -1,10 +1,11 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { RefreshControl, StyleSheet, View } from 'react-native';
 
 import { AgentOffice } from '@/components/office/agent-office';
 import { AgentPanel } from '@/components/office/agent-panel';
 import { CreateAgentButton } from '@/components/office/create-agent-button';
+import { Pressable } from '@/components/pressable';
 import { DANGER, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -12,6 +13,7 @@ import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import { agentStatus } from '@/lib/agent-status';
 import type { Agent } from '@/lib/agents-api';
+import { haptic } from '@/lib/haptics';
 import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 
@@ -51,6 +53,7 @@ export default function AgentSpaceScreen() {
 
   const handleRefresh = useCallback(async () => {
     if (!session) return;
+    haptic('tap');
     setIsRefreshing(true);
     await Promise.all([load(session), loadConversations(session)]);
     setIsRefreshing(false);
@@ -77,6 +80,7 @@ export default function AgentSpaceScreen() {
       setSelectedId(null);
       router.push({ pathname: '/chat/[id]', params: { id: conversation.id } });
     } catch (e) {
+      haptic('error');
       setOpenError(e instanceof Error ? e.message : 'Could not open the chat');
     } finally {
       setOpening(false);

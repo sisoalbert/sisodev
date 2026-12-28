@@ -1,8 +1,8 @@
 [ ] Add OTA updates (whole App, avatar screen for manual request)
 [x] Add expo-notifications (whole App): push for chats and reminders, web push, the notifications list (`docs/notifications.md`)
-[ ] Add expo-haptics (whole App)
+[x] Add expo-haptics (whole App) (`docs/haptics.md`)
 [ ] Add expo-audio (CHAT SCREEN)
-[ ] Add expo-sharing (CHAT SCREEN)
+[x] Add expo-sharing and expo-clipboard (chat, notes) (`docs/sharing.md`)
 [ ] Add expo-camera (CHAT SCREEN/PROFILE PICTURE)
 [ ] Add expo background and foreground (OTA UPDATES)
 [ ] Ensure bottom tab comply to https://docs.expo.dev/router/advanced/native-tabs/

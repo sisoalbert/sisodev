@@ -3,7 +3,6 @@ import {
   type GestureResponderEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,6 +18,7 @@ import type { ImageActions } from '@/components/notes/image-block';
 import type { SketchActions } from '@/components/notes/sketch-block';
 import type { FormatAction } from '@/components/notes/format-actions';
 import type { NoteTool } from '@/components/notes/note-side-toolbar';
+import { Pressable } from '@/components/pressable';
 import { Spacing } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';

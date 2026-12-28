@@ -1,13 +1,16 @@
 import { Image } from 'expo-image';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { NoteIcon } from '@/components/notes/note-icons';
 import { useNoteAssets } from '@/components/notes/note-assets-context';
+import { Pressable } from '@/components/pressable';
 import { useSession } from '@/context/session';
 import { useAssetImage } from '@/lib/asset-image';
 import { retryUpload, useAssetStatus } from '@/lib/asset-sync';
+import { haptic } from '@/lib/haptics';
 import type { AssetRef } from '@/lib/note-assets';
+import { sharePhoto } from '@/lib/share';
 
 const ACCENT = '#2563EB';
 
@@ -28,7 +31,7 @@ type Props = {
 /**
  * A photo inside the text flow. It shows the copy stored on the device (so it is instant and
  * works offline) and downloads it first when this device has never had it. A small chip shows
- * whether the upload is still waiting; tapping the photo opens a bar to delete it or, if the
+ * whether the upload is still waiting; tapping the photo opens a bar to share or delete it or, if the
  * server refused it, to try again.
  */
 export function ImageBlock({ pageId, asset, width, readMode, actions }: Props) {
@@ -56,8 +59,19 @@ export function ImageBlock({ pageId, asset, width, readMode, actions }: Props) {
               <Text style={styles.barText}>Retry upload</Text>
             </Pressable>
           ) : null}
+          {uri ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Share the photo"
+              onPress={() => void sharePhoto(uri, asset.mime).catch(() => haptic('error'))}
+              style={({ pressed }) => [styles.barButton, pressed && styles.pressed]}>
+              <NoteIcon name="share" size={14} color="#2B2F36" />
+              <Text style={styles.barText}>Share</Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
+            haptic="warning"
             accessibilityLabel="Delete the photo"
             onPress={() => actions.onDelete(pageId, asset.id)}
             style={({ pressed }) => [styles.barButton, pressed && styles.pressed]}>

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -30,9 +29,11 @@ import {
 } from '@/components/notes/note-side-toolbar';
 import { PenSettingsSheet } from '@/components/notes/pen-settings-sheet';
 import { PageSorterModal } from '@/components/notes/page-sorter-modal';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
+import { haptic } from '@/lib/haptics';
 import { plainTextToMarkdown } from '@/lib/markdown-text';
 import { useNoteEngine } from '@/hooks/use-note-engine';
 import { useTheme } from '@/hooks/use-theme';
@@ -83,6 +84,7 @@ import {
   rememberedPenSettings,
   rememberPenSettings,
 } from '@/lib/pen-settings';
+import { shareNote } from '@/lib/share';
 import { useNotesStore } from '@/store/notes-store';
 
 const AUTOSAVE_DELAY_MS = 700;
@@ -581,6 +583,7 @@ export default function NoteScreen() {
         return;
       }
       change(pageId, (d) => insertImage(d, pageId, textIndex, picked.asset) ?? d, 'edit');
+      haptic('success');
       setActivePageId(pageId);
     } finally {
       setAddingImage(false);
@@ -691,6 +694,7 @@ export default function NoteScreen() {
       if (!page) {
         return;
       }
+      haptic('success');
       const separator = page.markdown === '' || page.markdown.endsWith('\n') ? '' : '\n\n';
       const remove = new Set(picked.strokes.map((stroke) => stroke.id));
       const markdown = `${page.markdown}${separator}${plainTextToMarkdown(typed)}`;
@@ -707,6 +711,7 @@ export default function NoteScreen() {
       }
       setSelection(null);
     } catch (e) {
+      haptic('error');
       setNotice(e instanceof Error ? e.message : 'Could not read the handwriting');
     } finally {
       setIsConverting(false);
@@ -810,13 +815,24 @@ export default function NoteScreen() {
         content: text.slice(0, MAX_SUMMARY_INPUT_LENGTH),
       });
       // The summary goes on a new first page, so no page's own text is pushed around.
+      haptic('success');
       insertPage('top', createPage(`# Summary\n\n${summary.trim()}`));
     } catch (e) {
+      haptic('error');
       setNotice(e instanceof Error ? e.message : 'Could not summarise this note');
     } finally {
       setIsSummarising(false);
     }
   }, [session, id, isSummarising, insertPage]);
+
+  const handleShare = useCallback(async () => {
+    try {
+      await shareNote(latest.current.title, docPlainText(docRef.current));
+    } catch (e) {
+      haptic('error');
+      setNotice(e instanceof Error ? e.message : 'Could not share this note');
+    }
+  }, []);
 
   const handleDelete = useCallback(async () => {
     if (!session || !id) {
@@ -827,6 +843,7 @@ export default function NoteScreen() {
     try {
       loadedRef.current = false; // nothing left to autosave
       await removeFromStore(session, id);
+      haptic('success');
       if (router.canGoBack()) {
         router.back();
       } else {
@@ -834,6 +851,7 @@ export default function NoteScreen() {
       }
     } catch (e) {
       loadedRef.current = true;
+      haptic('error');
       setNotice(e instanceof Error ? e.message : 'Could not delete the note');
       setIsDeleting(false);
     }
@@ -873,6 +891,8 @@ export default function NoteScreen() {
         canSummarise={docPlainText(doc) !== ''}
         isSummarising={isSummarising}
         onSummarise={handleSummarise}
+        canShare={docPlainText(doc) !== ''}
+        onShare={() => void handleShare()}
         isDeleting={isDeleting}
         onDelete={handleDelete}
         onBack={handleBack}

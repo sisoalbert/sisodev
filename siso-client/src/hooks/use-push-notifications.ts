@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
 import { useSession } from '@/context/session';
+import { hapticIncoming } from '@/lib/haptics';
 import {
   setAppBadgeCount,
   subscribeToNotificationOpens,
@@ -39,6 +40,7 @@ export function usePushNotifications() {
       if (url) router.push(url as Href);
     });
     const offReceived = subscribeToNotificationsReceived(() => {
+      hapticIncoming();
       // Reload the list if it has been opened, otherwise only the badge count.
       if (store().status === 'ready') void store().load(session);
       else void store().refreshUnread(session);

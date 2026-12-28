@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
+import { Pressable } from '@/components/pressable';
 import { Spacing } from '@/constants/theme';
 import { PEN_COLORS } from '@/lib/canvas-note';
 
@@ -37,6 +38,7 @@ export function InkSelectionBar({
   const action = (icon: NoteIconName, label: string, onPress: () => void, busy = false) => (
     <Pressable
       key={label}
+      haptic={icon === 'trash' ? 'warning' : 'tap'}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ busy, disabled: converting }}

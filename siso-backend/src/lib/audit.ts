@@ -14,6 +14,8 @@ export type AuditEvent =
   | "google_linked"
   | "logout"
   | "logout_all"
+  // Signed another device out from Profile → Connections.
+  | "session_revoked"
   | "password_reset"
   | "account_deleted"
   // Admin actions, recorded on the account that was changed or looked at.

@@ -1,8 +1,9 @@
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Modal, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { NoteSketchPad } from '@/components/note-sketch-pad';
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import { PAPER_COLOR, PAPER_INK } from '@/components/notes/note-page-card';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
@@ -59,6 +60,7 @@ export function PageSorterModal({
 
   const smallButton = (icon: NoteIconName, label: string, onPress: () => void, disabled = false) => (
     <Pressable
+      haptic={icon === 'trash' ? 'warning' : 'tap'}
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
@@ -75,7 +77,7 @@ export function PageSorterModal({
 
   return (
     <Modal transparent visible={visible} animationType="fade" onRequestClose={onClose}>
-      <Pressable accessibilityLabel="Close page sorter" style={styles.backdrop} onPress={onClose} />
+      <Pressable haptic={false} accessibilityLabel="Close page sorter" style={styles.backdrop} onPress={onClose} />
       <View style={styles.center}>
         <View
           accessibilityViewIsModal

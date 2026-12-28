@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { NoteIcon, type NoteIconName } from '@/components/notes/note-icons';
 import { MenuDivider, MenuItem, PopoverMenu } from '@/components/notes/popover-menu';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -24,6 +25,9 @@ type Props = {
   canSummarise: boolean;
   isSummarising: boolean;
   onSummarise: () => void;
+  /** False while the note has no typed text (drawings are not shared). */
+  canShare: boolean;
+  onShare: () => void;
   isDeleting: boolean;
   onDelete: () => void;
   onBack: () => void;
@@ -31,7 +35,7 @@ type Props = {
 
 /**
  * The note's top bar: back, inline title, then Reading mode, Page sorter and the overflow menu
- * (Summarise, Delete). Insert (+) lives in the editor toolbar.
+ * (Summarise, Share, Delete). Insert (+) lives in the editor toolbar.
  */
 export function NoteHeader(props: Props) {
   const theme = useTheme();
@@ -130,6 +134,15 @@ export function NoteHeader(props: Props) {
             closeMenu();
           }}
           trailing={props.isSummarising ? <ActivityIndicator size="small" color={theme.text} /> : null}
+        />
+        <MenuItem
+          icon="share"
+          label="Share as text"
+          disabled={!props.canShare}
+          onPress={() => {
+            props.onShare();
+            closeMenu();
+          }}
         />
         <MenuDivider />
         <MenuItem

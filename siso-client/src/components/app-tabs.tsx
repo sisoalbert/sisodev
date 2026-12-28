@@ -3,10 +3,13 @@ import { DynamicColorIOS, Platform } from 'react-native';
 
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { haptic } from '@/lib/haptics';
 
 // These tabs pad their scroll views with the safe-area insets themselves, so iOS must not add its own on top.
 // iOS only: on Android the same prop removes the wrapper that keeps content above the tab bar.
 const disableAutomaticContentInsets = Platform.OS === 'ios';
+
+const tabListeners = { tabPress: () => haptic('select') };
 
 export default function AppTabs() {
   const scheme = useColorScheme();
@@ -36,6 +39,7 @@ export default function AppTabs() {
       }}>
       <NativeTabs.Trigger
         name="index"
+        listeners={tabListeners}
         disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Message</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
@@ -46,6 +50,7 @@ export default function AppTabs() {
 
       <NativeTabs.Trigger
         name="notes"
+        listeners={tabListeners}
         disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Notes</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
@@ -56,6 +61,7 @@ export default function AppTabs() {
 
       <NativeTabs.Trigger
         name="automations"
+        listeners={tabListeners}
         disableAutomaticContentInsets={disableAutomaticContentInsets}>
         <NativeTabs.Trigger.Label>Automations</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
@@ -64,7 +70,7 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="profile" prominent>
+      <NativeTabs.Trigger name="profile" prominent listeners={tabListeners}>
         <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'person.crop.circle', selected: 'person.crop.circle.fill' }}

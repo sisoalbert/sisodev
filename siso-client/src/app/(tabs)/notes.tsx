@@ -1,15 +1,17 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HeaderAddButton } from '@/components/header-add-button';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 import { previewText } from '@/lib/canvas-note';
+import { haptic } from '@/lib/haptics';
 import { useNotesStore } from '@/store/notes-store';
 
 const SPINE_COLORS = ['#3c87f7', '#e5484d', '#30a46c', '#f5a524', '#8e4ec6', '#12a594'];
@@ -49,6 +51,7 @@ export default function NotesScreen() {
     if (!session) {
       return;
     }
+    haptic('tap');
     setIsRefreshing(true);
     await load(session);
     setIsRefreshing(false);
@@ -62,8 +65,10 @@ export default function NotesScreen() {
     setCreateError(null);
     try {
       const note = await create(session);
+      haptic('success');
       router.push({ pathname: '/note/[id]', params: { id: note.id, isNew: '1' } });
     } catch (e) {
+      haptic('error');
       setCreateError(e instanceof Error ? e.message : 'Could not create the note');
     } finally {
       setIsCreating(false);

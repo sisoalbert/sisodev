@@ -1,10 +1,11 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
 import { AgentModelPicker } from '@/components/agent-model-picker';
+import { Pressable } from '@/components/pressable';
 import { DANGER, SectionLabel, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
@@ -26,6 +27,7 @@ import {
   FROG_EYE_COUNT,
   frogUri,
 } from '@/lib/frog';
+import { haptic } from '@/lib/haptics';
 import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 
@@ -158,6 +160,7 @@ export default function CreateAgentScreen() {
   const handleCreate = async () => {
     if (!session || isSaving) return;
     if (handle.length < MIN_AGENT_HANDLE_LENGTH) {
+      haptic('error');
       setFormError(
         `The @username needs ${MIN_AGENT_HANDLE_LENGTH}-${MAX_AGENT_HANDLE_LENGTH} letters, numbers or underscores.`
       );
@@ -182,6 +185,7 @@ export default function CreateAgentScreen() {
         }
         throw error;
       });
+      haptic('success');
       try {
         const conversation = await openDirectChat(session, agent.userId);
         router.replace({ pathname: '/chat/[id]', params: { id: conversation.id } });
@@ -190,6 +194,7 @@ export default function CreateAgentScreen() {
         router.replace('/new-chat');
       }
     } catch (error) {
+      haptic('error');
       setFormError(error instanceof Error ? error.message : 'Could not create the agent.');
       setSaving(null);
     }
@@ -379,6 +384,7 @@ export default function CreateAgentScreen() {
         <Pressable
           accessibilityRole="button"
           disabled={isSaving}
+          haptic="press"
           onPress={handleCreate}
           style={({ pressed }) => [
             styles.primaryButton,

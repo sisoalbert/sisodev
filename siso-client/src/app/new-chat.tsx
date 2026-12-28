@@ -1,10 +1,11 @@
 import { router, useFocusEffect } from 'expo-router';
 import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, TextInput, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { DANGER, Group, Pill, SectionLabel, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
@@ -12,6 +13,7 @@ import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
 import type { Agent } from '@/lib/agents-api';
 import { type PeerUser, searchUsers } from '@/lib/chat-api';
+import { haptic } from '@/lib/haptics';
 import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 
@@ -118,10 +120,12 @@ export default function NewChatScreen() {
     setOpenError(null);
     try {
       await removeAgent(session, agent.userId);
+      haptic('success');
       // Its chat is gone too: refresh the Messages list.
       void useChatStore.getState().loadConversations(session);
       setConfirmingAgentId(null);
     } catch (err) {
+      haptic('error');
       setOpenError(err instanceof Error ? err.message : 'Could not delete the agent.');
     } finally {
       setOpeningUserId(null);
@@ -136,6 +140,7 @@ export default function NewChatScreen() {
       const conversation = await openDirectChat(session, peer.id);
       router.replace({ pathname: '/chat/[id]', params: { id: conversation.id } });
     } catch (err) {
+      haptic('error');
       setOpenError(err instanceof Error ? err.message : 'Could not start the chat.');
       setOpeningUserId(null);
     }
@@ -153,6 +158,7 @@ export default function NewChatScreen() {
             },
           ]}>
           <Pressable
+            haptic={false}
             accessible={false}
             tabIndex={-1}
             onPress={() => inputRef.current?.focus()}

@@ -1,7 +1,8 @@
-import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Modal, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { NoteSketchPad } from '@/components/note-sketch-pad';
 import { NoteIcon } from '@/components/notes/note-icons';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -14,6 +15,7 @@ import {
   type Stroke,
   type StrokePoint,
 } from '@/lib/canvas-note';
+import { haptic } from '@/lib/haptics';
 import { brushFor, type PenSettings, WRITING_PENS } from '@/lib/pen-settings';
 
 export type SettingsTool = 'pen' | 'highlighter' | 'eraser';
@@ -96,7 +98,7 @@ export function PenSettingsSheet({ tool, settings, onChange, onClose }: Props) {
 
   return (
     <Modal transparent visible animationType="fade" onRequestClose={onClose}>
-      <Pressable accessibilityLabel="Close settings" style={styles.backdrop} onPress={onClose} />
+      <Pressable haptic={false} accessibilityLabel="Close settings" style={styles.backdrop} onPress={onClose} />
       <View style={styles.center} pointerEvents="box-none">
         <View
           accessibilityViewIsModal
@@ -204,7 +206,10 @@ export function PenSettingsSheet({ tool, settings, onChange, onClose }: Props) {
               <Switch
                 accessibilityLabel="Auto-fix shapes"
                 value={settings.autoShape}
-                onValueChange={(autoShape) => onChange({ ...settings, autoShape })}
+                onValueChange={(autoShape) => {
+                  haptic('select');
+                  onChange({ ...settings, autoShape });
+                }}
               />
             </View>
           ) : null}

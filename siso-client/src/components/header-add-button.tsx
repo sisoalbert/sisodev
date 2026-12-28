@@ -1,6 +1,7 @@
-import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { useTheme } from '@/hooks/use-theme';
 
 type HeaderAddButtonProps = {
@@ -16,6 +17,7 @@ export function HeaderAddButton({ accessibilityLabel, onPress, busy = false }: H
 
   return (
     <Pressable
+      haptic="press"
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       disabled={busy}

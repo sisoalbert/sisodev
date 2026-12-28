@@ -1,6 +1,7 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { Icon } from '@/components/icon';
+import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -43,6 +44,7 @@ export function CreateAgentButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Create new agent"
+      haptic="press"
       onPress={onPress}
       style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
       <View style={styles.plus}>
