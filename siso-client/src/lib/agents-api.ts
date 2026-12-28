@@ -98,7 +98,7 @@ export type AgentRunSummary = {
   trigger: 'reply' | 'reminder';
   startedAt: string;
   durationMs: number;
-  outcome: 'ok' | 'fallback' | 'rate_limited' | 'not_configured' | 'error';
+  outcome: 'ok' | 'fallback' | 'rate_limited' | 'limit_reached' | 'not_configured' | 'error';
   modelCalls: number;
   /** The model that wrote the reply; null when none answered. */
   model: string | null;

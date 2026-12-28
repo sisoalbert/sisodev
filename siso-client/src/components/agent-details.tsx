@@ -51,6 +51,7 @@ const OUTCOME_LABEL: Record<AgentRunSummary['outcome'], string> = {
   ok: 'OK',
   fallback: 'No answer',
   rate_limited: 'Rate limited',
+  limit_reached: 'Monthly limit',
   not_configured: 'Not set up',
   error: 'Error',
 };

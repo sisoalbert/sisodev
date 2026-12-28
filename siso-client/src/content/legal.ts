@@ -6,7 +6,7 @@
  * someone qualified before a public launch, and bump `LEGAL_LAST_UPDATED` on every change.
  */
 
-export const LEGAL_LAST_UPDATED = '22 December 2026';
+export const LEGAL_LAST_UPDATED = '28 December 2026';
 export const LEGAL_CONTACT_EMAIL = 'support@sisodev.com';
 export const APP_NAME = 'Siso';
 export const APP_WEBSITE = 'https://www.sisodev.com';
@@ -120,7 +120,8 @@ const privacy: LegalDoc = {
             'Handwriting to text: an image of the handwriting you select.',
           ],
         },
-        'We currently use free AI models. OpenRouter picks the model for each request, and some of their providers log the prompts and answers they receive and may use them to improve or train their models, under OpenRouter\'s and the provider\'s own policies. Do not put passwords, financial details or other sensitive information into your AI agents, or into notes or handwriting you send to an AI feature.',
+        'Your AI agents use the AI model you choose for each agent, or our default model if you do not choose one; the app shows each model and the company that makes it. For note summaries and handwriting we use free AI models, and OpenRouter picks the model for each request. Model providers handle what they receive under their own policies. Some providers, especially of free models, log the prompts and answers they receive and may use them to improve or train their models, under OpenRouter\'s and the provider\'s own policies. Do not put passwords, financial details or other sensitive information into your AI agents, or into notes or handwriting you send to an AI feature.',
+        'There is a monthly limit on how much your AI agents can be used, based on what the AI models cost to run. We keep a monthly total for your account, and email you when you reach the limit.',
         'AI answers can be wrong or incomplete. Check anything important before you rely on it.',
       ],
     },
@@ -161,6 +162,7 @@ const privacy: LegalDoc = {
             'Account security log: 90 days.',
             'AI agents, their chats, memory and reminders: until you delete them, the agent or your account.',
             'AI activity records: the most recent 300 per agent chat, until the chat is deleted; daily counts per agent: 90 days.',
+            'Your monthly AI usage totals: until you delete your account.',
             'AI usage records: 365 days. If you delete the agent or your account sooner, we remove the link to your account and chat and keep only the usage numbers with the agent\'s internal ID.',
           ],
         },
