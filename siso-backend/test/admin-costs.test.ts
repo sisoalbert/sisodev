@@ -179,7 +179,7 @@ describe("agent model call costs", () => {
       conversation_id: conversation.id,
       call_index: 1,
       attempt: 1,
-      requested_model: "openrouter/free",
+      requested_model: "mistralai/mistral-5-flash",
       model: "mock/tool-model",
       generation_id: "gen-1",
       ok: 1,
@@ -254,8 +254,8 @@ describe("agent model call costs", () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     let modelCalls = 0;
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      // 25 s is the budget of one model call; the second one blows up.
-      if (ms === 25_000 && ++modelCalls === 2) {
+      // 60 s is the budget of one agent model call; the second one blows up.
+      if (ms === 60_000 && ++modelCalls === 2) {
         throw new Error("crash");
       }
       return timeout(ms);

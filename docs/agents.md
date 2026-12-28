@@ -1,6 +1,6 @@
 # AI agents
 
-An agent is an AI assistant you create and then chat with like a person. The MVP is deliberately small: a persona (name, @username, description, instructions), a frog avatar, and replies from OpenRouter's Free Models Router (`openrouter/free`).
+An agent is an AI assistant you create and then chat with like a person. The MVP is deliberately small: a persona (name, @username, description, instructions), a frog avatar, and replies through OpenRouter from an AI model you pick per agent (Mistral 5 Flash by default, see [Models](#models)).
 
 ## How it works
 
@@ -8,13 +8,31 @@ An agent is an AI assistant you create and then chat with like a person. The MVP
 - **Private to the owner.** Agents never appear in user search (`is_agent = 0` filter), and `POST /chats/direct` answers `404` for anyone but the owner. An agent has no devices, so it never gets notifications or a `UserInbox`.
 - **Replying.** When a message is sent to the agent, `ChatRoom.sendMessage` queues a reply (`agent_pending`, one row holding the newest seq) and sets a Durable Object alarm for now. The `alarm()` handler marks the message read as the agent (read ticks for the owner), loads the persona (and the owner's time zone) from D1, and runs the tool loop (`lib/agent-tools.ts` `runAgentTurn`, see [Chat reminders](#chat-reminders-and-the-tool-loop)) with the persona as the system prompt and the last 20 messages as history (the agent's own messages are `assistant` turns). The final answer goes out through the normal `sendMessage` as the agent. Doing it in an alarm keeps the user's own send fast and survives the object being evicted. Several quick messages get one reply. The pending row is cleared before the work starts, so an error never causes a second reply.
 - **Failures are visible.** If the model fails, the key is missing or the owner hit the reply limit, the agent sends a short apology instead of staying silent.
-- **Limits.** 10 agents per account, 10 creations per hour, 60 replies per 15 minutes per owner (D1 rate limiter, `RATE_LIMITS`). Replies are capped at 1000 tokens and 4000 characters.
+- **Limits.** 10 agents per account, 10 creations per hour, 60 replies per 15 minutes per owner (D1 rate limiter, `RATE_LIMITS`). Each model call is capped at 3000 tokens (hidden reasoning included) and 60 seconds, and replies at 4000 characters.
+
+## Models
+
+`agents.model` (`0021_agent_model.sql`) holds the OpenRouter model id an agent replies with. The choices are a fixed list in `lib/agent-models.ts`, in the order the apps show them:
+
+| Tier | Models |
+|---|---|
+| `everyday` | Mistral 5 Flash (default), Kimi K3.2 Flash, Gemini Helium |
+| `premium` | Gemini 4 Neon, Claude Opus 5.6, GPT-5.6 Sol |
+
+- **The server owns the list.** The apps read `GET /agents/models`, so adding, renaming or removing a model needs a backend deploy but no app update. Only add models that support tool calling, and try them on the real prompt and tools first.
+- **Default.** New agents, and requests from app versions without the picker, get `DEFAULT_AGENT_MODEL`. The migration's column default moved every existing agent to it. Changing the default later does not change agents that already exist.
+- **Removed models.** An id that is no longer in the list falls back to the default when the agent replies, and shows as the default in the app.
+- **Cost.** All of these are paid models, billed to the app's OpenRouter account, and any owner can pick any of them. The only limit is the reply rate limit below; there is no per-user budget. The admin Costs tab shows the spending.
+- **Rate limits.** OpenRouter limits new accounts per model (20 requests a minute on Gemini Helium in December 2026). A refused call ends in the apology.
+- Note summaries and handwriting still use `openrouter/free`.
 
 ## API (`/api/v1/agents`, signed in)
 
-- `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, createdAt }] }`, without instructions.
+- `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, model, createdAt }] }`, without instructions.
+- `GET /models` returns `{ models: [{ id, name, maker, tier, description }], defaultModel }`.
+- `PUT /:id/model` with `{ model }` changes the model from the next reply (`400` if it is not in the list, `404` unless you own the agent). Returns `{ model }`.
 - `GET /:id` is everything the owner can see about one agent (`404` for anyone else's): `agent` (with `instructions` and `memory`), `environment` (provider, model, whether it is set up, time zone, limits), `capabilities` (each tool with its 30-day `uses`), `usage` (30-day totals), `scheduledReminders` and `runs` (the newest 10: trigger, outcome, duration, model and tools, without raw errors or tool payloads).
-- `POST /` creates one. Body `{ name, handle, description?, instructions?, color, eyes }`: `name` 1-40 characters, `handle` 3-20 of `a-z 0-9 _` (a leading `@` is dropped; same reserved words as usernames, `409` if taken), `description` up to 120, `instructions` up to 2000, `color` one of `blue purple green amber red sky`, `eyes` an integer 0-12. Returns `201 { agent }`; the client then opens a normal chat with `POST /chats/direct { peerUserId: agent.userId }`.
+- `POST /` creates one. Body `{ name, handle, description?, instructions?, color, eyes, model? }`: `name` 1-40 characters, `handle` 3-20 of `a-z 0-9 _` (a leading `@` is dropped; same reserved words as usernames, `409` if taken), `description` up to 120, `instructions` up to 2000, `color` one of `blue purple green amber red sky`, `eyes` an integer 0-12, `model` an id from `GET /models` (the default when left out). Returns `201 { agent }`; the client then opens a normal chat with `POST /chats/direct { peerUserId: agent.userId }`.
 - `DELETE /:id` deletes the agent (`:id` is its `userId`), its chats and their rooms (`204`; `404` unless you own it).
 
 Conversation summaries carry `peer.agent` (`{ name, color, eyes }`, else `null`) so clients draw the frog and show the agent's name instead of `@username`.
@@ -29,14 +47,15 @@ Deleting an account also deletes the agents it owns (`DELETE /auth/me`).
 
 - `New chat` (`app/new-chat.tsx`) has the **Create new agent** card and **Your agents** (tap to chat, **Manage** to delete with a second tap to confirm).
 - Profile → **Agent Space** (`app/profile/space.tsx`, `/profile/space`) lists your agents too: tap one to chat, or create a new one.
-- `app/agents/create.tsx` (`/agents/create`) starts with everything picked: the next free `Agent N` name, a @username, a random color and eyes, so **Create Agent** is one tap. **Edit** opens the color and eyes pickers, name, @username (follows the name until edited), description and instructions. Usernames are global, so picked ones get a random ending, and a taken one that follows the name is retried with an ending.
+- `app/agents/create.tsx` (`/agents/create`) starts with everything picked: the next free `Agent N` name, a @username, a random color and eyes, so **Create Agent** is one tap. **Edit** opens the color and eyes pickers, name, @username (follows the name until edited), model, description and instructions. Usernames are global, so picked ones get a random ending, and a taken one that follows the name is retried with an ending.
 - Tapping the header of a chat opens `app/chat/[id]/details.tsx` (`/chat/<id>/details`). For an agent, `components/agent-details.tsx` shows `GET /agents/:id`: usage, environment, instructions, memory (with a link to edit it), capabilities, upcoming reminders and recent activity. For a person it shows their photo, @username and when the chat started. Name new tools in its `CAPABILITIES` map.
+- The **Model** row on that page opens `app/agents/model.tsx` (`/agents/model?id=…`), where a tap switches the model. It and the create page share `components/agent-model-picker.tsx`.
 - `lib/agents-api.ts` and `store/agents-store.ts` (reset on sign-out) talk to the API.
 
 ## Deploying
 
 1. `bun --cwd siso-backend db:migrate:remote` (`0015_agents.sql` adds `users.is_agent` and `agents`; `0016_chat_reminders.sql` adds the chat reminder columns and `users.timezone`). Always before the Worker: the new code reads those columns.
-   `0017_agent_memory.sql` adds `agents.memory_md`.
+   `0017_agent_memory.sql` adds `agents.memory_md`; `0021_agent_model.sql` adds `agents.model`.
 2. `bun backend:deploy`. `OPENROUTER_API_KEY` must be set (it already powers note summaries).
 3. Deploy the web client and publish an OTA update (no native modules were added).
 
@@ -67,7 +86,7 @@ An agent can schedule reminders that it posts into its chat at the right time, e
 - **Tools.** `create_reminder`, `list_reminders`, `update_reminder`, `cancel_reminder`. Times are local wall-clock (`time` HH:MM, optional `date`) or `in_minutes`; the server converts them with `Intl` (`lib/timezones.ts`). `date` is the owner's own word (`today`, `tomorrow`, a weekday name for the next one coming up) or YYYY-MM-DD, so the model never does calendar maths. A new reminder with no date uses the next time the clock shows it; an update with only a time keeps the reminder's day (daily ones use the next time).
 - **Past times.** Never saved. The tool answers with the current time, up to three `suggestions` that would work (e.g. today 22:00, today 15:00, tomorrow 10:00) for the agent to offer, and a `next_step` for the model. The prompt forbids picking a past day or asking whether the owner meant yesterday.
 - **Server authority.** The owner, agent and chat come from the room, never from tool arguments, and every query is scoped to them, so an agent can never touch email reminders or another agent's reminders. Arguments go through `validateReminderInput` and the 50-reminder cap. Tool results carry server-formatted confirmations (e.g. `Saved reminder "Read a book" for every day, starting today, Sat 19 Dec 2026, 15:00 (Africa/Johannesburg).`), and the prompt tells the model to repeat them.
-- **Model.** `openrouter/free`, which only routes a request that carries tools to a free model that supports tool calling. Each reply can now cost up to 3 model calls, which counts against the free-model daily request limit.
+- **Model.** The one its owner picked ([Models](#models)). Each reply can cost up to 3 model calls.
 - No verified email is needed for chat reminders.
 
 ### Delivery (`runDueReminders`, the `* * * * *` cron)
@@ -114,7 +133,7 @@ Every request to the model is also a row in D1 `agent_model_calls` (`0019_agent_
 ## Not in the MVP
 
 - [ ] **Capabilities:** web search, file analysis and code execution.
-- [ ] **Editing:** change an agent's persona, instructions, color or eyes after creating it.
+- [ ] **Editing:** change an agent's persona, instructions, color or eyes (the model can be changed) after creating it.
 - [ ] **Typing indicators** in the chat while the agent replies.
 - [ ] **Streaming replies** instead of sending the whole answer at once.
 - [ ] **Group chats:** agents in conversations with more than two people.

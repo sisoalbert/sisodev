@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { loadAgentMemory, MAX_MEMORY_LENGTH, validateMemoryInput } from "../lib/agent-memory.ts";
+import { AGENT_MODELS, DEFAULT_AGENT_MODEL, resolveAgentModel } from "../lib/agent-models.ts";
 import { AGENT_TOOLS, MAX_MODEL_CALLS } from "../lib/agent-tools.ts";
 import {
   ACTIVITY_DAYS,
@@ -20,7 +21,6 @@ import {
   toAgent,
 } from "../lib/agents.ts";
 import { AGENT_PASSWORD_HASH } from "../lib/crypto.ts";
-import { OPENROUTER_FREE_MODEL } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "../lib/timezones.ts";
 import { isUniqueConstraintError } from "../lib/usernames.ts";
@@ -28,6 +28,7 @@ import {
   MAX_AGENT_BODY_BYTES,
   readBoundedJson,
   validateAgentInput,
+  validateAgentModel,
 } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
@@ -46,7 +47,7 @@ function toRunSummary({ stepsJson, ...run }: StoredAgentRun) {
     durationMs: run.durationMs,
     outcome: run.outcome,
     modelCalls: run.modelCalls,
-    /** The model that wrote the reply (the free router picks one per call). */
+    /** The model that wrote the reply. */
     model: steps.reduce<string | null>(
       (last, step) => (step.kind === "model" && step.model ? step.model : last),
       null
@@ -108,8 +109,8 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
          VALUES (?1, ?2, ?3, 1, ?4, 1, ?5, ?5)`
       ).bind(agentUserId, agentEmail(agentUserId), AGENT_PASSWORD_HASH, validated.handle, nowIso),
       c.env.DB.prepare(
-        `INSERT INTO agents (user_id, owner_id, name, description, instructions, color, eyes, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)`
+        `INSERT INTO agents (user_id, owner_id, name, description, instructions, color, eyes, model, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)`
       ).bind(
         agentUserId,
         user.id,
@@ -118,6 +119,7 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
         validated.instructions,
         validated.color,
         validated.eyes,
+        validated.model,
         nowIso
       ),
     ]);
@@ -140,6 +142,11 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
   }
   return c.json({ agent: toAgent(row) }, 201);
 });
+
+/** The AI models an agent can use, in display order. Registered before `/:id`. */
+agentsRoutes.get("/models", (c) =>
+  c.json({ models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL }, 200)
+);
 
 /**
  * Everything the owner can see about one of their agents: persona, memory, the environment it runs
@@ -196,7 +203,8 @@ agentsRoutes.get("/:id", async (c) => {
       agent: { ...toAgent(row), instructions: row.instructions, memory: row.memory_md },
       environment: {
         provider: "OpenRouter",
-        model: OPENROUTER_FREE_MODEL,
+        model: resolveAgentModel(row.model).id,
+        modelName: resolveAgentModel(row.model).name,
         ready: Boolean(c.env.OPENROUTER_API_KEY),
         timeZone: isValidTimeZone(timezone) ? timezone : DEFAULT_TIME_ZONE,
         historyMessages: AGENT_HISTORY_LIMIT,
@@ -246,6 +254,29 @@ agentsRoutes.put("/:id/memory", requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Agent not found" }, 404);
   }
   return c.json({ memory: row.memory_md, maxLength: MAX_MEMORY_LENGTH }, 200);
+});
+
+/** Changes the AI model; the agent uses it from its next reply. */
+agentsRoutes.put("/:id/model", requireCsrfForCookieAuth, async (c) => {
+  const parsed = await readBoundedJson(c.req.raw, MAX_AGENT_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const validated = validateAgentModel((parsed.data as { model?: unknown } | null)?.model);
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+  const row = await c.env.DB.prepare(
+    `UPDATE agents SET model = ?3, updated_at = ?4
+      WHERE user_id = ?1 AND owner_id = ?2
+      RETURNING model`
+  )
+    .bind(c.req.param("id"), c.get("user").id, validated.model, new Date().toISOString())
+    .first<{ model: string }>();
+  if (!row) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+  return c.json({ model: row.model }, 200);
 });
 
 agentsRoutes.delete("/:id", requireCsrfForCookieAuth, async (c) => {

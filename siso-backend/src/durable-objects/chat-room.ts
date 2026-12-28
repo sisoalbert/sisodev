@@ -507,6 +507,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         const reminders = await listAgentReminders(toolContext, PROMPT_REMINDER_LIMIT);
         const result = await runAgentTurn({
           apiKey,
+          model: persona.model,
           system: buildAgentSystemPrompt(persona, {
             now,
             timeZone: toolContext.timeZone,

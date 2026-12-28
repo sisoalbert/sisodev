@@ -612,6 +612,8 @@ export type AgentTurnResult = (
  */
 export async function runAgentTurn(params: {
   apiKey: string;
+  /** OpenRouter model id (lib/agent-models.ts). */
+  model: string;
   system: string;
   history: AgentChatTurn[];
   ctx: AgentToolContext;
@@ -634,6 +636,7 @@ export async function runAgentTurn(params: {
     const usage: { tokens?: number; cost?: number } = {};
     const result = await agentCompletionWithOpenRouter({
       apiKey: params.apiKey,
+      model: params.model,
       messages,
       tools: AGENT_TOOLS,
       onAttempt: (attempt) => {

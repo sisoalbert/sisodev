@@ -1,5 +1,6 @@
 import type { AppBindings } from "../types.ts";
 import { unlinkAgentModelCalls } from "./agent-costs.ts";
+import { resolveAgentModel } from "./agent-models.ts";
 import type { ReminderRow } from "./reminders.ts";
 import {
   DEFAULT_TIME_ZONE,
@@ -29,6 +30,8 @@ export type Agent = AgentAppearance & {
   /** The agent's @username. */
   handle: string;
   description: string;
+  /** The AI model it replies with, one of lib/agent-models.ts. */
+  model: string;
   createdAt: string;
 };
 
@@ -39,6 +42,7 @@ export type AgentRow = {
   description: string;
   color: string;
   eyes: number;
+  model: string;
   created_at: string;
 };
 
@@ -55,12 +59,13 @@ export function toAgent(row: AgentRow): Agent {
     description: row.description,
     color: row.color as AgentColor,
     eyes: row.eyes,
+    model: resolveAgentModel(row.model).id,
     createdAt: row.created_at,
   };
 }
 
 export const AGENT_SELECT_COLUMNS = `
-  a.user_id, u.username AS handle, a.name, a.description, a.color, a.eyes, a.created_at
+  a.user_id, u.username AS handle, a.name, a.description, a.color, a.eyes, a.model, a.created_at
 `;
 
 export async function listAgentsForOwner(db: D1Database, ownerId: string): Promise<Agent[]> {
@@ -84,6 +89,8 @@ export type AgentPersona = {
   name: string;
   description: string;
   instructions: string;
+  /** The AI model to call, already checked against the current list. */
+  model: string;
   /** The owner's IANA time zone, or null when the app has not sent one yet. */
   ownerTimeZone: string | null;
   /** `agents.memory_md`: durable facts about the owner (lib/agent-memory.ts). */
@@ -96,7 +103,7 @@ export async function loadAgentPersona(
 ): Promise<AgentPersona | null> {
   const row = await db
     .prepare(
-      `SELECT a.user_id, a.owner_id, a.name, a.description, a.instructions, a.memory_md, o.timezone
+      `SELECT a.user_id, a.owner_id, a.name, a.description, a.instructions, a.model, a.memory_md, o.timezone
          FROM agents a INNER JOIN users o ON o.id = a.owner_id
         WHERE a.user_id = ?1`
     )
@@ -107,6 +114,7 @@ export async function loadAgentPersona(
       name: string;
       description: string;
       instructions: string;
+      model: string;
       memory_md: string;
       timezone: string | null;
     }>();
@@ -117,6 +125,7 @@ export async function loadAgentPersona(
         name: row.name,
         description: row.description,
         instructions: row.instructions,
+        model: resolveAgentModel(row.model).id,
         ownerTimeZone: isValidTimeZone(row.timezone) ? row.timezone : null,
         memory: row.memory_md ?? "",
       }

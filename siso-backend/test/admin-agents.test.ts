@@ -161,7 +161,11 @@ describe("admin agents", () => {
       instructions: "Be brief.",
       memory: "",
     });
-    expect(body.environment).toMatchObject({ model: "openrouter/free", timeZone: "UTC" });
+    expect(body.environment).toMatchObject({
+      model: "mistralai/mistral-5-flash",
+      modelName: "Mistral 5 Flash",
+      timeZone: "UTC",
+    });
     expect(body.capabilities).toContainEqual({ name: "create_reminder", uses: 1 });
     expect(body.capabilities).toContainEqual({ name: "add_memory", uses: 0 });
     expect(body.usage).toMatchObject({ runs: 1, toolCalls: 1, fallbacks: 0 });

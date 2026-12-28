@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_MODEL, findAgentModel } from "./agent-models.ts";
 import { type CanvasFormat, validateCanvasContent } from "./canvas.ts";
 
 export const MAX_BODY_BYTES = 4096;
@@ -477,6 +478,7 @@ export type AgentInputValidationResult =
       instructions: string;
       color: AgentColor;
       eyes: number;
+      model: string;
     }
   | { ok: false; error: string };
 
@@ -556,6 +558,12 @@ export function validateAgentInput(body: unknown): AgentInputValidationResult {
     return { ok: false, error: "Pick one of the available eyes" };
   }
 
+  // Optional: app versions from before the model picker do not send one.
+  const model = validateAgentModel(record.model ?? DEFAULT_AGENT_MODEL);
+  if (!model.ok) {
+    return model;
+  }
+
   return {
     ok: true,
     name,
@@ -564,7 +572,17 @@ export function validateAgentInput(body: unknown): AgentInputValidationResult {
     instructions: instructions.value,
     color: color as AgentColor,
     eyes,
+    model: model.model,
   };
+}
+
+export function validateAgentModel(
+  value: unknown
+): { ok: true; model: string } | { ok: false; error: string } {
+  const model = findAgentModel(value);
+  return model
+    ? { ok: true, model: model.id }
+    : { ok: false, error: "Pick one of the available models" };
 }
 
 export const MAX_CHAT_MESSAGE_LENGTH = 4000;

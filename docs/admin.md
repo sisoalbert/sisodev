@@ -75,7 +75,8 @@ agent's reply, **failures and retries included**, with the agent, chat, run, mod
 - **Costs are in USD.** `cost` is stored exactly as `usage.cost` reports it. OpenRouter calls the
   unit credits, and its docs define 1 credit as $1
   (https://openrouter.ai/docs/api_reference/limits). It is what OpenRouter charged, so nothing is
-  worked out from model prices. Agents use `openrouter/free` today, so expect zero.
+  worked out from model prices. Each agent uses the paid model its owner picked (`docs/agents.md`, Models);
+  calls from before that used `openrouter/free` and cost zero.
 - **Cache tokens** are part of the input tokens: `cached_tokens` were read from the provider's
   cache, `cache_write_tokens` were written to it (only some models report and charge for writes).
 - **Agents only.** Note summaries and handwriting use the same OpenRouter key but are not recorded,
@@ -100,7 +101,7 @@ hand, in cents) less the cost of every row in `agent_model_calls`.
   `pruneAgentModelCalls` adds their cost to `accounting_pruned_costs` (one row) in the same
   transaction. Delete old calls only that way.
 - **Append-only.** There is no edit or delete; a mistake is corrected with a minus amount.
-- **What is deducted.** Exactly what OpenRouter reported: `openrouter/free` takes off $0, and calls
+- **What is deducted.** Exactly what OpenRouter reported: older `openrouter/free` calls take off $0, and calls
   without a reported cost take off nothing (the page counts them). Note summaries and handwriting are
   not recorded, so not deducted. If a paid model is ever used for them, record those calls too.
 - **A record only.** It does not top up or read the OpenRouter account, and agents keep replying when

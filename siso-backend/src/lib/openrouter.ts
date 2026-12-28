@@ -4,6 +4,8 @@ const DEFAULT_SITE_URL = "https://sisodev.com";
 const DEFAULT_SITE_NAME = "Siso";
 /** Budget for all attempts together, so a retry cannot double the wait. */
 const REQUEST_TIMEOUT_MS = 25_000;
+/** Agents reply in the background and the top-end models think for longer. */
+const AGENT_REQUEST_TIMEOUT_MS = 60_000;
 /** `openrouter/free` picks a model per call, so one retry often lands on a working one. */
 const MAX_ATTEMPTS = 2;
 const LOG_TEXT_LIMIT = 300;
@@ -172,6 +174,9 @@ type ClientParams = {
   apiKey: string;
   siteUrl?: string;
   siteName?: string;
+  /** The model in the request body, for the call record. Defaults to the free router. */
+  model?: string;
+  timeoutMs?: number;
   /** Told about every request as it ends, including failures and retries. */
   onAttempt?: (attempt: ModelAttempt) => void;
 };
@@ -291,7 +296,7 @@ async function attemptChat(
   record.generationId = shortText(data.id);
   record.finishReason = shortText(choice?.finish_reason);
   record.usage = parseUsage(data.usage);
-  const model = record.model ?? OPENROUTER_FREE_MODEL;
+  const model = record.model ?? record.requestedModel;
   const rawContent = choice?.message?.content;
   const text = typeof rawContent === "string" ? rawContent.trim() : "";
   const toolCalls = parseToolCalls(choice?.message?.tool_calls);
@@ -326,7 +331,7 @@ async function attemptChat(
 
 /** Sends one chat completion, retrying once when the routed model fails or returns nothing. */
 async function chat(params: ClientParams, body: string, labels: ErrorLabels): Promise<AttemptResult> {
-  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(params.timeoutMs ?? REQUEST_TIMEOUT_MS);
   let result: AttemptResult | undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     const started = Date.now();
@@ -334,7 +339,7 @@ async function chat(params: ClientParams, body: string, labels: ErrorLabels): Pr
       startedAt: new Date(started).toISOString(),
       durationMs: 0,
       attempt,
-      requestedModel: OPENROUTER_FREE_MODEL,
+      requestedModel: params.model ?? OPENROUTER_FREE_MODEL,
       model: null,
       generationId: null,
       ok: false,
@@ -422,8 +427,11 @@ const AGENT_ERRORS: ErrorLabels = {
   empty: "AI provider returned an empty reply",
 };
 
-/** Keeps a reply well inside what one chat message can hold. */
-const AGENT_MAX_TOKENS = 1000;
+/**
+ * Covers the model's hidden reasoning as well as the reply: at 1000, a reasoning model could spend
+ * it all thinking and return nothing. The reply itself is cut to one chat message by the room.
+ */
+const AGENT_MAX_TOKENS = 3000;
 
 /** A tool the model may call (OpenAI-compatible JSON schema). */
 export type AgentToolSpec = {
@@ -442,19 +450,23 @@ export type AgentCompletionResult =
   | { ok: false; status: 429 | 502; error: string };
 
 /**
- * One step of an agent's reply with tools. `openrouter/free` only routes a request that carries
- * tools to a free model that supports tool calling. The answer is either text, tool calls, or both.
+ * One step of an agent's reply with tools, from the model its owner picked (lib/agent-models.ts).
+ * The answer is either text, tool calls, or both.
  */
 export async function agentCompletionWithOpenRouter(
-  params: ClientParams & { messages: AgentToolMessage[]; tools: AgentToolSpec[] }
+  params: ClientParams & { model: string; messages: AgentToolMessage[]; tools: AgentToolSpec[] }
 ): Promise<AgentCompletionResult> {
   const body = JSON.stringify({
-    model: OPENROUTER_FREE_MODEL,
+    model: params.model,
     max_tokens: AGENT_MAX_TOKENS,
     messages: params.messages,
     tools: params.tools,
   });
-  const result = await chat(params, body, AGENT_ERRORS);
+  const result = await chat(
+    { ...params, timeoutMs: params.timeoutMs ?? AGENT_REQUEST_TIMEOUT_MS },
+    body,
+    AGENT_ERRORS
+  );
   if (result.ok) {
     return { ok: true, text: result.text, toolCalls: result.toolCalls, model: result.model };
   }

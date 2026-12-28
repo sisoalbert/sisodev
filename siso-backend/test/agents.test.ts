@@ -1,6 +1,7 @@
 import { SELF, env, listDurableObjectIds, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Agent } from "../src/lib/agents.ts";
+import { AGENT_MODELS, DEFAULT_AGENT_MODEL } from "../src/lib/agent-models.ts";
 import type { ChatMessage, ConversationSummary, PeerUser } from "../src/lib/chats.ts";
 import { OPENROUTER_API_URL } from "../src/lib/openrouter.ts";
 
@@ -74,7 +75,7 @@ async function runRoomAlarm(conversationId: string): Promise<void> {
 
 describe("agents", () => {
   const realFetch = globalThis.fetch;
-  let modelRequests: Array<{ messages: Array<{ role: string; content: string }> }>;
+  let modelRequests: Array<{ model: string; messages: Array<{ role: string; content: string }> }>;
   let modelReply: { status: number; content: string };
 
   beforeEach(async () => {
@@ -172,6 +173,69 @@ describe("agents", () => {
       handle: (await env.DB.prepare("SELECT username FROM users WHERE email = 'owner@example.com'").first<{ username: string }>())!.username,
     });
     expect(takenByUser.status).toBe(409);
+  });
+
+  it("offers a fixed list of models to signed-in users", async () => {
+    expect((await SELF.fetch(`${AGENTS}/models`)).status).toBe(401);
+    const owner = await register("owner@example.com");
+    const res = await api(`${AGENTS}/models`, owner.token);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL });
+    expect(AGENT_MODELS[0].id).toBe(DEFAULT_AGENT_MODEL);
+  });
+
+  it("uses the default model unless another one from the list is picked", async () => {
+    const owner = await register("owner@example.com");
+    // App versions from before the picker send no model.
+    expect((await createAgent(owner.token)).model).toBe(DEFAULT_AGENT_MODEL);
+    const picked = await createAgent(owner.token, { handle: "neon_bot", model: "google/gemini-4-neon" });
+    expect(picked.model).toBe("google/gemini-4-neon");
+    for (const model of ["openrouter/free", "", 5]) {
+      const res = await api(AGENTS, owner.token, "POST", { ...AGENT_INPUT, handle: "bad_bot", model });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("gives agents that existed before the migration the default model", async () => {
+    const owner = await register("owner@example.com");
+    const { userId } = await createAgent(owner.token);
+    await env.DB.prepare("DELETE FROM agents").run();
+    await env.DB.prepare(
+      `INSERT INTO agents (user_id, owner_id, name, color, eyes, created_at, updated_at)
+       VALUES (?1, ?2, 'Old', 'blue', 1, '2026-01-01', '2026-01-01')`
+    )
+      .bind(userId, owner.id)
+      .run();
+    const list = (await (await api(AGENTS, owner.token)).json()) as { agents: Agent[] };
+    expect(list.agents[0].model).toBe(DEFAULT_AGENT_MODEL);
+  });
+
+  it("lets only the owner switch the model, and replies with it from then on", async () => {
+    const owner = await register("owner@example.com");
+    const other = await register("other@example.com");
+    const agent = await createAgent(owner.token);
+    const conversation = await openChat(owner.token, agent.userId);
+    const url = `${AGENTS}/${agent.userId}/model`;
+    const ask = async () => {
+      await api(`${CHATS}/${conversation.id}/messages`, owner.token, "POST", { text: "Hi" });
+      await runRoomAlarm(conversation.id);
+      return modelRequests.at(-1)?.model;
+    };
+    expect(await ask()).toBe(DEFAULT_AGENT_MODEL);
+
+    const model = "anthropic/claude-opus-5.6";
+    expect((await api(url, other.token, "PUT", { model })).status).toBe(404);
+    expect((await api(url, owner.token, "PUT", { model: "some/other-model" })).status).toBe(400);
+    expect(await ask()).toBe(DEFAULT_AGENT_MODEL);
+
+    const changed = await api(url, owner.token, "PUT", { model });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toEqual({ model });
+    expect(await ask()).toBe(model);
+
+    // A model that has left the list falls back to the default instead of breaking the agent.
+    await env.DB.prepare("UPDATE agents SET model = 'retired/model'").run();
+    expect(await ask()).toBe(DEFAULT_AGENT_MODEL);
   });
 
   it("caps how many agents one account can own", async () => {
