@@ -1,5 +1,5 @@
-import { router } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -19,28 +19,52 @@ import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
-import { describeReminder } from '@/lib/reminder-format';
+import {
+  describeReminder,
+  REMINDER_STATE_LABEL,
+  reminderState,
+  type ReminderState,
+} from '@/lib/reminder-format';
 import type { Reminder } from '@/lib/reminders-api';
 import { useRemindersStore } from '@/store/reminders-store';
+
+/** Sections from top to bottom: what needs an answer comes first. */
+const SECTIONS: ReminderState[] = ['waiting', 'upcoming', 'missed', 'failed', 'done'];
 
 export default function AutomationsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const contentWidth = useContentWidth();
   const { session, user } = useSession();
-  const { reminders, status, error, load } = useRemindersStore();
+  const { reminders, status, error, load, setDone } = useRemindersStore();
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [doneError, setDoneError] = useState<string | null>(null);
 
   const canUse = user?.emailVerified ?? false;
-  const upcoming = reminders.filter((reminder) => reminder.status === 'scheduled');
-  const finished = reminders.filter((reminder) => reminder.status !== 'scheduled');
 
-  useEffect(() => {
-    if (session) {
-      void load(session);
+  // On every visit: reminders also change in the chats (a 👍, or telling the agent) and over time.
+  useFocusEffect(
+    useCallback(() => {
+      if (session) {
+        void load(session);
+      }
+    }, [session, load])
+  );
+
+  const handleMarkDone = async (reminder: Reminder) => {
+    if (!session || savingId) return;
+    setSavingId(reminder.id);
+    setDoneError(null);
+    try {
+      await setDone(session, reminder.id, true);
+    } catch (e) {
+      setDoneError(e instanceof Error ? e.message : 'Could not mark the reminder as done');
+    } finally {
+      setSavingId(null);
     }
-  }, [session, load]);
+  };
 
   const handleRefresh = useCallback(async () => {
     if (!session) return;
@@ -52,42 +76,74 @@ export default function AutomationsScreen() {
   const renderReminder = (reminder: Reminder) => {
     const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
     const agent = reminder.agent ?? null;
+    const state = reminderState(reminder);
+    const canMarkDone = state === 'waiting' || state === 'missed';
+    // How the last time of a repeating reminder went, once it is answered.
+    const lastTime = state === 'upcoming' ? reminder.outcome : null;
     return (
-      <Pressable
+      <View
         key={reminder.id}
-        accessibilityRole="button"
-        accessibilityHint="Opens the reminder's details"
-        onPress={() => router.push({ pathname: '/automations/[id]', params: { id: reminder.id } })}
-        style={({ pressed }) => [
+        style={[
           styles.reminder,
           { backgroundColor: theme.backgroundElement, borderColor: theme.backgroundSelected },
-          pressed && styles.pressed,
         ]}>
-        {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
-        <View style={styles.reminderText}>
-          <ThemedText style={styles.reminderTitle} numberOfLines={2}>
-            {reminder.title}
-          </ThemedText>
-          <ThemedText
-            type="small"
-            themeColor="textSecondary"
-            style={reminder.status === 'failed' ? styles.errorText : undefined}>
-            {describeReminder(reminder)}
-          </ThemedText>
-          {reminder.repeat !== 'none' || chatId ? (
-            <View style={styles.pillRow}>
-              {reminder.repeat !== 'none' ? (
-                <Pill
-                  label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'}
-                  color={TINTS.violet}
-                />
-              ) : null}
-              {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
-            </View>
-          ) : null}
-        </View>
-        <Icon name="chevron-right" size={18} color={theme.textSecondary} />
-      </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint="Opens the reminder's details"
+          onPress={() => router.push({ pathname: '/automations/[id]', params: { id: reminder.id } })}
+          style={({ pressed }) => [styles.reminderMain, pressed && styles.pressed]}>
+          {agent ? <AgentAvatar color={agent.color} eyes={agent.eyes} size={36} /> : null}
+          <View style={styles.reminderText}>
+            <ThemedText style={styles.reminderTitle} numberOfLines={2}>
+              {reminder.title}
+            </ThemedText>
+            <ThemedText
+              type="small"
+              themeColor="textSecondary"
+              style={state === 'failed' ? styles.errorText : undefined}>
+              {describeReminder(reminder)}
+            </ThemedText>
+            {reminder.repeat !== 'none' || chatId || lastTime ? (
+              <View style={styles.pillRow}>
+                {reminder.repeat !== 'none' ? (
+                  <Pill
+                    label={reminder.repeat === 'daily' ? 'Daily' : 'Weekly'}
+                    color={TINTS.violet}
+                  />
+                ) : null}
+                {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
+                {lastTime ? (
+                  <Pill
+                    label={lastTime === 'done' ? 'Last time: done' : 'Last time: not done'}
+                    color={lastTime === 'done' ? TINTS.green : TINTS.amber}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+          {canMarkDone ? null : <Icon name="chevron-right" size={18} color={theme.textSecondary} />}
+        </Pressable>
+        {canMarkDone ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Mark ${reminder.title} as done`}
+            disabled={savingId !== null}
+            onPress={() => void handleMarkDone(reminder)}
+            style={({ pressed }) => [
+              styles.doneButton,
+              { backgroundColor: `${TINTS.green}26` },
+              pressed && styles.pressed,
+            ]}>
+            {savingId === reminder.id ? (
+              <ActivityIndicator size="small" color={TINTS.green} />
+            ) : (
+              <ThemedText type="smallBold" style={{ color: TINTS.green }}>
+                Mark done
+              </ThemedText>
+            )}
+          </Pressable>
+        ) : null}
+      </View>
     );
   };
 
@@ -163,19 +219,21 @@ export default function AutomationsScreen() {
         </View>
       ) : null}
 
-      {upcoming.length > 0 ? (
-        <View style={styles.section}>
-          <SectionLabel>Upcoming</SectionLabel>
-          {upcoming.map(renderReminder)}
-        </View>
+      {doneError ? (
+        <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
+          {doneError}
+        </ThemedText>
       ) : null}
 
-      {finished.length > 0 ? (
-        <View style={styles.section}>
-          <SectionLabel>Done</SectionLabel>
-          {finished.map(renderReminder)}
-        </View>
-      ) : null}
+      {SECTIONS.map((state) => {
+        const items = reminders.filter((reminder) => reminderState(reminder) === state);
+        return items.length > 0 ? (
+          <View key={state} style={styles.section}>
+            <SectionLabel>{REMINDER_STATE_LABEL[state]}</SectionLabel>
+            {items.map(renderReminder)}
+          </View>
+        ) : null;
+      })}
     </ScrollView>
   );
 }
@@ -245,6 +303,20 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 16,
     padding: Spacing.three,
+  },
+  reminderMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+  },
+  doneButton: {
+    minWidth: 64,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 20,
+    paddingHorizontal: Spacing.three,
   },
   reminderText: {
     flex: 1,

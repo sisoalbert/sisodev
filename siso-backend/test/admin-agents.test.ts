@@ -273,7 +273,7 @@ describe("admin agents", () => {
       hasMore: boolean;
     };
     expect(body.messages.map((m) => m.text)).toEqual([
-      "⏰ Reminder: Read a book",
+      expect.stringMatching(/^⏰ Reminder: Read a book\n/),
       "Done, every day at 15:00.",
       "Remind me to read at 3pm daily",
     ]);

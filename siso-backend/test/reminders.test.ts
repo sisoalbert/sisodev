@@ -2,7 +2,7 @@ import { createScheduledController, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index.ts";
-import { nextOccurrence, runDueReminders } from "../src/lib/reminders.ts";
+import { nextOccurrence, runDueReminders, runReminderFollowUps } from "../src/lib/reminders.ts";
 import { resendBehavior, sentEmails } from "./mock-resend.ts";
 
 const AUTH = "http://localhost/api/v1/auth";
@@ -87,6 +87,24 @@ describe("reminders API", () => {
     const token = await register("unverified@example.com", { verified: false });
     const res = await call(token, "", "POST", { title: "Water plants", remindAt: inMinutes(5) });
     expect(res.status).toBe(403);
+  });
+
+  it("keeps an email reminder waiting until it is marked done, without follow-ups", async () => {
+    const token = await register("outcome@example.com");
+    const created = await call(token, "", "POST", { title: "Pay rent", remindAt: inMinutes(5) });
+    const { reminder } = (await created.json()) as { reminder: { id: string } };
+    const later = new Date(Date.now() + 6 * MINUTE);
+    await runDueReminders(env, later);
+    const row = () =>
+      env.DB.prepare("SELECT status, outcome, follow_up_at FROM reminders WHERE id = ?1")
+        .bind(reminder.id)
+        .first();
+    expect(await row()).toEqual({ status: "sent", outcome: "waiting", follow_up_at: null });
+    expect(await runReminderFollowUps(env, new Date(later.getTime() + DAY))).toMatchObject({ due: 0 });
+
+    const res = await call(token, `/${reminder.id}/outcome`, "PUT", { done: true });
+    expect(res.status).toBe(200);
+    expect(await row()).toEqual({ status: "sent", outcome: "done", follow_up_at: null });
   });
 
   it("creates, lists, updates and deletes a reminder", async () => {

@@ -337,7 +337,7 @@ Backend changes that the client depends on (such as the Origin rule) take effect
 
 ## Known limitations
 
-- Text only: no attachments, reactions, typing indicators, message edit or delete.
+- Text only: no attachments, typing indicators or message edit. Reactions and deleting are in `docs/chats.md`.
 - No push notifications; unread state is live only while the app is open.
 - No block or report.
 - The Messages tab shows the newest 100 conversations.

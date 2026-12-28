@@ -11,7 +11,21 @@ export type PeerUser = {
   agent?: AgentAppearance | null;
 };
 
-export type ChatMessage = {
+export type MessageReaction = {
+  emoji: string;
+  userIds: string[];
+};
+
+/** A message's full set of reactions; a higher `reactionsRev` is newer. */
+export type MessageReactionState = {
+  reactions: MessageReaction[];
+  reactionsRev: number;
+};
+
+export type MessageReactionUpdate = MessageReactionState & { messageId: string };
+
+/** The reaction fields are missing from a server older than reactions. */
+export type ChatMessage = Partial<MessageReactionState> & {
   id: string;
   seq: number;
   clientId: string | null;
@@ -56,9 +70,12 @@ export type RoomServerEvent =
       lastSeq: number;
       /** Recently deleted messages; missing from a server older than message deletion. */
       deletedMessageIds?: string[];
+      /** Recent reaction changes; missing from a server older than reactions. */
+      reactionUpdates?: MessageReactionUpdate[];
     }
   | { type: 'message.created'; message: ChatMessage }
   | { type: 'message.deleted'; messageId: string }
+  | ({ type: 'message.reactions' } & MessageReactionUpdate)
   | { type: 'read.updated'; userId: string; readSeq: number; readAt: string }
   | { type: 'error'; code: string; message: string; clientId?: string };
 
@@ -195,6 +212,26 @@ export async function sendMessageHttp(
     myReadSeq: number;
     peerReadSeq: number;
   };
+}
+
+/** Adds (`active`) or removes your emoji on a message. Returns the message's reactions after it. */
+export async function setMessageReaction(
+  token: string,
+  conversationId: string,
+  messageId: string,
+  input: { emoji: string; active: boolean }
+): Promise<MessageReactionState> {
+  const response = await expectOk(
+    await authFetch(
+      `/api/v1/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+      {
+        method: 'PUT',
+        headers: authHeaders(token, true),
+        body: JSON.stringify(input),
+      }
+    )
+  );
+  return (await response.json()) as MessageReactionState;
 }
 
 /** Deletes a message for both participants. A message that is already gone counts as deleted. */

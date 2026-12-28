@@ -1,7 +1,10 @@
 import { Hono } from "hono";
+import { keepReminderWaiting, markReminderDone } from "../lib/reminder-outcomes.ts";
 import {
+  clearOutcomeSql,
   MAX_REMINDERS_PER_USER,
   REMINDER_COLUMNS,
+  REMINDER_COLUMNS_R,
   type ReminderRow,
   toReminder,
   validateReminderInput,
@@ -29,9 +32,7 @@ remindersRoutes.use("*", requireAuth);
 remindersRoutes.get("/", async (c) => {
   const user = c.get("user");
   const { results } = await c.env.DB.prepare(
-    `SELECT r.id, r.title, r.notes, r.remind_at, r.repeat, r.status, r.last_sent_at,
-            r.created_at, r.updated_at, r.delivery, r.conversation_id, r.agent_user_id,
-            r.timezone, a.name AS agent_name, a.color AS agent_color, a.eyes AS agent_eyes
+    `SELECT ${REMINDER_COLUMNS_R}, a.name AS agent_name, a.color AS agent_color, a.eyes AS agent_eyes
        FROM reminders r LEFT JOIN agents a ON a.user_id = r.agent_user_id
       WHERE r.user_id = ?1
       ORDER BY r.status = 'scheduled' DESC,
@@ -107,6 +108,12 @@ remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     conversation_id: null,
     agent_user_id: null,
     timezone: "UTC",
+    outcome: null,
+    outcome_at: null,
+    follow_up_at: null,
+    follow_ups: 0,
+    done_count: 0,
+    missed_count: 0,
   };
 
   await c.env.DB.prepare(
@@ -145,6 +152,7 @@ remindersRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
             remind_at = COALESCE(?5, remind_at),
             repeat = COALESCE(?6, repeat),
             status = CASE WHEN ?5 IS NULL THEN status ELSE 'scheduled' END,
+            ${clearOutcomeSql("?5")},
             updated_at = ?7
       WHERE id = ?1 AND user_id = ?2
       RETURNING ${COLUMNS}`
@@ -162,6 +170,39 @@ remindersRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
 
   if (!row) {
     return c.json({ error: "Reminder not found" }, 404);
+  }
+  return c.json({ reminder: toReminder(row) }, 200);
+});
+
+/**
+ * `{ done: true }` marks the latest time the reminder was sent as done (or a one-off that is still
+ * to come); `{ done: false }` opens it again, and the agent of a chat reminder asks once more.
+ */
+remindersRoutes.put("/:id/outcome", requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const done = (parsed.data as { done?: unknown } | null)?.done;
+  if (typeof done !== "boolean") {
+    return c.json({ error: "done must be a boolean" }, 400);
+  }
+
+  const id = c.req.param("id");
+  const exists = await c.env.DB.prepare("SELECT 1 FROM reminders WHERE id = ?1 AND user_id = ?2")
+    .bind(id, user.id)
+    .first();
+  if (!exists) {
+    return c.json({ error: "Reminder not found" }, 404);
+  }
+  const now = new Date();
+  const target = { id, userId: user.id };
+  const row = done
+    ? await markReminderDone(c.env.DB, target, now)
+    : ((await keepReminderWaiting(c.env.DB, target, now))?.row ?? null);
+  if (!row) {
+    return c.json({ error: "This reminder has not been sent yet" }, 409);
   }
   return c.json({ reminder: toReminder(row) }, 200);
 });

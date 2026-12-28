@@ -28,6 +28,7 @@ Users find each other by username prefix or exact email address and chat in real
 - `GET /api/v1/chats/:id/messages?beforeSeq=<n>&afterSeq=<n>&limit=<n>` — cursor pagination (`beforeSeq`) and reconnect catch-up (`afterSeq`).
 - `POST /api/v1/chats/:id/messages` — REST send fallback (`{ text, clientId? }`).
 - `DELETE /api/v1/chats/:id/messages/:messageId` — delete one message for both participants (`204`; `403` for a message you may not delete, `404` when it is already gone).
+- `PUT /api/v1/chats/:id/messages/:messageId/reactions` — `{ emoji, active }` adds or removes your emoji; returns `{ reactions, reactionsRev }` (`400` unless `emoji` is a single emoji, `404` for a missing message, `429` over 30 / 10s). Messages carry the same two fields.
 - `POST /api/v1/chats/:id/read` — REST mark-read fallback (`{ readSeq }`).
 - `POST /api/v1/chats/ws-ticket` — mint a single-use 30-second scoped ticket (`{ scope: "inbox" }` or `{ scope: "room", conversationId }`).
 - `GET /api/v1/chats/ws?ticket=...` — upgrade to `UserInbox` DO (validates `Origin` when present: allowed website origins, or the Worker's own origin, which is what React Native sends on every native handshake). These routes run before authentication, so failed attempts are rate-limited by IP (30/min) and the ticket's user id must be UUID-shaped and belong to an existing user (one D1 read) before any Durable Object is addressed, preventing unauthenticated DO creation or flooding.
@@ -42,6 +43,17 @@ Long-press a message → **Delete** (after Copy), then confirm. It is a hard del
 - **Live updates**: the room broadcasts `message.deleted` and both inboxes get a `conversation.updated`. The room keeps the ids (never the text) of its last 200 deletions in `deleted_messages` and sends them in `room.ready` as `deletedMessageIds`, so a device that was offline drops its cached copies.
 - **Client**: `store/chat-store.ts` `removeMessages` drops them and remembers the ids until the app closes, so a page requested before the deletion cannot bring one back. A message that failed to send is removed locally without asking. `components/delete-message-dialog.tsx` is the confirmation.
 - Needs no D1 migration. Deploy the backend before the client.
+
+## Reactions
+
+Long-press a sent message for the emoji bar (the arrow opens the full grid); tap a reaction to add yours or take it back. Both people can react to any message, their own included.
+
+- **Limits**: three different emojis per person per message; a fourth replaces their oldest (`withReaction` in `lib/chats.ts`, the same rules as the library's `toggleReaction`).
+- **Storage**: `message_reactions` in the room, one JSON row per message, deleted with the message. No D1 writes, so reactions do not change the preview, the unread count or the order, and do not notify.
+- **Live updates**: every change broadcasts `message.reactions` with the message's full set and `reactionsRev`, a number that only grows. `room.ready` carries the 100 newest changes as `reactionUpdates`, including emptied sets, for devices that were offline.
+- **Client**: `handleReactionPress` in `app/chat/[id].tsx` shows the reaction at once (`showReactions`), sends requests one at a time, and takes the emoji back if the server refuses it. The store ignores updates with an older `reactionsRev`, and `mergeMessages` keeps the newer reactions of two copies.
+- **Pills**: phones show who reacted as a small avatar (the frog for an agent). Web shows a count, because the library (7.2.0) draws the avatar as a `<button>` inside the pill's `<button>`.
+- **Agents** put 👀 on messages they have read (`docs/agents.md`), and 👍 and 👎 on the reminders they post, where the owner's tap answers the reminder (`docs/automations.md`, Done or not).
 
 ## Account deletion
 

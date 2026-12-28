@@ -15,6 +15,12 @@ import {
   agentCompletionWithOpenRouter,
 } from "./openrouter.ts";
 import {
+  describeFollowUp,
+  keepReminderWaiting,
+  markReminderDone,
+} from "./reminder-outcomes.ts";
+import {
+  clearOutcomeSql,
   MAX_REMINDERS_PER_USER,
   REMINDER_COLUMNS,
   type ReminderRepeat,
@@ -91,7 +97,8 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     type: "function",
     function: {
       name: "list_reminders",
-      description: "List the upcoming reminders you have scheduled in this chat, with their ids.",
+      description:
+        "List your reminders in this chat with their ids: the ones waiting for an answer, the upcoming ones and the ones that were not done.",
       parameters: { type: "object", properties: {} },
     },
   },
@@ -100,7 +107,7 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
     function: {
       name: "update_reminder",
       description:
-        "Change a reminder from this chat: its title, notes, time or repeat. Give only what changes.",
+        "Change a reminder from this chat: its title, notes, time or repeat. Give only what changes. To ask again later about one you already sent, use snooze_reminder instead.",
       parameters: {
         type: "object",
         properties: {
@@ -121,6 +128,37 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
       parameters: {
         type: "object",
         properties: { id: { type: "string", description: "The reminder id." } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "complete_reminder",
+      description:
+        "Mark a reminder as done, when the owner says they did it. You stop asking about it; a repeating one still comes round again.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "The reminder id." } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "snooze_reminder",
+      description:
+        "Ask again later about a reminder you already sent that is not done yet, e.g. 'give me 20 minutes'. Its normal schedule does not change. Without a time you ask again in an hour.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The reminder id." },
+          time: REMINDER_TIME_PROPERTIES.time,
+          date: REMINDER_TIME_PROPERTIES.date,
+          in_minutes: REMINDER_TIME_PROPERTIES.in_minutes,
+        },
         required: ["id"],
       },
     },
@@ -172,17 +210,31 @@ type ReminderSummary = {
   notes: string;
   when: string;
   repeat: ReminderRepeat;
+  /** Set once it has been sent: whether the owner did it. */
+  outcome?: string;
 };
 
-function summarise(row: Pick<ReminderRow, "id" | "title" | "notes" | "remind_at" | "repeat">, timeZone: string, now: Date): ReminderSummary {
+function summarise(
+  row: Pick<ReminderRow, "id" | "title" | "notes" | "remind_at" | "repeat"> &
+    Partial<Pick<ReminderRow, "outcome">>,
+  timeZone: string,
+  now: Date
+): ReminderSummary {
   return {
     id: row.id,
     title: row.title,
     notes: row.notes,
     when: formatLocalRelative(Date.parse(row.remind_at), now.getTime(), timeZone),
     repeat: row.repeat,
+    ...(row.outcome ? { outcome: OUTCOME_LABEL[row.outcome] } : {}),
   };
 }
+
+const OUTCOME_LABEL = {
+  waiting: "sent, waiting for an answer",
+  done: "done",
+  missed: "not done",
+} as const;
 
 function describeSchedule(
   remindAt: string,
@@ -356,7 +408,7 @@ async function findOwnReminder(ctx: AgentToolContext, id: unknown): Promise<Remi
     .first<ReminderRow>();
 }
 
-/** Upcoming reminders this agent has scheduled for its owner, soonest first. */
+/** This agent's reminders that still matter: waiting for an answer, then upcoming, then missed. */
 export async function listAgentReminders(
   ctx: Pick<AgentToolContext, "db" | "ownerId" | "agentUserId">,
   limit = MAX_REMINDERS_PER_USER
@@ -364,8 +416,9 @@ export async function listAgentReminders(
   const { results } = await ctx.db
     .prepare(
       `SELECT ${REMINDER_COLUMNS} FROM reminders
-        WHERE user_id = ?1 AND agent_user_id = ?2 AND delivery = 'chat' AND status = 'scheduled'
-        ORDER BY remind_at
+        WHERE user_id = ?1 AND agent_user_id = ?2 AND delivery = 'chat'
+          AND (status = 'scheduled' OR outcome IN ('waiting', 'missed'))
+        ORDER BY outcome IS 'waiting' DESC, status = 'scheduled' DESC, remind_at
         LIMIT ?3`
     )
     .bind(ctx.ownerId, ctx.agentUserId, limit)
@@ -482,6 +535,7 @@ async function updateReminderTool(
               remind_at = COALESCE(?6, remind_at),
               repeat = COALESCE(?7, repeat),
               status = CASE WHEN ?6 IS NULL THEN status ELSE 'scheduled' END,
+              ${clearOutcomeSql("?6")},
               timezone = CASE WHEN ?6 IS NULL THEN timezone ELSE ?8 END,
               updated_at = ?9
         WHERE id = ?1 AND user_id = ?2 AND agent_user_id = ?3
@@ -524,11 +578,68 @@ async function cancelReminderTool(
   return { ok: true, message: `Cancelled reminder "${existing.title}".` };
 }
 
+async function completeReminderTool(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<ToolResult> {
+  const existing = await findOwnReminder(ctx, args.id);
+  if (!existing) {
+    return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
+  }
+  const row = await markReminderDone(ctx.db, { id: existing.id, userId: ctx.ownerId }, ctx.now);
+  return row
+    ? { ok: true, message: `Marked "${row.title}" as done.` }
+    : { ok: false, error: `"${existing.title}" repeats and has not been sent yet, so there is nothing to mark as done.` };
+}
+
+async function snoozeReminderTool(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<ToolResult> {
+  const existing = await findOwnReminder(ctx, args.id);
+  if (!existing) {
+    return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
+  }
+  if (existing.outcome === null) {
+    return { ok: false, error: `"${existing.title}" has not been sent yet. Use update_reminder to move it.` };
+  }
+  const time = resolveTime(args, ctx);
+  if (!time.ok) {
+    return time;
+  }
+  if (time.remindAt) {
+    const validated = validateReminderInput({ remindAt: time.remindAt }, ctx.now);
+    if (!validated.ok) {
+      return { ok: false, error: validated.error };
+    }
+    if (existing.status === "scheduled" && time.remindAt >= existing.remind_at) {
+      return {
+        ok: false,
+        error: `"${existing.title}" already comes round again ${formatLocalRelative(Date.parse(existing.remind_at), ctx.now.getTime(), ctx.timeZone)}.`,
+      };
+    }
+  }
+  const waiting = await keepReminderWaiting(
+    ctx.db,
+    { id: existing.id, userId: ctx.ownerId, until: time.remindAt },
+    ctx.now
+  );
+  if (!waiting) {
+    return { ok: false, error: "The reminder changed just now. Use list_reminders and try again." };
+  }
+  const { row } = waiting;
+  const when = row.follow_up_at ?? row.remind_at;
+  return {
+    ok: true,
+    message: `I'll ask you again about "${row.title}" ${describeFollowUp(when, ctx.now, ctx.timeZone)}.`,
+  };
+}
+
 async function listRemindersTool(ctx: AgentToolContext): Promise<ToolResult> {
   const rows = await listAgentReminders(ctx);
   return {
     ok: true,
-    message: rows.length === 0 ? "No upcoming reminders in this chat." : `${rows.length} upcoming reminder(s).`,
+    message: rows.length === 0 ? "No open reminders in this chat." : `${rows.length} reminder(s).`,
     reminders: rows.map((row) => summarise(row, row.timezone, ctx.now)),
   };
 }
@@ -557,6 +668,10 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
         return await updateReminderTool(args, ctx);
       case "cancel_reminder":
         return await cancelReminderTool(args, ctx);
+      case "complete_reminder":
+        return await completeReminderTool(args, ctx);
+      case "snooze_reminder":
+        return await snoozeReminderTool(args, ctx);
       case "add_memory": {
         const text = stringArg(args, "text") ?? "";
         const result = await changeAgentMemory(ctx.db, ctx.ownerId, ctx.agentUserId, (memory) =>

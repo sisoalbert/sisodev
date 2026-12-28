@@ -6,6 +6,8 @@ export const MAX_REMINDER_NOTES_LENGTH = 1000;
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekly';
 export type ReminderStatus = 'scheduled' | 'sent' | 'failed';
+/** What came of the latest time it was sent; null before that. */
+export type ReminderOutcome = 'waiting' | 'done' | 'missed';
 /** `email`: created here and emailed. `chat`: set by an agent and posted into its chat. */
 export type ReminderDelivery = 'email' | 'chat';
 
@@ -26,6 +28,14 @@ export type Reminder = {
   agentUserId: string | null;
   /** IANA time zone repeats keep their local time in. */
   timezone: string;
+  /** This and the next four are missing from a server older than done / not done. */
+  outcome?: ReminderOutcome | null;
+  outcomeAt?: string | null;
+  /** When the agent asks again, while a chat reminder waits for an answer. */
+  followUpAt?: string | null;
+  /** Earlier times of a repeating reminder that were done, or not. */
+  doneCount?: number;
+  missedCount?: number;
   /** The agent that posts a chat reminder, for its avatar (only in the list response). */
   agent?: { name: string; color: AgentColor; eyes: number } | null;
 };
@@ -79,6 +89,18 @@ export async function updateReminder(
       method: 'PATCH',
       headers: authHeaders(token, true),
       body: JSON.stringify(input),
+    })
+  );
+  return ((await response.json()) as { reminder: Reminder }).reminder;
+}
+
+/** Marks a reminder as done, or opens it again. */
+export async function setReminderDone(token: string, id: string, done: boolean): Promise<Reminder> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/reminders/${encodeURIComponent(id)}/outcome`, {
+      method: 'PUT',
+      headers: authHeaders(token, true),
+      body: JSON.stringify({ done }),
     })
   );
   return ((await response.json()) as { reminder: Reminder }).reminder;

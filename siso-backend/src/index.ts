@@ -13,7 +13,7 @@ import { pruneAgentActivity } from "./lib/agent-trace.ts";
 import { pruneAuditEvents } from "./lib/audit.ts";
 import { pruneNotifications } from "./lib/notifications.ts";
 import { checkPushReceipts } from "./lib/push.ts";
-import { runDueReminders } from "./lib/reminders.ts";
+import { runDueReminders, runReminderFollowUps } from "./lib/reminders.ts";
 import { noteAssetRoutes } from "./routes/note-assets.ts";
 import { notesRoutes } from "./routes/notes.ts";
 import { notificationsRoutes } from "./routes/notifications.ts";
@@ -71,7 +71,7 @@ app.onError((error, c) => {
 
 /**
  * Cron Trigger handler (schedule in cloudflare.config.ts). Runs the automations that are due:
- * emailing and pushing reminders every minute, checking Expo push receipts every 15 minutes, and
+ * reminders and the follow-ups of unanswered ones every minute, checking Expo push receipts every 15 minutes, and
  * pruning old audit events, notifications, agent counters and model call records once an hour.
  */
 async function scheduled(controller: ScheduledController, env: AppBindings): Promise<void> {
@@ -79,6 +79,10 @@ async function scheduled(controller: ScheduledController, env: AppBindings): Pro
   const result = await runDueReminders(env, now);
   if (result.due > 0) {
     console.log(JSON.stringify({ event: "reminders_run", cron: controller.cron, ...result }));
+  }
+  const followUps = await runReminderFollowUps(env, now);
+  if (followUps.due > 0) {
+    console.log(JSON.stringify({ event: "reminder_follow_ups_run", ...followUps }));
   }
 
   if (now.getUTCMinutes() % 15 === 0) {

@@ -9,7 +9,13 @@ import { DANGER, Group, Row, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { useSession } from '@/context/session';
 import { useReminder } from '@/hooks/use-reminder';
-import { describeReminder, formatReminderTime } from '@/lib/reminder-format';
+import {
+  describeReminder,
+  formatReminderTime,
+  REMINDER_STATE_LABEL,
+  reminderState,
+  type ReminderState,
+} from '@/lib/reminder-format';
 import type { ReminderRepeat } from '@/lib/reminders-api';
 import { useRemindersStore } from '@/store/reminders-store';
 
@@ -19,7 +25,13 @@ const REPEAT_LABEL: Record<ReminderRepeat, string> = {
   weekly: 'Every week',
 };
 
-const STATUS_LABEL = { scheduled: 'Scheduled', sent: 'Done', failed: 'Failed' } as const;
+const STATE_TINT: Record<ReminderState, string> = {
+  waiting: TINTS.amber,
+  upcoming: TINTS.blue,
+  done: TINTS.green,
+  missed: TINTS.red,
+  failed: TINTS.red,
+};
 
 /** One reminder (`/automations/<id>`): when and how it is sent, with edit and delete. */
 export default function ReminderDetailsScreen() {
@@ -28,10 +40,12 @@ export default function ReminderDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const current = useReminder(id);
   const remove = useRemindersStore((state) => state.remove);
+  const setDone = useRemindersStore((state) => state.setDone);
 
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   /** Kept while deleting, so the page does not turn into "no longer exists" as it slides away. */
   const [deleting, setDeleting] = useState<typeof current>(undefined);
+  const [isSavingDone, setIsSavingDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reminder = current ?? deleting;
@@ -40,6 +54,29 @@ export default function ReminderDetailsScreen() {
   const isDeleting = deleting !== undefined;
   const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
   const agent = reminder.agent ?? null;
+  const state = reminderState(reminder);
+  const isDone = reminder.outcome === 'done';
+  // A repeating reminder can only be answered once it has been sent, and an older server cannot
+  // save an answer at all.
+  const canAnswer =
+    reminder.outcome !== undefined &&
+    (state !== 'upcoming' || reminder.outcome !== null || reminder.repeat === 'none');
+  // The latest time is not in the counts yet.
+  const doneTimes = (reminder.doneCount ?? 0) + (isDone ? 1 : 0);
+  const missedTimes = (reminder.missedCount ?? 0) + (reminder.outcome === 'missed' ? 1 : 0);
+
+  const handleToggleDone = async () => {
+    if (!session || isSavingDone) return;
+    setIsSavingDone(true);
+    setError(null);
+    try {
+      await setDone(session, reminder.id, !isDone);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update the reminder');
+    } finally {
+      setIsSavingDone(false);
+    }
+  };
 
   const handleDelete = async () => {
     if (!session || isDeleting) return;
@@ -67,8 +104,8 @@ export default function ReminderDetailsScreen() {
       <Group>
         <Row
           icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
-          tint={reminder.status === 'failed' ? TINTS.red : TINTS.blue}
-          title={STATUS_LABEL[reminder.status]}
+          tint={STATE_TINT[state]}
+          title={REMINDER_STATE_LABEL[state]}
           subtitle={describeReminder(reminder)}
         />
         <Row
@@ -77,6 +114,14 @@ export default function ReminderDetailsScreen() {
           title="Repeat"
           subtitle={REPEAT_LABEL[reminder.repeat]}
         />
+        {reminder.repeat !== 'none' && doneTimes + missedTimes > 0 ? (
+          <Row
+            icon={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }}
+            tint={TINTS.green}
+            title="So far"
+            subtitle={`Done ${doneTimes} · Not done ${missedTimes}`}
+          />
+        ) : null}
         {chatId ? (
           <Row
             icon={{ ios: 'bubble.left', android: 'chat', web: 'chat' }}
@@ -110,6 +155,29 @@ export default function ReminderDetailsScreen() {
       ) : null}
 
       <Group>
+        {canAnswer ? (
+          <Row
+            icon={
+              isDone
+                ? { ios: 'arrow.uturn.backward', android: 'undo', web: 'undo' }
+                : { ios: 'checkmark', android: 'check', web: 'check' }
+            }
+            tint={TINTS.green}
+            title={isDone ? 'Mark as not done' : 'Mark as done'}
+            subtitle={
+              isDone
+                ? chatId
+                  ? `${agent?.name ?? 'Your agent'} will ask you again`
+                  : undefined
+                : reminder.repeat !== 'none'
+                  ? 'Just the latest time; it still repeats'
+                  : undefined
+            }
+            disabled={isDeleting || isSavingDone}
+            trailing={isSavingDone ? <ActivityIndicator size="small" color={TINTS.green} /> : null}
+            onPress={() => void handleToggleDone()}
+          />
+        ) : null}
         <Row
           icon={{ ios: 'pencil', android: 'edit', web: 'edit' }}
           tint={TINTS.amber}

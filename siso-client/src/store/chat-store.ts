@@ -8,6 +8,8 @@ import {
   type InboxServerEvent,
   listConversations,
   listMessages,
+  type MessageReaction,
+  type MessageReactionUpdate,
   openDirectChat as openDirectChatRequest,
 } from '@/lib/chat-api';
 
@@ -19,6 +21,9 @@ export type ChatMessageItem = {
   text: string;
   createdAt: string;
   status: 'pending' | 'sent' | 'failed';
+  reactions?: MessageReaction[];
+  /** Version of `reactions` from the server; an update with a lower one is ignored. */
+  reactionsRev?: number;
 };
 
 export type ThreadState = {
@@ -50,6 +55,8 @@ function toMessageItem(message: ChatMessage): ChatMessageItem {
     text: message.text,
     createdAt: message.createdAt,
     status: 'sent',
+    reactions: message.reactions,
+    reactionsRev: message.reactionsRev,
   };
 }
 
@@ -72,6 +79,7 @@ function upsertConversation(
 /**
  * Merges incoming messages with existing thread messages, deduplicating by server `id` and
  * `(senderId, clientId)` so optimistic bubbles cleanly reconcile into server messages.
+ * The cached copy of a message is kept, with whichever reactions are newer.
  * Always ordered newest-first (unsent local bubbles first, then persisted by `seq DESC`).
  */
 function mergeMessages(
@@ -88,6 +96,15 @@ function mergeMessages(
     ...all.filter((item) => item.status !== 'sent'),
   ];
 
+  // Reactions are the one part of a sent message that changes after it was sent.
+  const newestReactions = new Map<string, ChatMessageItem>();
+  for (const item of all) {
+    const known = newestReactions.get(item.id);
+    if (!known || (item.reactionsRev ?? 0) > (known.reactionsRev ?? 0)) {
+      newestReactions.set(item.id, item);
+    }
+  }
+
   const deduped: ChatMessageItem[] = [];
   for (const item of sentFirst) {
     if (item.status === 'sent' && byServerId.has(item.id)) {
@@ -103,7 +120,12 @@ function mergeMessages(
     if (clientKey) {
       byClientKey.set(clientKey, item);
     }
-    deduped.push(item);
+    const newest = newestReactions.get(item.id);
+    deduped.push(
+      newest && newest !== item
+        ? { ...item, reactions: newest.reactions, reactionsRev: newest.reactionsRev }
+        : item
+    );
   }
 
   return deduped.sort((a, b) => {
@@ -161,6 +183,14 @@ type ChatState = {
   ) => void;
   /** Drops messages (by server id, or local id for unsent ones) from the cached thread. */
   removeMessages: (conversationId: string, messageIds: string[]) => void;
+  /** Applies reactions from the server, skipping any older than what is shown. */
+  applyReactions: (conversationId: string, updates: MessageReactionUpdate[]) => void;
+  /** Shows a reaction before the server has confirmed it (or takes a refused one back). */
+  showReactions: (
+    conversationId: string,
+    messageId: string,
+    reactions: MessageReaction[]
+  ) => void;
   markOptimisticFailed: (conversationId: string, clientId: string) => void;
   retryOptimistic: (conversationId: string, clientId: string) => void;
   applyRoomReady: (conversationId: string, myReadSeq: number, peerReadSeq: number) => void;
@@ -589,6 +619,51 @@ export const useChatStore = create<ChatState>((set, get) => ({
               },
             }
           : state.threads,
+      };
+    });
+  },
+
+  applyReactions: (conversationId, updates) => {
+    set((state) => {
+      const current = state.threads[conversationId];
+      if (!current || updates.length === 0) {
+        return state;
+      }
+      const byId = new Map(updates.map((update) => [update.messageId, update]));
+      return {
+        threads: {
+          ...state.threads,
+          [conversationId]: {
+            ...current,
+            messages: current.messages.map((item) => {
+              const update = byId.get(item.id);
+              // The same version is applied too: it replaces a reaction only shown locally.
+              return update && update.reactionsRev >= (item.reactionsRev ?? 0)
+                ? { ...item, reactions: update.reactions, reactionsRev: update.reactionsRev }
+                : item;
+            }),
+          },
+        },
+      };
+    });
+  },
+
+  showReactions: (conversationId, messageId, reactions) => {
+    set((state) => {
+      const current = state.threads[conversationId];
+      if (!current) {
+        return state;
+      }
+      return {
+        threads: {
+          ...state.threads,
+          [conversationId]: {
+            ...current,
+            messages: current.messages.map((item) =>
+              item.id === messageId ? { ...item, reactions } : item
+            ),
+          },
+        },
       };
     });
   },

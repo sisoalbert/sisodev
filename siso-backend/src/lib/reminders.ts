@@ -2,6 +2,13 @@ import type { AppBindings } from "../types.ts";
 import { type EmailMessage, sendEmailBatch } from "./email.ts";
 import { notifyUsers } from "./notifications.ts";
 import type { PushEnv } from "./push.ts";
+import {
+  chatReminderText,
+  describeFollowUp,
+  followUpTimeZone,
+  MAX_FOLLOW_UPS,
+  nextFollowUp,
+} from "./reminder-outcomes.ts";
 import { addLocalDays, DEFAULT_TIME_ZONE } from "./timezones.ts";
 
 export const MAX_REMINDERS_PER_USER = 50;
@@ -20,7 +27,10 @@ export const REMINDER_BATCH_SIZE = 15;
 
 export const REPEAT_VALUES = ["none", "daily", "weekly"] as const;
 export type ReminderRepeat = (typeof REPEAT_VALUES)[number];
+/** Whether it was sent. */
 export type ReminderStatus = "scheduled" | "sent" | "failed";
+/** What came of the latest time it was sent (lib/reminder-outcomes.ts). */
+export type ReminderOutcome = "waiting" | "done" | "missed";
 /** `email`: emailed and pushed (the Automations tab). `chat`: posted into an agent's chat. */
 export type ReminderDelivery = "email" | "chat";
 
@@ -44,10 +54,53 @@ export type ReminderRow = {
   conversation_id: string | null;
   agent_user_id: string | null;
   timezone: string;
+  outcome: ReminderOutcome | null;
+  outcome_at: string | null;
+  follow_up_at: string | null;
+  follow_ups: number;
+  done_count: number;
+  missed_count: number;
 };
 
-export const REMINDER_COLUMNS =
-  "id, title, notes, remind_at, repeat, status, last_sent_at, created_at, updated_at, delivery, conversation_id, agent_user_id, timezone";
+const REMINDER_COLUMN_NAMES = [
+  "id",
+  "title",
+  "notes",
+  "remind_at",
+  "repeat",
+  "status",
+  "last_sent_at",
+  "created_at",
+  "updated_at",
+  "delivery",
+  "conversation_id",
+  "agent_user_id",
+  "timezone",
+  "outcome",
+  "outcome_at",
+  "follow_up_at",
+  "follow_ups",
+  "done_count",
+  "missed_count",
+] as const satisfies readonly (keyof ReminderRow)[];
+
+export const REMINDER_COLUMNS = REMINDER_COLUMN_NAMES.join(", ");
+/** The same columns for a query that calls the table `r`. */
+export const REMINDER_COLUMNS_R = REMINDER_COLUMN_NAMES.map((name) => `r.${name}`).join(", ");
+
+/**
+ * SET clauses for a reminder that gets a new time while `?` holds that time (NULL: unchanged):
+ * the old answer no longer applies, but still counts for a repeating reminder.
+ */
+export function clearOutcomeSql(newTime: string): string {
+  const keep = `${newTime} IS NULL`;
+  return `done_count = done_count + (NOT ${keep} AND outcome IS 'done'),
+            missed_count = missed_count + (NOT ${keep} AND outcome IS 'missed'),
+            outcome = CASE WHEN ${keep} THEN outcome END,
+            outcome_at = CASE WHEN ${keep} THEN outcome_at END,
+            follow_up_at = CASE WHEN ${keep} THEN follow_up_at END,
+            follow_ups = CASE WHEN ${keep} THEN follow_ups ELSE 0 END`;
+}
 
 export function toReminder(row: ReminderRow) {
   return {
@@ -64,6 +117,11 @@ export function toReminder(row: ReminderRow) {
     conversationId: row.conversation_id,
     agentUserId: row.agent_user_id,
     timezone: row.timezone,
+    outcome: row.outcome,
+    outcomeAt: row.outcome_at,
+    followUpAt: row.follow_up_at,
+    doneCount: row.done_count,
+    missedCount: row.missed_count,
   };
 }
 
@@ -174,13 +232,6 @@ export function nextOccurrence(
 /** How every chat reminder post starts (also used to count them in the admin dashboard). */
 export const REMINDER_TEXT_PREFIX = "⏰ Reminder: ";
 
-/** The chat message an agent posts when a chat reminder is due. */
-export function chatReminderText(title: string, notes: string): string {
-  return notes
-    ? `${REMINDER_TEXT_PREFIX}${title}\n\n${notes}`
-    : `${REMINDER_TEXT_PREFIX}${title}`;
-}
-
 // ---------------------------------------------------------------------------
 // Email
 // ---------------------------------------------------------------------------
@@ -252,6 +303,7 @@ type DueRow = {
   conversation_id: string | null;
   agent_user_id: string | null;
   timezone: string;
+  owner_timezone: string | null;
   email: string;
   email_verified: number;
 };
@@ -293,7 +345,8 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
   const nowIso = now.toISOString();
   const { results: due } = await env.DB.prepare(
     `SELECT r.id, r.user_id, r.title, r.notes, r.remind_at, r.repeat, r.delivery,
-            r.conversation_id, r.agent_user_id, r.timezone, u.email, u.email_verified
+            r.conversation_id, r.agent_user_id, r.timezone, u.timezone AS owner_timezone, u.email,
+            u.email_verified
        FROM reminders r JOIN users u ON u.id = r.user_id
       WHERE r.status = 'scheduled' AND r.remind_at <= ?1
       ORDER BY r.remind_at
@@ -314,15 +367,29 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     return result;
   }
 
+  // When the agent asks again if the owner does not answer (chat reminders only).
+  const plans = due.map((row) => {
+    const next = nextOccurrence(row.remind_at, row.repeat, now, row.timezone);
+    return {
+      next,
+      followUpAt: row.delivery === "chat" ? nextFollowUp(now, followUpTimeZone(row), next) : null,
+    };
+  });
+
   // Claim: repeating reminders move to their next occurrence, one-off reminders become 'sent'.
+  // Either way the owner has now been asked, and an unanswered earlier time counts as missed.
   const claims = await env.DB.batch(
-    due.map((row) => {
-      const next = nextOccurrence(row.remind_at, row.repeat, now, row.timezone);
+    due.map((row, index) => {
+      const { next, followUpAt } = plans[index];
       const deliverable = canDeliver(row);
       const status: ReminderStatus = next ? "scheduled" : deliverable ? "sent" : "failed";
       return env.DB.prepare(
         `UPDATE reminders
-            SET remind_at = ?3, status = ?4, last_sent_at = ?5, updated_at = ?6
+            SET remind_at = ?3, status = ?4, last_sent_at = ?5, updated_at = ?6,
+                done_count = done_count + (outcome IS 'done'),
+                missed_count = missed_count + (outcome IS 'waiting' OR outcome IS 'missed'),
+                outcome = CASE WHEN ?5 IS NULL THEN NULL ELSE 'waiting' END, outcome_at = ?5,
+                follow_up_at = ?7, follow_ups = 0
           WHERE id = ?1 AND remind_at = ?2 AND status = 'scheduled'`
       ).bind(
         row.id,
@@ -330,13 +397,14 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
         next ?? row.remind_at,
         status,
         deliverable ? nowIso : null,
-        nowIso
+        nowIso,
+        deliverable ? followUpAt : null
       );
     })
   );
 
   const toEmail: DueRow[] = [];
-  const toPost: DueRow[] = [];
+  const toPost: (DueRow & { followUpAt: string | null })[] = [];
   due.forEach((row, index) => {
     if (claims[index].meta.changes !== 1) {
       return; // Another run claimed it first.
@@ -344,7 +412,7 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     if (!canDeliver(row)) {
       result.skipped += 1;
     } else if (row.delivery === "chat") {
-      toPost.push(row);
+      toPost.push({ ...row, followUpAt: plans[index].followUpAt });
     } else {
       toEmail.push(row);
     }
@@ -358,8 +426,14 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
       toPost.map((row) =>
         rooms.getByName(row.conversation_id!).postAgentMessage({
           agentUserId: row.agent_user_id!,
-          text: chatReminderText(row.title, row.notes),
-          reminder: { id: row.id, title: row.title },
+          text: chatReminderText({
+            title: row.title,
+            notes: row.notes,
+            nextAsk: row.followUpAt
+              ? describeFollowUp(row.followUpAt, now, followUpTimeZone(row))
+              : null,
+          }),
+          reminder: { id: row.id, title: row.title, occurrence: nowIso },
         })
       )
     );
@@ -434,17 +508,140 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
   }
 
   // One-off reminders that could not be delivered are marked as failed so the app shows it;
-  // repeating ones simply wait for their next occurrence.
-  const oneOff = undelivered.filter((row) => row.repeat === "none");
-  if (oneOff.length > 0) {
+  // repeating ones simply wait for their next occurrence. Nobody saw either, so neither waits for
+  // an answer.
+  if (undelivered.length > 0) {
     await env.DB.batch(
-      oneOff.map((row) =>
+      undelivered.map((row) =>
         env.DB.prepare(
-          "UPDATE reminders SET status = 'failed', last_sent_at = NULL, updated_at = ?2 WHERE id = ?1"
+          `UPDATE reminders
+              SET status = CASE WHEN repeat = 'none' THEN 'failed' ELSE status END,
+                  last_sent_at = CASE WHEN repeat = 'none' THEN NULL ELSE last_sent_at END,
+                  outcome = NULL, outcome_at = NULL, follow_up_at = NULL, updated_at = ?2
+            WHERE id = ?1 AND last_sent_at = ?2`
         ).bind(row.id, nowIso)
       )
     );
   }
 
+  return result;
+}
+
+/** Follow-ups handled per cron run, on top of the reminders that are due. */
+const FOLLOW_UP_BATCH_SIZE = 10;
+
+type FollowUpRow = {
+  id: string;
+  title: string;
+  remind_at: string;
+  status: ReminderStatus;
+  last_sent_at: string;
+  follow_up_at: string;
+  follow_ups: number;
+  conversation_id: string;
+  agent_user_id: string;
+  timezone: string;
+  owner_timezone: string | null;
+};
+
+/**
+ * Asks again about chat reminders the owner has not answered. Like `runDueReminders`, each one is
+ * claimed first so overlapping runs never ask twice. After MAX_FOLLOW_UPS the reminder counts as
+ * missed instead, without another message. Run it after `runDueReminders`, which clears the
+ * follow-up of a repeating reminder that has come round again.
+ */
+export async function runReminderFollowUps(
+  env: Pick<ReminderEnv, "DB" | "CHAT_ROOMS">,
+  now: Date
+): Promise<{ due: number; asked: number; missed: number; failed: number }> {
+  const nowIso = now.toISOString();
+  const { results: due } = await env.DB.prepare(
+    `SELECT r.id, r.title, r.remind_at, r.status, r.last_sent_at, r.follow_up_at, r.follow_ups,
+            r.conversation_id, r.agent_user_id, r.timezone, u.timezone AS owner_timezone
+       FROM reminders r JOIN users u ON u.id = r.user_id
+      WHERE r.follow_up_at IS NOT NULL AND r.follow_up_at <= ?1
+        AND r.outcome = 'waiting' AND r.delivery = 'chat'
+      ORDER BY r.follow_up_at
+      LIMIT ?2`
+  )
+    .bind(nowIso, FOLLOW_UP_BATCH_SIZE)
+    .all<FollowUpRow>();
+
+  const result = { due: due.length, asked: 0, missed: 0, failed: 0 };
+  if (due.length === 0) {
+    return result;
+  }
+
+  const plans = due.map((row) => ({
+    giveUp: row.follow_ups >= MAX_FOLLOW_UPS,
+    // After the last time it asks, this is when an unanswered reminder becomes missed.
+    followUpAt: nextFollowUp(
+      now,
+      followUpTimeZone(row),
+      row.status === "scheduled" ? row.remind_at : null
+    ),
+  }));
+  const claims = await env.DB.batch(
+    due.map((row, index) => {
+      const { giveUp, followUpAt } = plans[index];
+      return env.DB.prepare(
+        `UPDATE reminders
+            SET outcome = ?3, outcome_at = CASE WHEN ?3 = 'missed' THEN ?4 ELSE outcome_at END,
+                follow_up_at = ?5, follow_ups = follow_ups + ?6, updated_at = ?4
+          WHERE id = ?1 AND follow_up_at = ?2 AND outcome = 'waiting'`
+      ).bind(
+        row.id,
+        row.follow_up_at,
+        giveUp ? "missed" : "waiting",
+        nowIso,
+        giveUp ? null : followUpAt,
+        giveUp ? 0 : 1
+      );
+    })
+  );
+
+  const rooms = env.CHAT_ROOMS as AppBindings["CHAT_ROOMS"];
+  await Promise.all(
+    due.map(async (row, index) => {
+      if (claims[index].meta.changes !== 1) {
+        return;
+      }
+      const { giveUp, followUpAt } = plans[index];
+      if (giveUp) {
+        result.missed += 1;
+        return;
+      }
+      const isLast = row.follow_ups + 1 >= MAX_FOLLOW_UPS;
+      try {
+        const post = await rooms.getByName(row.conversation_id).postAgentMessage({
+          agentUserId: row.agent_user_id,
+          text: chatReminderText({
+            title: row.title,
+            notes: "",
+            followUp: true,
+            nextAsk:
+              followUpAt && !isLast
+                ? describeFollowUp(followUpAt, now, followUpTimeZone(row))
+                : null,
+          }),
+          reminder: { id: row.id, title: row.title, occurrence: row.last_sent_at },
+        });
+        if (!post.ok) {
+          throw new Error(post.code);
+        }
+        result.asked += 1;
+      } catch (error) {
+        // It is asked again at the next follow-up.
+        result.failed += 1;
+        console.error(
+          JSON.stringify({
+            event: "reminder_follow_up_failed",
+            reminderId: row.id,
+            message: error instanceof Error ? error.message : "unknown_error",
+          })
+        );
+      }
+    })
+  );
   return result;
 }

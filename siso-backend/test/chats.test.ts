@@ -342,13 +342,17 @@ describe("1:1 realtime chats", () => {
         type: "room.ready",
         myReadSeq: 0,
         peerReadSeq: 0,
-        lastSeq: 0, deletedMessageIds: [],
+        lastSeq: 0,
+        deletedMessageIds: [],
+        reactionUpdates: [],
       });
       expect(await bobRoom.nextJson()).toEqual({
         type: "room.ready",
         myReadSeq: 0,
         peerReadSeq: 0,
-        lastSeq: 0, deletedMessageIds: [],
+        lastSeq: 0,
+        deletedMessageIds: [],
+        reactionUpdates: [],
       });
 
       // Alice sends a message over WebSocket with clientId
@@ -778,6 +782,100 @@ describe("1:1 realtime chats", () => {
       expect((await api(target, bob.token, "DELETE")).status).toBe(403);
       expect((await api(target, alice.token, "DELETE")).status).toBe(204);
       expect((await api(target, alice.token, "DELETE")).status).toBe(404);
+    });
+  });
+
+  describe("reactions", () => {
+    async function openWithMessage() {
+      const alice = await register("rx-alice@example.com", "rx_alice");
+      const bob = await register("rx-bob@example.com", "rx_bob");
+      const { conversation } = (
+        await (await api(`${CHATS}/direct`, alice.token, "POST", { peerUserId: bob.id })).json()
+      ) as { conversation: ConversationSummary };
+      const url = `${CHATS}/${conversation.id}`;
+      const sent = await api(`${url}/messages`, alice.token, "POST", { text: "hi" });
+      const { message } = (await sent.json()) as { message: ChatMessage };
+      const react = (token: string | null, emoji: unknown, active: unknown = true) =>
+        api(`${url}/messages/${message.id}/reactions`, token, "PUT", { emoji, active });
+      const reactions = async () => {
+        const page = (await (await api(`${url}/messages`, bob.token)).json()) as {
+          messages: ChatMessage[];
+        };
+        return page.messages[0].reactions;
+      };
+      const openRoom = async () => {
+        const ticket = await mintTicket(alice.token, {
+          scope: "room",
+          conversationId: conversation.id,
+        });
+        return connectSocket(`${url}/ws?ticket=${encodeURIComponent(ticket)}`);
+      };
+      return { alice, bob, url, message, react, reactions, openRoom };
+    }
+
+    it("adds and removes reactions live, without touching the preview or unread count", async () => {
+      const { alice, bob, url, message, react, reactions, openRoom } = await openWithMessage();
+      const room = await openRoom();
+      expect(await room.nextJson()).toMatchObject({ type: "room.ready", reactionUpdates: [] });
+      const before = await (await api(url, bob.token)).json();
+
+      expect((await react(bob.token, "👍")).status).toBe(200);
+      const added = await room.nextJson<{ reactionsRev: number }>();
+      expect(added).toMatchObject({
+        type: "message.reactions",
+        messageId: message.id,
+        reactions: [{ emoji: "👍", userIds: [bob.id] }],
+      });
+      // Saying it twice changes nothing.
+      expect(await (await react(bob.token, "👍")).json()).toEqual({
+        reactions: [{ emoji: "👍", userIds: [bob.id] }],
+        reactionsRev: added.reactionsRev,
+      });
+
+      // People can react to their own messages too.
+      await react(alice.token, "👍");
+      expect(await reactions()).toEqual([{ emoji: "👍", userIds: [bob.id, alice.id] }]);
+      expect(await (await api(url, bob.token)).json()).toEqual(before);
+
+      await react(alice.token, "👍", false);
+      await react(bob.token, "👍", false);
+      expect(await reactions()).toEqual([]);
+
+      // A device that was offline learns that they were removed.
+      const later = await openRoom();
+      const ready = await later.nextJson<{
+        reactionUpdates: { messageId: string; reactions: unknown[]; reactionsRev: number }[];
+      }>();
+      expect(ready.reactionUpdates).toMatchObject([{ messageId: message.id, reactions: [] }]);
+      expect(ready.reactionUpdates[0].reactionsRev).toBeGreaterThan(added.reactionsRev);
+      room.close();
+      later.close();
+    });
+
+    it("keeps three reactions per person, replacing the oldest", async () => {
+      const { bob, react, reactions } = await openWithMessage();
+      for (const emoji of ["👍", "❤️", "😂", "🎉"]) {
+        expect((await react(bob.token, emoji)).status).toBe(200);
+      }
+      expect((await reactions()).map((item) => item.emoji)).toEqual(["❤️", "😂", "🎉"]);
+    });
+
+    it("validates the emoji and who is asking", async () => {
+      const { alice, bob, url, message, react } = await openWithMessage();
+      const eve = await register("rx-eve@example.com", "rx_eve");
+      expect((await react(null, "👍")).status).toBe(401);
+      expect((await react(eve.token, "👍")).status).toBe(404);
+      for (const emoji of ["", "a", "1", "👍👍", "<b>", 5, undefined]) {
+        expect((await react(bob.token, emoji)).status).toBe(400);
+      }
+      expect((await react(bob.token, "👍", "yes")).status).toBe(400);
+      for (const emoji of ["👨‍👩‍👧‍👦", "👍🏽", "🇿🇦", "1️⃣"]) {
+        expect((await react(bob.token, emoji)).status).toBe(200);
+      }
+
+      // Deleting the message takes its reactions along.
+      await api(`${url}/messages/${message.id}`, alice.token, "DELETE");
+      expect((await react(bob.token, "👍")).status).toBe(404);
     });
   });
 

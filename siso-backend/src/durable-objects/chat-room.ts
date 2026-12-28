@@ -22,9 +22,13 @@ import {
   type InboxConversationState,
   type InboxServerEvent,
   inboxStateForUser,
+  type MessageReaction,
+  type MessageReactionState,
+  type MessageReactionUpdate,
   type RoomServerEvent,
   syncConversationSnapshot,
   truncatePreview,
+  withReaction,
 } from "../lib/chats.ts";
 import {
   chatNotificationGroup,
@@ -34,6 +38,14 @@ import {
 } from "../lib/notifications.ts";
 import type { AgentChatTurn } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
+import {
+  describeFollowUp,
+  DONE_EMOJI,
+  keepReminderWaiting,
+  markReminderDone,
+  NOT_YET_EMOJI,
+  withoutSkinTone,
+} from "../lib/reminder-outcomes.ts";
 import { REMINDER_TEXT_PREFIX } from "../lib/reminders.ts";
 import { DEFAULT_TIME_ZONE } from "../lib/timezones.ts";
 import {
@@ -52,6 +64,10 @@ const SEND_RATE_LIMIT_WINDOW_MS = 10_000;
 const AGENT_RUN_LIMIT = 300;
 /** Deleted message ids kept per room (never their text) for clients that were offline. */
 const DELETED_MESSAGE_LIMIT = 200;
+/** Messages with the newest reaction changes sent to a device that (re)connects. */
+const REACTION_CATCH_UP_LIMIT = 100;
+/** What an agent puts on a message once it starts working on it. */
+const AGENT_SEEN_EMOJI = "👀";
 
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
 const AGENT_RATE_LIMITED_REPLY =
@@ -128,6 +144,34 @@ export type DeleteMessageResult =
       error: string;
     };
 
+export type SetReactionResult =
+  | ({ ok: true } & MessageReactionState)
+  | {
+      ok: false;
+      status: 403 | 404 | 429 | 503;
+      error: string;
+    };
+
+type ReactionRow = {
+  seq: number;
+  message_id: string;
+  reactions: string;
+  rev: number;
+};
+
+type ReminderPostRow = {
+  message_id: string;
+  reminder_id: string;
+  occurrence: string;
+  not_yet_answered: number;
+};
+
+/** The two answers to a reminder; giving one replaces the other. */
+const OPPOSITE_ANSWER: Record<string, string | undefined> = {
+  [DONE_EMOJI]: NOT_YET_EMOJI,
+  [NOT_YET_EMOJI]: DONE_EMOJI,
+};
+
 type AgentRunRow = {
   id: string;
   trigger: string;
@@ -166,6 +210,8 @@ function mapMessageRow(row: MessageRow): ChatMessage {
     senderId: row.sender_id,
     text: row.text,
     createdAt: row.created_at,
+    reactions: [],
+    reactionsRev: 0,
   };
 }
 
@@ -220,6 +266,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
           n INTEGER PRIMARY KEY AUTOINCREMENT,
           message_id TEXT NOT NULL UNIQUE
         );
+        -- One row per message that ever had a reaction: 'reactions' is JSON (MessageReaction[]) and
+        -- stays as [] once all are removed, so devices that were offline learn about that too.
+        CREATE TABLE IF NOT EXISTS message_reactions (
+          seq INTEGER PRIMARY KEY,
+          message_id TEXT NOT NULL,
+          reactions TEXT NOT NULL,
+          rev INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_message_reactions_rev ON message_reactions(rev);
         CREATE TABLE IF NOT EXISTS sync_state (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           version INTEGER NOT NULL DEFAULT 0,
@@ -230,6 +285,20 @@ export class ChatRoom extends DurableObject<AppBindings> {
         CREATE TABLE IF NOT EXISTS agent_pending (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           after_seq INTEGER NOT NULL
+        );
+        -- The newest message the agent's model has been given (it carries the agent's 👀).
+        CREATE TABLE IF NOT EXISTS agent_seen (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          seq INTEGER NOT NULL
+        );
+        -- Which message posted which reminder, so the owner's 👍 or 👎 on it answers the reminder.
+        -- 'occurrence' is the reminder's last_sent_at: follow-ups share it, the next day's does not.
+        CREATE TABLE IF NOT EXISTS reminder_posts (
+          message_id TEXT PRIMARY KEY,
+          reminder_id TEXT NOT NULL,
+          occurrence TEXT NOT NULL,
+          -- 1 once the agent has answered a 👎 on this message.
+          not_yet_answered INTEGER NOT NULL DEFAULT 0
         );
         -- Traces of the agent's runs (model and tool calls) for the admin dashboard; the newest
         -- AGENT_RUN_LIMIT are kept. 'steps' is JSON (lib/agent-trace.ts AgentTraceStep[]).
@@ -500,6 +569,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
       // The agent "reads" what it is about to answer, which shows as read ticks to its owner.
       await this.markRead({ userId: agentId, readSeq: pending.after_seq });
 
+      // First run in this chat: 👀 starts after the agent's last message, so chats older than the
+      // feature are not marked all the way back.
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO agent_seen (id, seq)
+         SELECT 1, COALESCE(MAX(seq), 0) FROM messages WHERE sender_id = ? AND seq < ?`,
+        agentId,
+        pending.after_seq
+      );
+
       const limiter = new D1RateLimiter(this.env.DB);
       const rate = await limiter.consume(
         `agent-reply:user:${persona.ownerId}`,
@@ -519,6 +597,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
         replySeq = sent.ok ? sent.message.seq : null;
         return;
       }
+
+      this.markSeenByAgent(agentId, pending.after_seq);
 
       const apiKey = this.env.OPENROUTER_API_KEY?.trim();
       let text = AGENT_FALLBACK_REPLY;
@@ -585,6 +665,46 @@ export class ChatRoom extends DurableObject<AppBindings> {
           ownerId ? this.emailAfter(recorded, ownerId, startedAt) : recorded
         );
       }
+    }
+  }
+
+  /**
+   * Puts the agent's 👀 on every owner message it has not seen yet, up to `uptoSeq`. Messages it
+   * could not answer (rate or AI limit) get it later, when a reply does include them. Never
+   * throws: the reply matters more.
+   */
+  private markSeenByAgent(agentUserId: string, uptoSeq: number): void {
+    try {
+      const updates = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        const seen =
+          sql.exec<{ seq: number }>("SELECT seq FROM agent_seen WHERE id = 1").toArray()[0]?.seq ?? 0;
+        const rows = sql
+          .exec<{ seq: number; id: string }>(
+            `SELECT seq, id FROM messages WHERE sender_id != ? AND seq > ? AND seq <= ?
+              ORDER BY seq DESC LIMIT ?`,
+            agentUserId,
+            seen,
+            uptoSeq,
+            AGENT_HISTORY_LIMIT
+          )
+          .toArray();
+        sql.exec("UPDATE agent_seen SET seq = MAX(seq, ?) WHERE id = 1", uptoSeq);
+        return rows
+          .reverse()
+          .map((row) => this.changeReactionSync(row.seq, row.id, agentUserId, AGENT_SEEN_EMOJI, true))
+          .filter((update) => update.changed);
+      });
+      for (const { changed: _changed, ...update } of updates) {
+        this.broadcast({ type: "message.reactions", ...update });
+      }
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat_agent_seen_failed",
+          message: error instanceof Error ? error.message : "unknown_error",
+        })
+      );
     }
   }
 
@@ -774,6 +894,246 @@ export class ChatRoom extends DurableObject<AppBindings> {
     }
   }
 
+  /** Fills in the reactions of a page of messages. */
+  private attachReactions(messages: ChatMessage[]): ChatMessage[] {
+    if (messages.length === 0) {
+      return messages;
+    }
+    const seqs = messages.map((message) => message.seq);
+    const bySeq = new Map(
+      this.ctx.storage.sql
+        .exec<ReactionRow>(
+          "SELECT seq, message_id, reactions, rev FROM message_reactions WHERE seq BETWEEN ? AND ?",
+          Math.min(...seqs),
+          Math.max(...seqs)
+        )
+        .toArray()
+        .map((row) => [row.seq, row])
+    );
+    return messages.map((message) => {
+      const row = bySeq.get(message.seq);
+      return row
+        ? {
+            ...message,
+            reactions: JSON.parse(row.reactions) as MessageReaction[],
+            reactionsRev: row.rev,
+          }
+        : message;
+    });
+  }
+
+  private reactionsOfSync(seq: number): MessageReaction[] {
+    const row = this.ctx.storage.sql
+      .exec<{ reactions: string }>("SELECT reactions FROM message_reactions WHERE seq = ?", seq)
+      .toArray()[0];
+    return row ? (JSON.parse(row.reactions) as MessageReaction[]) : [];
+  }
+
+  /** Changes one person's reaction on a message. Call inside `transactionSync`. */
+  private changeReactionSync(
+    seq: number,
+    messageId: string,
+    userId: string,
+    emoji: string,
+    active: boolean
+  ): MessageReactionUpdate & { changed: boolean } {
+    const sql = this.ctx.storage.sql;
+    const row = sql
+      .exec<ReactionRow>(
+        "SELECT seq, message_id, reactions, rev FROM message_reactions WHERE seq = ?",
+        seq
+      )
+      .toArray()[0];
+    const current = row ? (JSON.parse(row.reactions) as MessageReaction[]) : [];
+    const reactions = withReaction(current, userId, emoji, active);
+    if (reactions === current) {
+      return { messageId, reactions, reactionsRev: row?.rev ?? 0, changed: false };
+    }
+    return this.writeReactionsSync(seq, messageId, reactions);
+  }
+
+  private writeReactionsSync(
+    seq: number,
+    messageId: string,
+    reactions: MessageReaction[]
+  ): MessageReactionUpdate & { changed: boolean } {
+    const sql = this.ctx.storage.sql;
+    const { rev } = sql
+      .exec<{ rev: number }>(
+        `INSERT INTO message_reactions (seq, message_id, reactions, rev)
+         VALUES (?, ?, ?, (SELECT COALESCE(MAX(rev), 0) + 1 FROM message_reactions))
+         ON CONFLICT(seq) DO UPDATE SET reactions = excluded.reactions, rev = excluded.rev
+         RETURNING rev`,
+        seq,
+        messageId,
+        JSON.stringify(reactions)
+      )
+      .one();
+    return { messageId, reactions, reactionsRev: rev, changed: true };
+  }
+
+  /**
+   * Adds or removes a participant's emoji on any message in the chat, their own included. It does
+   * not touch the preview, unread counts or notifications, so it costs no D1 write.
+   */
+  async setReaction(input: {
+    userId: string;
+    messageId: string;
+    emoji: string;
+    active: boolean;
+  }): Promise<SetReactionResult> {
+    const meta = this.getMeta();
+    if (!meta || (input.userId !== meta.user_a_id && input.userId !== meta.user_b_id)) {
+      return { ok: false, status: 403, error: "Not a participant in this chat" };
+    }
+    if (!this.checkBurstRateLimit(`react:${input.userId}`)) {
+      return {
+        ok: false,
+        status: 429,
+        error: "You are reacting too quickly. Please wait a moment.",
+      };
+    }
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const message = this.ctx.storage.sql
+        .exec<{ seq: number }>("SELECT seq FROM messages WHERE id = ?", input.messageId)
+        .toArray()[0];
+      if (!message) {
+        return null;
+      }
+      const post = this.ctx.storage.sql
+        .exec<ReminderPostRow>(
+          "SELECT message_id, reminder_id, occurrence, not_yet_answered FROM reminder_posts WHERE message_id = ?",
+          input.messageId
+        )
+        .toArray()[0];
+      const before = this.reactionsOfSync(message.seq);
+      let update = this.changeReactionSync(
+        message.seq,
+        input.messageId,
+        input.userId,
+        input.emoji,
+        input.active
+      );
+      // On a reminder, 👍 and 👎 are one answer: giving one takes back the other.
+      const opposite = post && input.active ? OPPOSITE_ANSWER[withoutSkinTone(input.emoji)] : null;
+      if (opposite) {
+        for (const item of update.reactions) {
+          if (withoutSkinTone(item.emoji) === opposite && item.userIds.includes(input.userId)) {
+            const next = this.changeReactionSync(
+              message.seq,
+              input.messageId,
+              input.userId,
+              item.emoji,
+              false
+            );
+            update = { ...next, changed: true };
+          }
+        }
+      }
+      return { update, before, post, seq: message.seq };
+    });
+    if (!outcome) {
+      return { ok: false, status: 404, error: "Message not found" };
+    }
+
+    const { changed, ...update } = outcome.update;
+    if (changed) {
+      this.broadcast({ type: "message.reactions", ...update });
+    }
+    if (changed && outcome.post) {
+      try {
+        await this.answerReminder(meta, input.userId, outcome.post, outcome.before, update.reactions);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: "chat_reminder_answer_failed",
+            message: error instanceof Error ? error.message : "unknown_error",
+          })
+        );
+        // A 👍 that was not saved must not look like it was.
+        const { changed: _changed, ...restored } = this.writeReactionsSync(
+          outcome.seq,
+          input.messageId,
+          outcome.before
+        );
+        this.broadcast({ type: "message.reactions", ...restored });
+        return { ok: false, status: 503, error: "Could not update the reminder. Please try again." };
+      }
+    }
+    return { ok: true, reactions: update.reactions, reactionsRev: update.reactionsRev };
+  }
+
+  /** Turns a change of the owner's 👍 / 👎 on a reminder's message into the reminder's outcome. */
+  private async answerReminder(
+    meta: RoomMetaRow,
+    userId: string,
+    post: ReminderPostRow,
+    before: MessageReaction[],
+    after: MessageReaction[]
+  ): Promise<void> {
+    const agentId = await this.getAgentUserId(meta);
+    if (!agentId || userId === agentId) {
+      return;
+    }
+    const has = (reactions: MessageReaction[], emoji: string) =>
+      reactions.some(
+        (item) => withoutSkinTone(item.emoji) === emoji && item.userIds.includes(userId)
+      );
+    const target = { id: post.reminder_id, userId, occurrence: post.occurrence };
+    const now = new Date();
+
+    if (has(after, DONE_EMOJI)) {
+      if (!has(before, DONE_EMOJI)) {
+        await markReminderDone(this.env.DB, target, now);
+      }
+      return;
+    }
+    if (has(after, NOT_YET_EMOJI) && !has(before, NOT_YET_EMOJI)) {
+      const waiting = await keepReminderWaiting(this.env.DB, target, now);
+      // Said once per message, so tapping 👎 on and off does not fill the chat.
+      if (!waiting || post.not_yet_answered) {
+        return;
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE reminder_posts SET not_yet_answered = 1 WHERE message_id = ?",
+        post.message_id
+      );
+      const { row, timeZone } = waiting;
+      const when = row.follow_up_at
+        ? `I'll remind you again ${describeFollowUp(row.follow_up_at, now, timeZone)}`
+        : `I'll remind you next time, ${describeFollowUp(row.remind_at, now, timeZone)}`;
+      const sent = await this.sendMessage({
+        senderId: agentId,
+        text: `OK, not done yet. ${when}. Want another time? Just tell me.`,
+      });
+      if (!sent.ok) {
+        console.error(JSON.stringify({ event: "chat_reminder_reply_failed", code: sent.code }));
+      }
+      return;
+    }
+    // 👍 taken back: open again, unless another message about the same time still has one.
+    if (has(before, DONE_EMOJI) && !this.hasDoneReaction(userId, post, has)) {
+      await keepReminderWaiting(this.env.DB, target, now);
+    }
+  }
+
+  private hasDoneReaction(
+    userId: string,
+    post: ReminderPostRow,
+    has: (reactions: MessageReaction[], emoji: string) => boolean
+  ): boolean {
+    return this.ctx.storage.sql
+      .exec<{ reactions: string }>(
+        `SELECT r.reactions FROM reminder_posts p JOIN message_reactions r ON r.message_id = p.message_id
+          WHERE p.reminder_id = ? AND p.occurrence = ?`,
+        post.reminder_id,
+        post.occurrence
+      )
+      .toArray()
+      .some((row) => has(JSON.parse(row.reactions) as MessageReaction[], DONE_EMOJI));
+  }
+
   private checkBurstRateLimit(key: string): boolean {
     const now = Date.now();
     const cutoff = now - SEND_RATE_LIMIT_WINDOW_MS;
@@ -862,7 +1222,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const slice = hasMore ? rows.slice(0, limit) : rows;
       slice.reverse();
       return {
-        messages: slice.map(mapMessageRow),
+        messages: this.attachReactions(slice.map(mapMessageRow)),
         hasMore,
         myReadSeq,
         peerReadSeq,
@@ -896,7 +1256,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     const slice = hasMore ? rows.slice(0, limit) : rows;
 
     return {
-      messages: slice.map(mapMessageRow),
+      messages: this.attachReactions(slice.map(mapMessageRow)),
       hasMore,
       myReadSeq,
       peerReadSeq,
@@ -957,7 +1317,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
           const { myReadSeq, peerReadSeq } = this.getReadWatermarks(input.senderId);
           return {
             duplicate: true as const,
-            message: mapMessageRow(existing),
+            message: this.attachReactions([mapMessageRow(existing)])[0],
             myReadSeq,
             peerReadSeq,
           };
@@ -995,6 +1355,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
         senderId: input.senderId,
         text: validated.text,
         createdAt: nowIso,
+        reactions: [],
+        reactionsRev: 0,
       };
 
       const snapshot = this.buildSnapshotSync(activeMeta, true);
@@ -1086,6 +1448,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
       }
 
       sql.exec("DELETE FROM messages WHERE seq = ?", row.seq);
+      sql.exec("DELETE FROM message_reactions WHERE seq = ?", row.seq);
+      sql.exec("DELETE FROM reminder_posts WHERE message_id = ?", row.id);
       sql.exec("INSERT OR IGNORE INTO deleted_messages (message_id) VALUES (?)", row.id);
       sql.exec(
         "DELETE FROM deleted_messages WHERE n <= (SELECT MAX(n) FROM deleted_messages) - ?",
@@ -1180,8 +1544,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
   async postAgentMessage(input: {
     agentUserId: string;
     text: string;
-    /** The reminder being delivered, for the admin trace. */
-    reminder?: { id: string; title: string };
+    /** The reminder being delivered; `occurrence` is its `last_sent_at`. */
+    reminder?: { id: string; title: string; occurrence: string };
   }): Promise<SendMessageResult> {
     const meta = this.getMeta();
     if (!meta || (await this.getAgentUserId(meta)) !== input.agentUserId) {
@@ -1189,6 +1553,9 @@ export class ChatRoom extends DurableObject<AppBindings> {
     }
     const started = Date.now();
     const result = await this.sendMessage({ senderId: input.agentUserId, text: input.text });
+    if (input.reminder && result.ok) {
+      this.askForAnswer(input.agentUserId, result.message, input.reminder);
+    }
     if (input.reminder) {
       this.saveAgentRun(input.agentUserId, {
         id: crypto.randomUUID(),
@@ -1205,6 +1572,26 @@ export class ChatRoom extends DurableObject<AppBindings> {
       });
     }
     return result;
+  }
+
+  /** Links a reminder's message to it and puts 👍 and 👎 on it, so the owner answers with a tap. */
+  private askForAnswer(
+    agentUserId: string,
+    message: ChatMessage,
+    reminder: { id: string; occurrence: string }
+  ): void {
+    const update = this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO reminder_posts (message_id, reminder_id, occurrence) VALUES (?, ?, ?)",
+        message.id,
+        reminder.id,
+        reminder.occurrence
+      );
+      this.changeReactionSync(message.seq, message.id, agentUserId, DONE_EMOJI, true);
+      return this.changeReactionSync(message.seq, message.id, agentUserId, NOT_YET_EMOJI, true);
+    });
+    const { changed: _changed, ...state } = update;
+    this.broadcast({ type: "message.reactions", ...state });
   }
 
   async markRead(input: {
@@ -1346,7 +1733,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     );
     await this.healD1IfDirty(meta);
 
-    const { myReadSeq, peerReadSeq, lastSeq, deletedMessageIds } = this.ctx.storage.transactionSync(() => {
+    const { myReadSeq, peerReadSeq, lastSeq, deletedMessageIds, reactionUpdates } = this.ctx.storage.transactionSync(() => {
       const watermarks = this.getReadWatermarks(userId);
       const maxSeqRow = this.ctx.storage.sql
         .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")
@@ -1359,6 +1746,19 @@ export class ChatRoom extends DurableObject<AppBindings> {
           .exec<{ message_id: string }>("SELECT message_id FROM deleted_messages ORDER BY n DESC")
           .toArray()
           .map((row) => row.message_id),
+        reactionUpdates: this.ctx.storage.sql
+          .exec<ReactionRow>(
+            "SELECT seq, message_id, reactions, rev FROM message_reactions ORDER BY rev DESC LIMIT ?",
+            REACTION_CATCH_UP_LIMIT
+          )
+          .toArray()
+          .map(
+            (row): MessageReactionUpdate => ({
+              messageId: row.message_id,
+              reactions: JSON.parse(row.reactions) as MessageReaction[],
+              reactionsRev: row.rev,
+            })
+          ),
       };
     });
 
@@ -1375,6 +1775,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       peerReadSeq,
       lastSeq,
       deletedMessageIds,
+      reactionUpdates,
     });
 
     return new Response(null, { status: 101, webSocket: client });

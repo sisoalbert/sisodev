@@ -12,7 +12,21 @@ export type PeerUser = {
   agent?: AgentAppearance | null;
 };
 
-export type ChatMessage = {
+/** One emoji on a message and who added it, oldest reaction first. */
+export type MessageReaction = {
+  emoji: string;
+  userIds: string[];
+};
+
+/** A message's full set of reactions; `reactionsRev` only grows, so clients drop older ones. */
+export type MessageReactionState = {
+  reactions: MessageReaction[];
+  reactionsRev: number;
+};
+
+export type MessageReactionUpdate = MessageReactionState & { messageId: string };
+
+export type ChatMessage = MessageReactionState & {
   id: string;
   seq: number;
   clientId: string | null;
@@ -20,6 +34,45 @@ export type ChatMessage = {
   text: string;
   createdAt: string;
 };
+
+/** Different emojis one person can put on a message; another replaces their oldest. */
+export const MAX_REACTIONS_PER_USER = 3;
+
+/**
+ * Adds or removes one person's reaction. Returns the same array when nothing changes. The rules
+ * match the chat library's `toggleReaction`, which the app uses to show the result right away.
+ */
+export function withReaction(
+  current: MessageReaction[],
+  userId: string,
+  emoji: string,
+  active: boolean
+): MessageReaction[] {
+  const has = current.some((item) => item.emoji === emoji && item.userIds.includes(userId));
+  if (has === active) {
+    return current;
+  }
+  const without = (list: MessageReaction[], emojis: Set<string>) =>
+    list
+      .map((item) =>
+        emojis.has(item.emoji)
+          ? { ...item, userIds: item.userIds.filter((id) => id !== userId) }
+          : item
+      )
+      .filter((item) => item.userIds.length > 0);
+
+  if (!active) {
+    return without(current, new Set([emoji]));
+  }
+  const own = current.filter((item) => item.userIds.includes(userId)).map((item) => item.emoji);
+  const excess = Math.max(0, own.length - (MAX_REACTIONS_PER_USER - 1));
+  const kept = without(current, new Set(own.slice(0, excess)));
+  return kept.some((item) => item.emoji === emoji)
+    ? kept.map((item) =>
+        item.emoji === emoji ? { ...item, userIds: [...item.userIds, userId] } : item
+      )
+    : [...kept, { emoji, userIds: [userId] }];
+}
 
 export type ConversationLastMessage = {
   id: string;
@@ -50,9 +103,12 @@ export type RoomServerEvent =
       lastSeq: number;
       /** Recently deleted messages, so a client that was offline can drop its cached copies. */
       deletedMessageIds: string[];
+      /** Messages whose reactions changed most recently, for the same reason. */
+      reactionUpdates: MessageReactionUpdate[];
     }
   | { type: "message.created"; message: ChatMessage }
   | { type: "message.deleted"; messageId: string }
+  | ({ type: "message.reactions" } & MessageReactionUpdate)
   | { type: "read.updated"; userId: string; readSeq: number; readAt: string }
   | { type: "error"; code: string; message: string; clientId?: string };
 

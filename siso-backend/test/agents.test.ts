@@ -422,6 +422,50 @@ describe("agents", () => {
     expect(JSON.stringify(modelRequests[1].messages)).not.toContain("A secret reply");
   });
 
+  it("puts 👀 on every message it has read, and keeps them", async () => {
+    const owner = await register("owner@example.com");
+    const agent = await createAgent(owner.token);
+    const conversation = await openChat(owner.token, agent.userId);
+    const url = `${CHATS}/${conversation.id}/messages`;
+    const seen = [{ emoji: "👀", userIds: [agent.userId] }];
+
+    await api(url, owner.token, "POST", { text: "one" });
+    await api(url, owner.token, "POST", { text: "two" });
+    expect((await messagesOf(owner.token, conversation.id)).map((m) => m.reactions)).toEqual([[], []]);
+    await runRoomAlarm(conversation.id);
+    expect((await messagesOf(owner.token, conversation.id)).map((m) => m.reactions)).toEqual([
+      seen,
+      seen,
+      [],
+    ]);
+
+    await api(url, owner.token, "POST", { text: "three" });
+    await runRoomAlarm(conversation.id);
+    const messages = await messagesOf(owner.token, conversation.id);
+    expect(messages.map((m) => m.reactions)).toEqual([seen, seen, [], seen, []]);
+  });
+
+  it("gives no 👀 at the AI limit until a later reply reads the message", async () => {
+    const owner = await register("owner@example.com");
+    const agent = await createAgent(owner.token);
+    const conversation = await openChat(owner.token, agent.userId);
+    const url = `${CHATS}/${conversation.id}/messages`;
+    const setLimit = (cents: number | null) =>
+      env.DB.prepare("UPDATE users SET ai_limit_cents = ?2 WHERE id = ?1").bind(owner.id, cents).run();
+
+    await setLimit(0);
+    await api(url, owner.token, "POST", { text: "one" });
+    await runRoomAlarm(conversation.id);
+    expect(modelRequests).toHaveLength(0);
+    expect((await messagesOf(owner.token, conversation.id))[0].reactions).toEqual([]);
+
+    await setLimit(null);
+    await api(url, owner.token, "POST", { text: "two" });
+    await runRoomAlarm(conversation.id);
+    const mine = (await messagesOf(owner.token, conversation.id)).filter((m) => m.senderId === owner.id);
+    expect(mine.map((m) => m.reactions.length)).toEqual([1, 1]);
+  });
+
   it("does not answer a message deleted before the agent got to it", async () => {
     const owner = await register("owner@example.com");
     const agent = await createAgent(owner.token);

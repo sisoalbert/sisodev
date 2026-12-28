@@ -12,6 +12,7 @@ import {
   validateChatMessageInput,
   validateDirectChatInput,
   validateMarkReadInput,
+  validateReactionInput,
   validateWsTicketInput,
 } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
@@ -412,6 +413,45 @@ chatsRoutes.post("/:id/messages", requireAuth, requireCsrfForCookieAuth, async (
     result.duplicate ? 200 : 201
   );
 });
+
+/**
+ * Adds (`active: true`) or removes the caller's emoji on a message. The body says the wanted state
+ * rather than "toggle", so sending it twice is harmless.
+ */
+chatsRoutes.put(
+  "/:id/messages/:messageId/reactions",
+  requireAuth,
+  requireCsrfForCookieAuth,
+  async (c) => {
+    const user = c.get("user");
+    const conversationId = c.req.param("id");
+
+    const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+    if (!membership) {
+      return c.json({ error: "Conversation not found" }, 404);
+    }
+
+    const parsed = await readBoundedJson(c.req.raw);
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, parsed.status);
+    }
+    const validated = validateReactionInput(parsed.data);
+    if (!validated.ok) {
+      return c.json({ error: validated.error }, 400);
+    }
+
+    const result = await c.env.CHAT_ROOMS.getByName(conversationId).setReaction({
+      userId: user.id,
+      messageId: c.req.param("messageId"),
+      emoji: validated.emoji,
+      active: validated.active,
+    });
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status);
+    }
+    return c.json({ reactions: result.reactions, reactionsRev: result.reactionsRev }, 200);
+  }
+);
 
 /** Deletes one message for both participants (docs/chats.md, Deleting messages). */
 chatsRoutes.delete("/:id/messages/:messageId", requireAuth, requireCsrfForCookieAuth, async (c) => {

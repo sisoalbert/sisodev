@@ -6,6 +6,7 @@ import {
   listReminders,
   type Reminder,
   type ReminderInput,
+  setReminderDone,
   updateReminder,
 } from '@/lib/reminders-api';
 
@@ -18,6 +19,7 @@ type RemindersState = {
   load: (token: string) => Promise<void>;
   create: (token: string, input: ReminderInput) => Promise<Reminder>;
   update: (token: string, id: string, input: ReminderInput) => Promise<void>;
+  setDone: (token: string, id: string, done: boolean) => Promise<void>;
   remove: (token: string, id: string) => Promise<void>;
   reset: () => void;
 };
@@ -64,6 +66,15 @@ export const useRemindersStore = create<RemindersState>((set) => ({
     set((state) => ({
       reminders: sortReminders(
         // Only the list response carries the agent, so keep the one we have.
+        state.reminders.map((item) => (item.id === id ? { ...updated, agent: item.agent } : item))
+      ),
+    }));
+  },
+
+  setDone: async (token, id, done) => {
+    const updated = await setReminderDone(token, id, done);
+    set((state) => ({
+      reminders: sortReminders(
         state.reminders.map((item) => (item.id === id ? { ...updated, agent: item.agent } : item))
       ),
     }));

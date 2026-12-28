@@ -663,6 +663,28 @@ export function validateMarkReadInput(body: unknown): MarkReadValidationResult {
   return { ok: true, readSeq };
 }
 
+/** Longest emoji sequences (families, flags of regions) are well under this. */
+const MAX_EMOJI_LENGTH = 40;
+const SINGLE_EMOJI = /^\p{RGI_Emoji}$/v;
+
+export type ReactionValidationResult =
+  | { ok: true; emoji: string; active: boolean }
+  | { ok: false; error: string };
+
+export function validateReactionInput(body: unknown): ReactionValidationResult {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const { emoji, active } = body as Record<string, unknown>;
+  if (typeof emoji !== "string" || emoji.length > MAX_EMOJI_LENGTH || !SINGLE_EMOJI.test(emoji)) {
+    return { ok: false, error: "emoji must be a single emoji" };
+  }
+  if (typeof active !== "boolean") {
+    return { ok: false, error: "active must be a boolean" };
+  }
+  return { ok: true, emoji, active };
+}
+
 export type WsTicketValidationResult =
   | { ok: true; scope: "inbox" }
   | { ok: true; scope: "room"; conversationId: string }

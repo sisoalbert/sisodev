@@ -1,10 +1,16 @@
-import { Chat, type IMessage, type MessageMenuItem } from '@kesha-antonov/react-native-chat';
+import {
+  Chat,
+  type IMessage,
+  type MessageMenuItem,
+  toggleReaction,
+} from '@kesha-antonov/react-native-chat';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentAvatar } from '@/components/agent-avatar';
 import { AvatarBadge } from '@/components/avatar-badge';
 import { DeleteMessageDialog } from '@/components/delete-message-dialog';
 import { Icon } from '@/components/icon';
@@ -26,6 +32,7 @@ import {
   requestWsTicket,
   type RoomServerEvent,
   sendMessageHttp,
+  setMessageReaction,
 } from '@/lib/chat-api';
 import { playChatSound, preloadChatSounds } from '@/lib/chat-sounds';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
@@ -37,6 +44,9 @@ const ACK_TIMEOUT_MS = 15_000;
 
 // Chat canvas color, passed to the Chat theme and reused by the header and screen so they match.
 const CHAT_BACKGROUND = { light: '#F4F5F7', dark: '#0F1115' } as const;
+
+// The size the chat library draws a reactor's avatar at.
+const REACTION_AVATAR_SIZE = 20;
 
 const CHAT_REPLY = { isEnabled: false } as const;
 
@@ -133,6 +143,8 @@ export default function ChatDetailScreen() {
   const initialLoadDoneRef = useRef(false);
   const ackTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   // Client ids that already played the send chime (an ack can arrive over both WS and HTTP).
+  // Reaction requests run one after another, so quick taps reach the server in order.
+  const reactionQueueRef = useRef<Promise<void>>(Promise.resolve());
   const chimedClientIdsRef = useRef(new Set<string>());
 
   useEffect(() => {
@@ -294,6 +306,7 @@ export default function ChatDetailScreen() {
           store.applyRoomReady(conversationId, event.myReadSeq, event.peerReadSeq);
           // Messages deleted while this device was not connected.
           store.removeMessages(conversationId, event.deletedMessageIds ?? []);
+          store.applyReactions(conversationId, event.reactionUpdates ?? []);
 
           const currentMessages = useChatStore.getState().threads[conversationId]?.messages ?? [];
           const localMaxSeq = currentMessages.reduce(
@@ -329,6 +342,11 @@ export default function ChatDetailScreen() {
 
         if (event.type === 'message.deleted') {
           store.removeMessages(conversationId, [event.messageId]);
+          return;
+        }
+
+        if (event.type === 'message.reactions') {
+          store.applyReactions(conversationId, [event]);
           return;
         }
 
@@ -609,6 +627,111 @@ export default function ChatDetailScreen() {
 
   const peerReadSeq = thread?.peerReadSeq ?? conversation?.peerReadSeq ?? 0;
 
+  const handleReactionPress = useCallback(
+    (message: IMessage, emoji: string) => {
+      const messageId = String(message._id);
+      const find = () =>
+        useChatStore
+          .getState()
+          .threads[conversationId]?.messages.find((item) => item.id === messageId);
+      const shown = find();
+      // A message that is not on the server yet cannot take a reaction.
+      if (!session || !currentUserId || !shown || shown.status !== 'sent') {
+        return;
+      }
+
+      const [toggled] = toggleReaction(
+        [{ ...message, reactions: shown.reactions ?? [] }],
+        message._id,
+        emoji,
+        currentUserId
+      );
+      const reactions = (toggled.reactions ?? []).map((item) => ({
+        emoji: item.emoji,
+        userIds: item.userIds.map(String),
+      }));
+      const active = reactions.some(
+        (item) => item.emoji === emoji && item.userIds.includes(currentUserId)
+      );
+      setSendError(null);
+      useChatStore.getState().showReactions(conversationId, messageId, reactions);
+
+      reactionQueueRef.current = reactionQueueRef.current.then(async () => {
+        try {
+          const state = await setMessageReaction(session, conversationId, messageId, {
+            emoji,
+            active,
+          });
+          useChatStore.getState().applyReactions(conversationId, [{ messageId, ...state }]);
+        } catch (err) {
+          setSendError(err instanceof Error ? err.message : 'Could not save your reaction.');
+          // Take back just this emoji: others may have changed since.
+          const now = find()?.reactions ?? [];
+          const without = now
+            .map((item) =>
+              item.emoji === emoji
+                ? { ...item, userIds: item.userIds.filter((userId) => userId !== currentUserId) }
+                : item
+            )
+            .filter((item) => item.userIds.length > 0);
+          const restored = active
+            ? without
+            : without.some((item) => item.emoji === emoji)
+              ? without.map((item) =>
+                  item.emoji === emoji
+                    ? { ...item, userIds: [...item.userIds, currentUserId] }
+                    : item
+                )
+              : [...without, { emoji, userIds: [currentUserId] }];
+          useChatStore.getState().showReactions(conversationId, messageId, restored);
+        }
+      });
+    },
+    [session, currentUserId, conversationId]
+  );
+
+  // Who reacted: one-to-one chats show a small avatar in the pill instead of a count. Not on web,
+  // where the library draws the avatar as a <button> inside the pill's own <button>.
+  const chatReactions = useMemo(
+    () => ({
+      onReactionPress: handleReactionPress,
+      getUser: (userId: string | number) => {
+        if (Platform.OS === 'web') {
+          return undefined;
+        }
+        if (userId === currentUserId) {
+          return {
+            _id: userId,
+            name: currentUsername ?? 'You',
+            avatar: currentAvatarUrl ?? undefined,
+          };
+        }
+        return {
+          _id: userId,
+          name: peerAgent?.name ?? peerUsername ?? 'Chat',
+          avatar: peerAgent
+            ? () => (
+                <AgentAvatar
+                  color={peerAgent.color}
+                  eyes={peerAgent.eyes}
+                  size={REACTION_AVATAR_SIZE}
+                />
+              )
+            : (peerAvatarUrl ?? undefined),
+        };
+      },
+    }),
+    [
+      handleReactionPress,
+      currentUserId,
+      currentUsername,
+      currentAvatarUrl,
+      peerAgent,
+      peerUsername,
+      peerAvatarUrl,
+    ]
+  );
+
   const chatMessages = useMemo<IMessage[]>(() => {
     const items = thread?.messages ?? [];
     const myName = currentUsername ? `@${currentUsername}` : 'You';
@@ -630,6 +753,7 @@ export default function ChatDetailScreen() {
         isFailed: msg.status === 'failed',
         sent: isMine && msg.status === 'sent',
         received: isRead,
+        reactions: msg.reactions,
       };
     });
   }, [
@@ -759,6 +883,7 @@ export default function ChatDetailScreen() {
               onSend={handleSend}
               onRetryMessage={handleRetryMessage}
               reply={CHAT_REPLY}
+              reactions={chatReactions}
               defaultMessageActions={false}
               messageActions={getMessageActions}
               user={{

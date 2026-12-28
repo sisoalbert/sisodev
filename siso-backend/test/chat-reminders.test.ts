@@ -4,7 +4,8 @@ import { runAgentTool } from "../src/lib/agent-tools.ts";
 import { type Agent, stripMessageStamp } from "../src/lib/agents.ts";
 import type { ChatMessage, ConversationSummary } from "../src/lib/chats.ts";
 import { OPENROUTER_API_URL } from "../src/lib/openrouter.ts";
-import { nextOccurrence, runDueReminders } from "../src/lib/reminders.ts";
+import { describeFollowUp, nextFollowUp } from "../src/lib/reminder-outcomes.ts";
+import { nextOccurrence, runDueReminders, runReminderFollowUps } from "../src/lib/reminders.ts";
 import { addLocalDays, describeCalendar, formatLocal, zonedTimeToUtc } from "../src/lib/timezones.ts";
 
 const AUTH = "http://localhost/api/v1/auth";
@@ -196,6 +197,8 @@ describe("chat reminders", () => {
       "list_reminders",
       "update_reminder",
       "cancel_reminder",
+      "complete_reminder",
+      "snooze_reminder",
       "add_memory",
       "remove_memory",
     ]);
@@ -245,7 +248,7 @@ describe("chat reminders", () => {
     const messages = await messagesOf(owner.token, conversation.id);
     expect(messages.at(-1)).toMatchObject({
       senderId: agent.userId,
-      text: "⏰ Reminder: Read a book",
+      text: expect.stringMatching(/^⏰ Reminder: Read a book\n\nTap 👍 .*I'll ask again at 16:01\.$/),
     });
 
     const [after] = await reminderRows();
@@ -262,6 +265,239 @@ describe("chat reminders", () => {
     expect(notes.some((note) => note.type === "chat" && note.url === `/chat/${conversation.id}`)).toBe(
       true
     );
+  });
+
+  describe("done or not", () => {
+    // 15:00 in Johannesburg, far enough ahead that nothing else is due.
+    const SENT = new Date("2030-01-10T13:00:00.000Z");
+    const at = (iso: string) => new Date(iso);
+
+    type OutcomeDbRow = {
+      status: string;
+      outcome: string | null;
+      follow_up_at: string | null;
+      follow_ups: number;
+      done_count: number;
+      missed_count: number;
+      remind_at: string;
+    };
+    const stored = async () =>
+      (await env.DB.prepare("SELECT * FROM reminders WHERE id = 'r1'").first<OutcomeDbRow>())!;
+
+    /** A chat reminder that has just been posted. */
+    async function sendReminder(repeat = "none") {
+      const base = await setUp();
+      const { owner, agent, conversation } = base;
+      await env.DB.prepare(
+        `INSERT INTO reminders (id, user_id, title, remind_at, repeat, created_at, updated_at,
+                                delivery, conversation_id, agent_user_id, timezone)
+         VALUES ('r1', ?1, 'Buy milk', ?2, ?3, ?2, ?2, 'chat', ?4, ?5, ?6)`
+      )
+        .bind(owner.id, SENT.toISOString(), repeat, conversation.id, agent.userId, SAST)
+        .run();
+      expect(await runDueReminders(env, SENT)).toMatchObject({ posted: 1 });
+      const messages = () => messagesOf(owner.token, conversation.id);
+      const react = async (messageId: string, emoji: string, active = true) => {
+        const res = await api(
+          `${CHATS}/${conversation.id}/messages/${messageId}/reactions`,
+          owner.token,
+          "PUT",
+          { emoji, active }
+        );
+        expect(res.status).toBe(200);
+      };
+      return { ...base, messages, react, post: (await messages()).at(-1)! };
+    }
+
+    it("offers 👍 and 👎, and 👍 marks it done until it is taken back", async () => {
+      const { owner, agent, messages, react, post } = await sendReminder();
+      expect(post.reactions).toEqual([
+        { emoji: "👍", userIds: [agent.userId] },
+        { emoji: "👎", userIds: [agent.userId] },
+      ]);
+      expect(await stored()).toMatchObject({
+        status: "sent",
+        outcome: "waiting",
+        follow_up_at: "2030-01-10T14:00:00.000Z",
+      });
+
+      await react(post.id, "👍🏽");
+      expect(await stored()).toMatchObject({ outcome: "done", follow_up_at: null });
+      expect(await runReminderFollowUps(env, at("2030-01-10T14:00:00.000Z"))).toMatchObject({ due: 0 });
+
+      await react(post.id, "👍🏽", false);
+      expect((await stored()).outcome).toBe("waiting");
+      expect((await stored()).follow_up_at).not.toBeNull();
+      // Other emojis mean nothing.
+      await react(post.id, "🎉");
+      expect((await stored()).outcome).toBe("waiting");
+      expect(await messages()).toHaveLength(1);
+      expect(owner.id).not.toBe(agent.userId);
+    });
+
+    it("answers 👎 once with the next time, and 👍 and 👎 replace each other", async () => {
+      const { owner, agent, messages, react, post } = await sendReminder();
+      const mine = async () =>
+        (await messages())
+          .find((message) => message.id === post.id)!
+          .reactions.filter((item) => item.userIds.includes(owner.id))
+          .map((item) => item.emoji);
+
+      await react(post.id, "👎");
+      const row = await stored();
+      expect(row.outcome).toBe("waiting");
+      expect(Date.parse(row.follow_up_at!)).toBeGreaterThan(Date.now());
+      const reply = (await messages()).at(-1)!;
+      expect(reply.senderId).toBe(agent.userId);
+      expect(reply.text).toContain(
+        `I'll remind you again ${describeFollowUp(row.follow_up_at!, new Date(), SAST)}`
+      );
+
+      await react(post.id, "👍");
+      expect(await mine()).toEqual(["👍"]);
+      expect((await stored()).outcome).toBe("done");
+      await react(post.id, "👎");
+      expect(await mine()).toEqual(["👎"]);
+      expect((await stored()).outcome).toBe("waiting");
+      expect(await messages()).toHaveLength(2);
+      expect(modelRequests).toHaveLength(0);
+    });
+
+    it("asks three more times, then counts it as not done", async () => {
+      const { messages, react } = await sendReminder();
+      for (const [run, next] of [
+        ["2030-01-10T14:00:00.000Z", "at 17:00"],
+        ["2030-01-10T15:00:00.000Z", "at 18:00"],
+        ["2030-01-10T16:00:00.000Z", null],
+      ] as const) {
+        expect(await runReminderFollowUps(env, at(run))).toMatchObject({ asked: 1, missed: 0 });
+        // Overlapping runs do not ask twice.
+        expect(await runReminderFollowUps(env, at(run))).toMatchObject({ due: 0 });
+        const text = (await messages()).at(-1)!.text;
+        expect(text).toContain("Buy milk");
+        expect(text).toContain(next ? `I'll ask again ${next}.` : "This is the last time I'll ask.");
+      }
+      expect(await runReminderFollowUps(env, at("2030-01-10T17:00:00.000Z"))).toMatchObject({
+        asked: 0,
+        missed: 1,
+      });
+      expect(await stored()).toMatchObject({ outcome: "missed", follow_up_at: null });
+      const all = await messages();
+      expect(all).toHaveLength(4);
+
+      // A late 👍 on any of the messages still counts.
+      await react(all[1].id, "👍");
+      expect((await stored()).outcome).toBe("done");
+    });
+
+    it("tracks each time of a repeating reminder on its own", async () => {
+      const { messages, react, post } = await sendReminder("daily");
+      await react(post.id, "👍");
+      expect(await stored()).toMatchObject({ status: "scheduled", outcome: "done" });
+
+      const nextDay = at("2030-01-11T13:00:00.000Z");
+      await runDueReminders(env, nextDay);
+      expect(await stored()).toMatchObject({ outcome: "waiting", done_count: 1, missed_count: 0 });
+      // Yesterday's message no longer answers today's.
+      await react(post.id, "👍", false);
+      await react(post.id, "👍");
+      expect((await stored()).outcome).toBe("waiting");
+
+      await runDueReminders(env, at("2030-01-12T13:00:00.000Z"));
+      expect(await stored()).toMatchObject({ outcome: "waiting", done_count: 1, missed_count: 1 });
+      expect(await messages()).toHaveLength(3);
+    });
+
+    it("never plans a follow-up at night or after the next time it repeats", () => {
+      const plan = (iso: string, next?: string) => nextFollowUp(at(iso), SAST, next ?? null);
+      expect(plan("2030-01-10T13:00:00.000Z")).toBe("2030-01-10T14:00:00.000Z");
+      expect(plan("2030-01-10T13:00:20.000Z")).toBe("2030-01-10T14:01:00.000Z");
+      // 21:30 and 03:00 local both wait for 07:00.
+      expect(plan("2030-01-10T19:30:00.000Z")).toBe("2030-01-11T05:00:00.000Z");
+      expect(plan("2030-01-11T01:00:00.000Z")).toBe("2030-01-11T05:00:00.000Z");
+      expect(plan("2030-01-10T19:30:00.000Z", "2030-01-11T05:00:00.000Z")).toBeNull();
+    });
+
+    it("lets the agent mark it done or ask again later, only for its own reminders", async () => {
+      const { owner, agent, conversation } = await sendReminder("daily");
+      const ctx = {
+        db: env.DB,
+        ownerId: owner.id,
+        agentUserId: agent.userId,
+        conversationId: conversation.id,
+        timeZone: SAST,
+        now: at("2030-01-10T13:10:00.000Z"),
+      };
+      const run = (name: string, args: Record<string, unknown>, context = ctx) =>
+        runAgentTool(
+          { id: "t", type: "function", function: { name, arguments: JSON.stringify(args) } },
+          context
+        );
+
+      expect(await run("snooze_reminder", { id: "r1", in_minutes: 20 })).toMatchObject({
+        ok: true,
+        message: `I'll ask you again about "Buy milk" at 15:30.`,
+      });
+      // Its normal time is untouched, and it cannot be pushed past it.
+      expect(await stored()).toMatchObject({
+        remind_at: "2030-01-11T13:00:00.000Z",
+        follow_up_at: "2030-01-10T13:30:00.000Z",
+      });
+      expect(await run("snooze_reminder", { id: "r1", date: "2030-01-12", time: "09:00" })).toMatchObject({
+        ok: false,
+      });
+      expect(await run("list_reminders", {})).toMatchObject({
+        reminders: [{ id: "r1", outcome: "sent, waiting for an answer" }],
+      });
+      expect(await run("complete_reminder", { id: "r1" }, { ...ctx, agentUserId: owner.id })).toMatchObject({
+        ok: false,
+      });
+      expect(await run("complete_reminder", { id: "r1" })).toMatchObject({ ok: true });
+      expect(await stored()).toMatchObject({ outcome: "done", follow_up_at: null });
+    });
+
+    it("is marked done and opened again from the Automations tab", async () => {
+      const { owner } = await sendReminder();
+      const put = (token: string, body: unknown) =>
+        api(`${REMINDERS}/r1/outcome`, token, "PUT", body);
+      const other = await register("other@example.com");
+      expect((await put(other.token, { done: true })).status).toBe(404);
+      expect((await put(owner.token, { done: "yes" })).status).toBe(400);
+
+      const done = (await (await put(owner.token, { done: true })).json()) as {
+        reminder: { outcome: string; outcomeAt: string };
+      };
+      expect(done.reminder.outcome).toBe("done");
+      const open = (await (await put(owner.token, { done: false })).json()) as {
+        reminder: { outcome: string; followUpAt: string | null };
+      };
+      expect(open.reminder).toMatchObject({ outcome: "waiting", followUpAt: expect.any(String) });
+
+      // A new time starts over.
+      const remindAt = new Date(Date.now() + 3_600_000).toISOString();
+      await api(`${REMINDERS}/r1`, owner.token, "PATCH", { remindAt });
+      expect(await stored()).toMatchObject({ status: "scheduled", outcome: null, follow_up_at: null });
+    });
+
+    it("takes the 👍 back when the reminder could not be saved", async () => {
+      const { owner, conversation, messages, post } = await sendReminder();
+      await env.DB.prepare(
+        `CREATE TRIGGER refuse_outcome BEFORE UPDATE OF outcome ON reminders
+         BEGIN SELECT RAISE(ABORT, 'no'); END`
+      ).run();
+      try {
+        const res = await api(
+          `${CHATS}/${conversation.id}/messages/${post.id}/reactions`,
+          owner.token,
+          "PUT",
+          { emoji: "👍", active: true }
+        );
+        expect(res.status).toBe(503);
+      } finally {
+        await env.DB.prepare("DROP TRIGGER refuse_outcome").run();
+      }
+      expect((await messages()).at(-1)!.reactions).toEqual(post.reactions);
+    });
   });
 
   it("lists, moves and cancels reminders only within the agent's own chat", async () => {

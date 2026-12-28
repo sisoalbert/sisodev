@@ -23,6 +23,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_reminders: "List reminders",
   update_reminder: "Update reminder",
   cancel_reminder: "Cancel reminder",
+  complete_reminder: "Complete reminder",
+  snooze_reminder: "Snooze reminder",
   add_memory: "Add memory",
   remove_memory: "Remove memory",
 };

@@ -48,6 +48,18 @@ Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminder
 - **Email content**: `reminderEmail()` HTML-escapes the user's title and notes. The subject is
   `Reminder: <title>`; titles are collapsed to one line on input.
 
+## Done or not
+
+`status` says whether a reminder was sent; `outcome` says whether the owner did it (`lib/reminder-outcomes.ts`). Sending one sets `outcome = 'waiting'`. Three things answer it, all through `markReminderDone` / `keepReminderWaiting`:
+
+- **👍 or 👎 on the agent's message.** The agent puts both on its own post, so one tap answers. 👍 is done; taking it back opens the reminder again. 👎 plans the next follow-up and the agent says when (once per message, no model call). Giving one takes back the other. The room links messages to reminders in `reminder_posts`, with the reminder's `last_sent_at` as the occurrence, so yesterday's message never answers today's reminder. If D1 cannot save the answer, the reaction is undone and the request fails with 503.
+- **Telling the agent**: the `complete_reminder` and `snooze_reminder` tools (`docs/agents.md`).
+- **The Automations tab**: Mark done.
+
+**Follow-ups** (chat reminders only) are posted by `runReminderFollowUps`, which the cron runs after `runDueReminders`. The agent asks again after an hour, up to `MAX_FOLLOW_UPS` (3) times; an hour after the last one the reminder becomes `missed`, silently. None is planned between 22:00 and 07:00 in the owner's time zone (it moves to 07:00), and none at or after the next time a repeating reminder is due. A time the owner picks is used as it is. Email reminders wait for an answer without follow-ups.
+
+**Repeating reminders** are answered per time. When the next one is sent, the previous answer moves into `done_count` or `missed_count` (no answer counts as missed). A new time from an edit clears the outcome.
+
 ## Data
 
 `migrations/0009_reminders.sql`:
@@ -65,6 +77,10 @@ Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminder
 | `conversation_id`, `agent_user_id` | chat reminders only: the chat and the agent that posts |
 | `timezone` | IANA zone repeats keep their local time in, default `UTC` |
 
+| `outcome`, `outcome_at` | `waiting` \| `done` \| `missed`, or `NULL` before it was sent (`0023_reminder_outcomes.sql`) |
+| `follow_up_at`, `follow_ups` | when the agent asks again, and how often it has since the last answer |
+| `done_count`, `missed_count` | earlier times of a repeating reminder; the latest is in `outcome` |
+
 `idx_reminders_due (status, remind_at)` keeps the every-minute scan cheap.
 
 ## API
@@ -76,16 +92,19 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 | `GET` | `/api/v1/reminders` | | `{ reminders }`, upcoming (soonest first) then finished |
 | `POST` | `/api/v1/reminders` | `{ title, notes?, remindAt, repeat? }` | `201 { reminder }`; 403 if email unverified; 409 over 50 reminders |
 | `PATCH` | `/api/v1/reminders/:id` | any of `title`, `notes`, `remindAt`, `repeat` | `{ reminder }`; a new `remindAt` sets `status` back to `scheduled` |
+| `PUT` | `/api/v1/reminders/:id/outcome` | `{ done }` | `{ reminder }`; marks it done or opens it again; 409 for a repeating one that has not been sent yet |
 | `DELETE` | `/api/v1/reminders/:id` | | `204` |
 
 `remindAt` must be in the future (60 s of clock skew allowed) and within a year.
 
 ## Client
 
-- `siso-client/src/app/(tabs)/automations.tsx` (the Automations tab, `/automations`): an
-  "Upcoming" and a "Done" list (tap a reminder for its details, where it can be edited or
-  deleted), a + button that opens the create page, and a prompt
-  to verify the email first when the account is not verified.
+- `siso-client/src/app/(tabs)/automations.tsx` (the Automations tab, `/automations`): sections
+  by state (`reminderState` in `lib/reminder-format.ts`): Waiting for you, Upcoming, Not done,
+  Couldn't send and Done, with a Mark done button on the unanswered ones. It reloads on every
+  visit, because reminders also change in the chats. Tap a reminder for its details, where it can
+  be edited or deleted. A + button opens the create page, and a prompt asks to verify the email
+  first when the account is not verified.
 - `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
   signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,
   Tomorrow 9 AM, Next week) and a Once / Daily / Weekly control. Saving adds the reminder to the
@@ -95,7 +114,7 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 
 - `siso-client/src/app/automations/[id]/index.tsx` (`/automations/<id>`, opened by tapping a
   reminder in the list): status and time, repeat, how it is delivered (a chat reminder links to
-  its agent's chat), when it was created, plus Edit and a two-tap Delete.
+  its agent's chat), how often a repeating one was done, when it was created, plus Mark as done, Edit and a two-tap Delete.
 - `siso-client/src/app/automations/[id]/edit.tsx` (`/automations/<id>/edit`): name, notes, time and
   repeat. It sends only the changed fields, so keeping the time never reschedules anything; a
   finished reminder needs a new time to run again.
