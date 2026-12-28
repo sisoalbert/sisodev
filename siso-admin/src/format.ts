@@ -25,6 +25,19 @@ export function cost(value: number | null): string {
   return value > 0 && value < 1 ? smallCostFormat.format(value) : costFormat.format(value);
 }
 
+/** "5", "$5.00", "1,000.50" or "-2.5" in whole cents; null when it isn't an amount. */
+export function parseCents(input: string): number | null {
+  const match = /^(-?)\$?(\d+|\d{1,3}(?:,\d{3})+)?(?:\.(\d{1,2}))?$/.exec(input.trim());
+  if (!match || (match[2] === undefined && match[3] === undefined)) return null;
+  const cents = Number((match[2] ?? "0").replaceAll(",", "")) * 100 + Number((match[3] ?? "").padEnd(2, "0"));
+  return match[1] ? -cents : cents;
+}
+
+const centsFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+
+/** Whole cents as dollars: 50 is $0.50. */
+export const dollars = (cents: number) => centsFormat.format(cents / 100);
+
 export const dateTime = (iso: string | null) => (iso ? dateTimeFormat.format(new Date(iso)) : "—");
 
 export const date = (iso: string | null) => (iso ? dateFormat.format(new Date(iso)) : "—");
@@ -87,6 +100,7 @@ const EVENT_LABELS: Record<string, string> = {
   account_deleted: "Deleted account",
   admin_role_changed: "Role changed by admin",
   admin_sessions_revoked: "Signed out by admin",
+  admin_ai_limit_changed: "AI limit changed by admin",
   admin_viewed_agent: "Agent viewed by admin",
   admin_viewed_agent_chat: "Agent chat viewed by admin",
 };

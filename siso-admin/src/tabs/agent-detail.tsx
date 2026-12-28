@@ -15,6 +15,7 @@ const OUTCOME: Record<AgentRun["outcome"], { label: string; tone: "good" | "warn
   ok: { label: "OK", tone: "good" },
   fallback: { label: "Fallback reply", tone: "warn" },
   rate_limited: { label: "Rate limited", tone: "warn" },
+  limit_reached: { label: "Monthly limit", tone: "warn" },
   not_configured: { label: "No API key", tone: "bad" },
   error: { label: "Error", tone: "bad" },
 };

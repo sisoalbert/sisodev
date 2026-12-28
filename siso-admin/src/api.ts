@@ -59,6 +59,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export type Role = "user" | "admin";
 
+/** This month (UTC). Limits are in US cents, `spent` is in USD. */
+export type AiUsage = { limitCents: number; isCustomLimit: boolean; defaultLimitCents: number; spent: number };
+
 export type AdminUser = {
   id: string;
   email: string;
@@ -71,6 +74,8 @@ export type AdminUser = {
   createdAt: string;
   lastSeenAt: string | null;
   noteCount: number;
+  /** Null for an AI agent's own account: its owner has the limit. */
+  ai: AiUsage | null;
   signup: {
     country: string | null;
     city: string | null;
@@ -280,7 +285,7 @@ export type AgentRun = {
   durationMs: number;
   answeredSeq: number | null;
   replySeq: number | null;
-  outcome: "ok" | "fallback" | "rate_limited" | "not_configured" | "error";
+  outcome: "ok" | "fallback" | "rate_limited" | "limit_reached" | "not_configured" | "error";
   error: string | null;
   modelCalls: number;
   toolCalls: number;

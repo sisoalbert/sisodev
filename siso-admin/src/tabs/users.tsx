@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { type AdminUser, api, type Role, type UserList } from "../api.ts";
 import { Avatar, Badge, Card, Empty, ErrorNote, Loading, PageHeader, useAsync } from "../components/ui.tsx";
-import { country, date, num, platformLabel, relative } from "../format.ts";
+import { cost, country, date, dollars, num, platformLabel, relative } from "../format.ts";
 import { navigate } from "../router.ts";
 
 const PAGE_SIZE = 25;
@@ -93,6 +93,7 @@ export function UsersTab() {
                     <th>Signed up</th>
                     <th>Last seen</th>
                     <th>From</th>
+                    <th className="num">AI this month</th>
                     <th className="num">Notes</th>
                   </tr>
                 </thead>
@@ -158,6 +159,20 @@ function UserRow({ user: u }: { user: AdminUser }) {
             {platformLabel(u.signup.platform)}
             <span className="muted"> · {country(u.signup.country)}</span>
           </span>
+        ) : (
+          <span className="muted">—</span>
+        )}
+      </td>
+      <td className="num">
+        {u.ai ? (
+          <>
+            {cost(u.ai.spent)} <span className="muted">of {dollars(u.ai.limitCents)}</span>
+            {u.ai.spent * 100 >= u.ai.limitCents && (
+              <div>
+                <Badge tone="warn">Limit reached</Badge>
+              </div>
+            )}
+          </>
         ) : (
           <span className="muted">—</span>
         )}

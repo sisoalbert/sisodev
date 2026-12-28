@@ -1,15 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { type Accounting, api } from "../api.ts";
 import { Card, Empty, ErrorNote, Loading, PageHeader, Stat, useAsync } from "../components/ui.tsx";
-import { cost, dateTime, num } from "../format.ts";
-
-/** "5", "$5.00", "1,000.50" or "-2.5" in whole cents; null when it isn't an amount. */
-function parseCents(input: string): number | null {
-  const match = /^(-?)\$?(\d+|\d{1,3}(?:,\d{3})+)?(?:\.(\d{1,2}))?$/.exec(input.trim());
-  if (!match || (match[2] === undefined && match[3] === undefined)) return null;
-  const cents = Number((match[2] ?? "0").replaceAll(",", "")) * 100 + Number((match[3] ?? "").padEnd(2, "0"));
-  return match[1] ? -cents : cents;
-}
+import { cost, dateTime, num, parseCents } from "../format.ts";
 
 /** Money added by hand, less what the AI agents' model calls cost. */
 export function AccountingTab() {

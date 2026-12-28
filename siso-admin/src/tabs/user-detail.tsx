@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { api, type Me, type Role, type UserDetail } from "../api.ts";
+import { type FormEvent, useState } from "react";
+import { type AiUsage, api, type Me, type Role, type UserDetail } from "../api.ts";
 import {
   Avatar,
   Badge,
@@ -13,10 +13,13 @@ import {
 } from "../components/ui.tsx";
 import {
   bytes,
+  cost,
   country,
   date,
   dateTime,
+  dollars,
   num,
+  parseCents,
   platformLabel,
   relative,
 } from "../format.ts";
@@ -170,6 +173,8 @@ export function UserDetailPage({ id, me }: { id: string; me: Me }) {
           <Stat label="Notifications" value={counts.notifications} />
         </div>
 
+        {user.ai && <AiLimitCard userId={user.id} ai={user.ai} onSaved={reload} />}
+
         <Card title={`AI agents (${data.agents.length})`} className="flush">
           {data.agents.length === 0 ? (
             <Empty>No agents.</Empty>
@@ -315,5 +320,84 @@ export function UserDetailPage({ id, me }: { id: string; me: Me }) {
         and raw IP addresses are never shown. AI agent chats open from the agent page (audited).
       </p>
     </>
+  );
+}
+
+/** What the user's agents have cost this month, and the limit on it. */
+function AiLimitCard({ userId, ai, onSaved }: { userId: string; ai: AiUsage; onSaved: () => void }) {
+  const [amount, setAmount] = useState((ai.limitCents / 100).toFixed(2));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const reached = ai.spent * 100 >= ai.limitCents;
+
+  async function save(limitCents: number | null) {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      await api(`/admin/users/${encodeURIComponent(userId)}/ai-limit`, {
+        method: "PUT",
+        body: JSON.stringify({ limitCents }),
+      });
+      setAmount(((limitCents ?? ai.defaultLimitCents) / 100).toFixed(2));
+      setSaved(true);
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const cents = parseCents(amount);
+    if (cents === null || cents < 0) {
+      setSaved(false);
+      setError("Enter an amount in dollars, like 0.50 or 5.");
+      return;
+    }
+    void save(cents);
+  }
+
+  return (
+    <Card
+      title="Monthly AI limit"
+      aside={reached ? <Badge tone="warn">Limit reached</Badge> : undefined}
+    >
+      <p>
+        <span className="strong">{cost(ai.spent)}</span> spent this month of{" "}
+        <span className="strong">{dollars(ai.limitCents)}</span>
+        <span className="muted">{ai.isCustomLimit ? " (set for this user)" : " (default)"}</span>
+      </p>
+      {error && <ErrorNote message={error} />}
+      <form className="row wrap gap-8" onSubmit={submit}>
+        <input
+          className="input"
+          inputMode="decimal"
+          aria-label="Monthly AI limit in US dollars"
+          required
+          value={amount}
+          onChange={(e) => {
+            setAmount(e.target.value);
+            setSaved(false);
+          }}
+        />
+        <button className="btn btn-primary" type="submit" disabled={busy}>
+          {busy ? "Saving…" : "Save limit"}
+        </button>
+        {ai.isCustomLimit && (
+          <button className="btn" type="button" disabled={busy} onClick={() => void save(null)}>
+            Use default ({dollars(ai.defaultLimitCents)})
+          </button>
+        )}
+        {saved && <span className="muted small" role="status">Saved</span>}
+      </form>
+      <p className="small muted form-hint">
+        In US dollars, reset on the 1st of each month (UTC). At the limit the user is emailed once
+        and their agents stop replying. $0 turns AI replies off.
+      </p>
+    </Card>
   );
 }
