@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { type Accounting, api } from "../api.ts";
 import { Card, Empty, ErrorNote, Loading, PageHeader, Stat, useAsync } from "../components/ui.tsx";
-import { cost, dateTime, num, parseCents } from "../format.ts";
+import { cost, dateTime, num, parseCents, rand, ZAR_PER_USD, ZAR_RATE_DATE } from "../format.ts";
 
 /** Money added by hand, less what the AI agents' model calls cost. */
 export function AccountingTab() {
@@ -25,17 +25,18 @@ export function AccountingTab() {
           <Card>
             <div className="stat-label">Balance left</div>
             <div className={`balance ${data.balance < 0 ? "is-negative" : ""}`}>{cost(data.balance)}</div>
+            <div className="muted">{rand(data.balance)}</div>
             {data.balance < 0 && <div className="small muted">More has been spent than added.</div>}
           </Card>
           <div className="stat-grid">
-            <Stat label="Added" value={cost(data.added)} hint="All time" />
+            <Stat label="Added" value={cost(data.added)} hint={`${rand(data.added)} · All time`} />
             <Stat
               label="Spent on model calls"
               value={cost(data.spent)}
               hint={
                 data.callsWithoutCost > 0
-                  ? `All time · ${num(data.callsWithoutCost)} without a reported cost, not deducted`
-                  : "All time"
+                  ? `${rand(data.spent)} · All time · ${num(data.callsWithoutCost)} without a reported cost, not deducted`
+                  : `${rand(data.spent)} · All time`
               }
             />
           </div>
@@ -48,7 +49,8 @@ export function AccountingTab() {
           <div className="info-note small">
             The balance is a record kept here; adding money does not top up OpenRouter. Each agent call takes off the
             exact cost OpenRouter reported, so free models take off $0. Note summaries and handwriting are not
-            deducted. The Costs tab lists every call.
+            deducted. The Costs tab lists every call. Rand amounts are estimates at R{ZAR_PER_USD.toFixed(2)} to
+            the dollar ({ZAR_RATE_DATE}).
           </div>
         </div>
       )}
@@ -130,7 +132,10 @@ function Entries({ data }: { data: Accounting }) {
             {data.entries.map((entry) => (
               <tr key={entry.id}>
                 <td>{dateTime(entry.createdAt)}</td>
-                <td className="num strong">{cost(entry.amount)}</td>
+                <td className="num">
+                  <div className="strong">{cost(entry.amount)}</div>
+                  <div className="muted small">{rand(entry.amount)}</div>
+                </td>
                 <td className="truncate" title={entry.note}>
                   {entry.note || "—"}
                 </td>

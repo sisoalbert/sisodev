@@ -11,9 +11,12 @@ export function ColumnChart(props: {
   height?: number;
   /** How values are written; the default rounds to 3 decimals, which hides tiny costs. */
   format?: (value: number) => string;
+  /** Shorter labels for the axis; `format` when left out. */
+  axisFormat?: (value: number) => string;
 }) {
   const { data, valueLabel } = props;
   const format = props.format ?? num;
+  const axisFormat = props.axisFormat ?? format;
   const height = props.height ?? 160;
   const [hover, setHover] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
@@ -56,8 +59,8 @@ export function ColumnChart(props: {
       ) : (
         <div className="column-chart">
           <div className="y-axis" style={{ height }}>
-            <span>{format(top)}</span>
-            <span>{format(top / 2)}</span>
+            <span>{axisFormat(top)}</span>
+            <span>{axisFormat(top / 2)}</span>
             <span>0</span>
           </div>
           <div className="plot" style={{ height }} onMouseLeave={() => setHover(null)}>

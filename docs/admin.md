@@ -73,6 +73,9 @@ agent's reply, **failures and retries included**, with the agent, chat, run, mod
 
 - **Unknown is not zero.** A token count or cost OpenRouter did not report is `NULL`, shown as
   "Unknown". Sums cover only the calls that reported a value, and the cards say how many did.
+- **Rand amounts are estimates.** Next to dollars the dashboard shows rand, worked out in the
+  browser with the fixed rate `ZAR_PER_USD` in `siso-admin/src/format.ts`. Nothing is fetched, so
+  update it (and `ZAR_RATE_DATE`) by hand when the rate moves. Limits and balances stay in USD.
 - **Costs are in USD.** `cost` is stored exactly as `usage.cost` reports it. OpenRouter calls the
   unit credits, and its docs define 1 credit as $1
   (https://openrouter.ai/docs/api_reference/limits). It is what OpenRouter charged, so nothing is

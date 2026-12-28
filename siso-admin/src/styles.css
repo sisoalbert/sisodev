@@ -295,6 +295,11 @@ p {
 .balance.is-negative {
   color: var(--bad);
 }
+.limit-rand {
+  display: block;
+  margin: 2px 0 8px;
+}
+
 .form-hint {
   margin-top: 8px;
 }

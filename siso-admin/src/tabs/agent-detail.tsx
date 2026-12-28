@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type AgentDetail, type AgentRun, type AgentThread, type AgentTraceStep, api, type ThreadMessage } from "../api.ts";
 import { BarList, ColumnChart } from "../components/charts.tsx";
 import { Badge, Card, Empty, ErrorNote, Loading, PageHeader, Stat, useAsync } from "../components/ui.tsx";
-import { cost, date, dateTime, num, relative } from "../format.ts";
+import { costWithRand, date, dateTime, num, relative } from "../format.ts";
 import { navigate } from "../router.ts";
 import { AgentDot, toolLabel, TracingNote } from "./agents.tsx";
 
@@ -419,7 +419,7 @@ function StepView({ step, index }: { step: AgentTraceStep; index: number }) {
           <span className="muted small">
             {step.model ?? "unknown model"} · {num(step.ms)} ms
             {step.tokens !== undefined && ` · ${num(step.tokens)} tokens`}
-            {step.cost !== undefined && ` · cost ${cost(step.cost)}`}
+            {step.cost !== undefined && ` · cost ${costWithRand(step.cost)}`}
           </span>
         </div>
         {step.error && <div className="small bad-text">{step.error}</div>}

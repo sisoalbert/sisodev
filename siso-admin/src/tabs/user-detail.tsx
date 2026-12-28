@@ -21,6 +21,7 @@ import {
   num,
   parseCents,
   platformLabel,
+  randOf,
   relative,
 } from "../format.ts";
 import { navigate } from "../router.ts";
@@ -370,6 +371,9 @@ function AiLimitCard({ userId, ai, onSaved }: { userId: string; ai: AiUsage; onS
         <span className="strong">{cost(ai.spent)}</span> spent this month of{" "}
         <span className="strong">{dollars(ai.limitCents)}</span>
         <span className="muted">{ai.isCustomLimit ? " (set for this user)" : " (default)"}</span>
+        <span className="muted small limit-rand">
+          {randOf(ai.spent, ai.limitCents / 100)}
+        </span>
       </p>
       {error && <ErrorNote message={error} />}
       <form className="row wrap gap-8" onSubmit={submit}>

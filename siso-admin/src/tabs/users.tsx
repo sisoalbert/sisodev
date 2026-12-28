@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { type AdminUser, api, type Role, type UserList } from "../api.ts";
 import { Avatar, Badge, Card, Empty, ErrorNote, Loading, PageHeader, useAsync } from "../components/ui.tsx";
-import { cost, country, date, dollars, num, platformLabel, relative } from "../format.ts";
+import { cost, country, date, dollars, num, platformLabel, randOf, relative } from "../format.ts";
 import { navigate } from "../router.ts";
 
 const PAGE_SIZE = 25;
@@ -167,6 +167,9 @@ function UserRow({ user: u }: { user: AdminUser }) {
         {u.ai ? (
           <>
             {cost(u.ai.spent)} <span className="muted">of {dollars(u.ai.limitCents)}</span>
+            <div className="muted small">
+              {randOf(u.ai.spent, u.ai.limitCents / 100)}
+            </div>
             {u.ai.spent * 100 >= u.ai.limitCents && (
               <div>
                 <Badge tone="warn">Limit reached</Badge>

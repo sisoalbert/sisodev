@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type CostGroup, type CostStats, type ModelCall, type ModelCallPage } from "../api.ts";
 import { BarList, ColumnChart } from "../components/charts.tsx";
 import { Badge, Card, Empty, ErrorNote, Loading, PageHeader, Stat, useAsync } from "../components/ui.tsx";
-import { cost, date, dateTime, num } from "../format.ts";
+import { cost, costWithRand, date, dateTime, num, rand, ZAR_PER_USD, ZAR_RATE_DATE } from "../format.ts";
 import { navigate } from "../router.ts";
 
 const RANGES = [7, 30, 90];
@@ -78,7 +78,7 @@ function CostStatsBody({ stats }: { stats: CostStats }) {
       label: shortDay.format(new Date(`${d.day}T00:00:00Z`)),
       value: value(d),
     }));
-  const detail = (g: CostGroup) => `${plural(g.calls, "call")}, cost ${cost(g.cost)}`;
+  const detail = (g: CostGroup) => `${plural(g.calls, "call")}, cost ${costWithRand(g.cost)}`;
 
   return (
     <div className="stack-16">
@@ -92,13 +92,14 @@ function CostStatsBody({ stats }: { stats: CostStats }) {
           <>No call has been recorded yet. Recording starts with the next agent reply; earlier calls are not counted.</>
         )}{" "}
         Totals cover agent calls only, not note summaries or handwriting, so they can be lower than the OpenRouter
-        bill. Costs are in US dollars, as OpenRouter reports them. Days are in UTC.
+        bill. Costs are in US dollars, as OpenRouter reports them. Rand amounts are
+        estimates at R{ZAR_PER_USD.toFixed(2)} to the dollar ({ZAR_RATE_DATE}). Days are in UTC.
       </div>
       <div className="stat-grid">
         <Stat
           label="Total cost"
           value={cost(t.calls === 0 ? 0 : t.cost)}
-          hint={partial(t.callsWithCost)}
+          hint={[(t.cost !== null || t.calls === 0) && rand(t.cost ?? 0), partial(t.callsWithCost)].filter(Boolean).join(" · ")}
         />
         <Stat
           label="Model calls"
@@ -120,7 +121,7 @@ function CostStatsBody({ stats }: { stats: CostStats }) {
         <Stat
           label="Average tokens per reply"
           value={t.avgTokensPerReply === null ? "—" : count(t.avgTokensPerReply)}
-          hint={t.calls === 0 ? "No replies" : `average cost ${cost(t.avgCostPerReply)}`}
+          hint={t.calls === 0 ? "No replies" : `average cost ${costWithRand(t.avgCostPerReply)}`}
         />
         <Stat
           label="Failed calls"
@@ -136,7 +137,7 @@ function CostStatsBody({ stats }: { stats: CostStats }) {
 
       <div className="grid-3">
         <Card title="Cost per day">
-          <ColumnChart valueLabel="spent" format={cost} data={chart((d) => d.cost ?? 0)} />
+          <ColumnChart valueLabel="spent" format={costWithRand} axisFormat={cost} data={chart((d) => d.cost ?? 0)} />
         </Card>
         <Card title="Tokens per day">
           <ColumnChart valueLabel="tokens" data={chart((d) => d.totalTokens ?? 0)} />
@@ -358,7 +359,16 @@ function CallRow({ call: c }: { call: ModelCall }) {
         <TokenCount value={c.completionTokens} />
         {c.reasoningTokens ? <div className="muted small">{num(c.reasoningTokens)} reasoning</div> : null}
       </td>
-      <td className="num">{c.cost === null ? <span className="muted">Unknown</span> : cost(c.cost)}</td>
+      <td className="num">
+        {c.cost === null ? (
+          <span className="muted">Unknown</span>
+        ) : (
+          <>
+            {cost(c.cost)}
+            <div className="muted small">{rand(c.cost)}</div>
+          </>
+        )}
+      </td>
       <td className="num">{seconds(c.durationMs)}</td>
       <td>
         <Badge tone={c.ok ? "good" : "bad"}>

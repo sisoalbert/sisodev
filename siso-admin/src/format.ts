@@ -25,6 +25,29 @@ export function cost(value: number | null): string {
   return value > 0 && value < 1 ? smallCostFormat.format(value) : costFormat.format(value);
 }
 
+/**
+ * Rand per US dollar, for the rough rand amounts next to dollar ones. Fixed on purpose: nothing is
+ * fetched. Update both lines together when the rate has moved.
+ */
+export const ZAR_PER_USD = 17.8;
+export const ZAR_RATE_DATE = "28 December 2026";
+
+const smallNumberFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
+const moneyNumberFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** A USD amount as estimated rand: 0.5 is "≈ R8.90". Tiny amounts keep 3 significant digits, like `cost`. */
+export function rand(usd: number): string {
+  const value = Math.abs(usd) * ZAR_PER_USD;
+  const text = value > 0 && value < 0.1 ? smallNumberFormat.format(value) : moneyNumberFormat.format(value);
+  return `≈\u00a0${usd < 0 ? "-" : ""}R${text}`;
+}
+
+/** Spending against a limit, both in USD: "≈ R0.22 of R8.90". */
+export const randOf = (spent: number, limit: number) => `${rand(spent)} of ${rand(limit).slice(2)}`;
+
+/** Dollars with the rand estimate: "$0.50 (≈ R8.90)". */
+export const costWithRand = (usd: number | null) => (usd === null ? cost(usd) : `${cost(usd)} (${rand(usd)})`);
+
 /** "5", "$5.00", "1,000.50" or "-2.5" in whole cents; null when it isn't an amount. */
 export function parseCents(input: string): number | null {
   const match = /^(-?)\$?(\d+|\d{1,3}(?:,\d{3})+)?(?:\.(\d{1,2}))?$/.exec(input.trim());
