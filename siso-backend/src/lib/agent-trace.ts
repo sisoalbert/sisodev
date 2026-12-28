@@ -30,6 +30,9 @@ export type AgentTraceStep =
       text?: string;
       /** Names of the tools it asked for. */
       toolCalls?: string[];
+      /** Total tokens and cost of the call, its retry included; absent when none was reported. */
+      tokens?: number;
+      cost?: number;
     }
   | {
       kind: "tool";

@@ -7,6 +7,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from "../lib/crypto.ts";
+import { unlinkOwnerModelCalls } from "../lib/agent-costs.ts";
 import { recordAuditEvent, requestOrigin } from "../lib/audit.ts";
 import { avatarUrl, importGoogleAvatar } from "../lib/avatars.ts";
 import { verifyGoogleIdToken } from "../lib/google-oidc.ts";
@@ -703,6 +704,8 @@ authRoutes.delete("/me", requireAuth, requireCsrfForCookieAuth, async (c) => {
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(user.id),
     // The account's event history goes with it; only the `account_deleted` row below remains.
     c.env.DB.prepare("DELETE FROM audit_events WHERE user_id = ?1").bind(user.id),
+    // What its agents' model calls cost stays in the totals, without the owner or chat.
+    unlinkOwnerModelCalls(c.env.DB, user.id),
     // The account's AI agents are bot accounts of their own: they go first, with their persona.
     c.env.DB.prepare(
       "DELETE FROM users WHERE is_agent = 1 AND id IN (SELECT user_id FROM agents WHERE owner_id = ?1)"

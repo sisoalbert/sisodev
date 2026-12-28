@@ -7,7 +7,9 @@ import { readBoundedJson } from "../lib/validation.ts";
 import { requireAdmin, requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
+import { adminAccountingRoutes } from "./admin-accounting.ts";
 import { adminAgentsRoutes } from "./admin-agents.ts";
+import { adminCostsRoutes } from "./admin-costs.ts";
 
 /**
  * Admin API for the siso-admin dashboard (docs/admin.md). Every route needs a signed-in account
@@ -109,6 +111,10 @@ adminRoutes.use("*", requireAdmin);
 
 // AI agents: their chats and run traces. Mounted after the middlewares above, so admin-only.
 adminRoutes.route("/agents", adminAgentsRoutes);
+// What the agents' model calls cost: numbers and IDs only.
+adminRoutes.route("/costs", adminCostsRoutes);
+// The balance: money added by hand, less those costs.
+adminRoutes.route("/accounting", adminAccountingRoutes);
 
 /** The signed-in admin; the dashboard calls it after sign-in to check access. */
 adminRoutes.get("/me", (c) => {

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { type AgentModelCall, recordAgentModelCalls } from "../lib/agent-costs.ts";
 import { listAgentReminders, PROMPT_REMINDER_LIMIT, runAgentTurn } from "../lib/agent-tools.ts";
 import {
   type AgentRun,
@@ -463,6 +464,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
       toolCalls: 0,
       steps: [],
     };
+    // Collected here, not returned, so requests already made are recorded even if the run throws.
+    const modelCalls: AgentModelCall[] = [];
     let agentId: string | null = null;
     let replySeq: number | null = null;
     try {
@@ -511,6 +514,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
           }),
           history: this.recentTurnsForAgent(agentId, toolContext.timeZone),
           ctx: toolContext,
+          onModelCall: (call) => modelCalls.push(call),
         });
         run.steps = result.steps;
         run.modelCalls = result.modelCalls;
@@ -541,6 +545,14 @@ export class ChatRoom extends DurableObject<AppBindings> {
     } finally {
       if (agentId) {
         this.saveAgentRun(agentId, { ...run, replySeq, durationMs: Date.now() - startedAt.getTime() });
+        // After the reply is sent, in the background: recording never delays or breaks it.
+        this.ctx.waitUntil(
+          recordAgentModelCalls(
+            this.env.DB,
+            { runId: run.id, agentUserId: agentId, conversationId: meta.conversation_id },
+            modelCalls
+          )
+        );
       }
     }
   }

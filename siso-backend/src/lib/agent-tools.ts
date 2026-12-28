@@ -5,6 +5,7 @@
  * are given as the owner's local wall-clock time and converted on the server.
  */
 import { addMemoryFact, changeAgentMemory, removeMemoryFact } from "./agent-memory.ts";
+import type { AgentModelCall } from "./agent-costs.ts";
 import { type AgentTraceStep, cutJson, cutText, traceArgs } from "./agent-trace.ts";
 import {
   type AgentChatTurn,
@@ -614,6 +615,11 @@ export async function runAgentTurn(params: {
   system: string;
   history: AgentChatTurn[];
   ctx: AgentToolContext;
+  /**
+   * Told about every request to the model as it ends. The caller collects them, so they are not
+   * lost if this throws partway through.
+   */
+  onModelCall?: (call: AgentModelCall) => void;
 }): Promise<AgentTurnResult> {
   const messages: AgentToolMessage[] = [{ role: "system", content: params.system }, ...params.history];
   const steps: AgentTraceStep[] = [];
@@ -625,14 +631,25 @@ export async function runAgentTurn(params: {
 
   for (let call = 1; call <= MAX_MODEL_CALLS; call += 1) {
     const started = Date.now();
+    const usage: { tokens?: number; cost?: number } = {};
     const result = await agentCompletionWithOpenRouter({
       apiKey: params.apiKey,
       messages,
       tools: AGENT_TOOLS,
+      onAttempt: (attempt) => {
+        const { totalTokens, cost } = attempt.usage;
+        if (totalTokens !== null) {
+          usage.tokens = (usage.tokens ?? 0) + totalTokens;
+        }
+        if (cost !== null) {
+          usage.cost = (usage.cost ?? 0) + cost;
+        }
+        params.onModelCall?.({ ...attempt, callIndex: call });
+      },
     });
     modelCalls += 1;
     if (!result.ok) {
-      steps.push({ kind: "model", model: null, ms: Date.now() - started, ok: false, error: result.error });
+      steps.push({ kind: "model", model: null, ms: Date.now() - started, ok: false, error: result.error, ...usage });
       // A failure after tools ran still reports what they did.
       if (lastConfirmations.length > 0) {
         return done({ ok: true, text: lastConfirmations.join("\n") });
@@ -647,6 +664,7 @@ export async function runAgentTurn(params: {
       ok: true,
       ...(result.text ? { text: cutText(result.text) } : {}),
       ...(calls.length > 0 ? { toolCalls: calls.map((toolCall) => toolCall.function.name) } : {}),
+      ...usage,
     });
     if (calls.length === 0) {
       return done({ ok: true, text: result.text });

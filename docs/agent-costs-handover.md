@@ -1,6 +1,9 @@
 # Handover: Costs tab in the admin dashboard
 
-Written 2026-12-22 for the agent taking over this task. Nothing in this document is built yet.
+Written 2026-12-22 for the agent taking over this task. **Built and released on
+2026-12-22** (backend, admin, web app and phone update): how it works is in `docs/admin.md` (Model call
+costs) and `docs/agents.md`. The unit of `usage.cost` is settled: OpenRouter's docs define 1 credit as
+$1 USD. Still open: confirm that a real agent reply shows up in the tab. The rest is the original brief.
 Read `CLAUDE.md`, `docs/admin.md` and `docs/agents.md` first; this file only adds what they don't say.
 
 ## The task

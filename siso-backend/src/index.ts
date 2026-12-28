@@ -8,6 +8,7 @@ import { aiRoutes } from "./routes/ai.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { avatarAssetRoutes, avatarRoutes } from "./routes/avatar.ts";
 import { chatsRoutes } from "./routes/chats.ts";
+import { pruneAgentModelCalls } from "./lib/agent-costs.ts";
 import { pruneAgentActivity } from "./lib/agent-trace.ts";
 import { pruneAuditEvents } from "./lib/audit.ts";
 import { pruneNotifications } from "./lib/notifications.ts";
@@ -71,7 +72,7 @@ app.onError((error, c) => {
 /**
  * Cron Trigger handler (schedule in cloudflare.config.ts). Runs the automations that are due:
  * emailing and pushing reminders every minute, checking Expo push receipts every 15 minutes, and
- * pruning old audit events and notifications once an hour.
+ * pruning old audit events, notifications, agent counters and model call records once an hour.
  */
 async function scheduled(controller: ScheduledController, env: AppBindings): Promise<void> {
   const now = new Date(controller.scheduledTime);
@@ -100,6 +101,10 @@ async function scheduled(controller: ScheduledController, env: AppBindings): Pro
     const prunedActivity = await pruneAgentActivity(env.DB, now);
     if (prunedActivity > 0) {
       console.log(JSON.stringify({ event: "agent_activity_pruned", count: prunedActivity }));
+    }
+    const prunedCalls = await pruneAgentModelCalls(env.DB, now);
+    if (prunedCalls > 0) {
+      console.log(JSON.stringify({ event: "agent_model_calls_pruned", count: prunedCalls }));
     }
   }
 }

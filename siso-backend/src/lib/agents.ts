@@ -1,4 +1,5 @@
 import type { AppBindings } from "../types.ts";
+import { unlinkAgentModelCalls } from "./agent-costs.ts";
 import type { ReminderRow } from "./reminders.ts";
 import {
   DEFAULT_TIME_ZONE,
@@ -258,6 +259,7 @@ export async function deleteAgents(
     env.DB.prepare(`DELETE FROM agent_activity_daily WHERE agent_user_id IN (${marks})`).bind(
       ...agentUserIds
     ),
+    unlinkAgentModelCalls(env.DB, agentUserIds),
     env.DB.prepare(`DELETE FROM agents WHERE user_id IN (${marks})`).bind(...agentUserIds),
     env.DB.prepare(`DELETE FROM users WHERE is_agent = 1 AND id IN (${marks})`).bind(
       ...agentUserIds

@@ -26,7 +26,9 @@ type OpenRouterError = {
 };
 
 type OpenRouterChatResponse = {
+  id?: unknown;
   model?: unknown;
+  usage?: unknown;
   error?: OpenRouterError;
   choices?: Array<{
     finish_reason?: unknown;
@@ -39,6 +41,83 @@ type OpenRouterChatResponse = {
     };
   }>;
 };
+
+/** Tokens and cost OpenRouter reported for a request. Null means not reported, never zero. */
+export type ModelUsage = {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  /** Prompt tokens read from the provider's cache. */
+  cachedTokens: number | null;
+  /** Prompt tokens written to it; only some models report (and charge for) these. */
+  cacheWriteTokens: number | null;
+  reasoningTokens: number | null;
+  /** `usage.cost` in USD, exactly as OpenRouter reports it (1 credit = $1). */
+  cost: number | null;
+};
+
+/** Why a request failed, as a code: provider messages can quote the prompt, so they are not kept. */
+export type ModelAttemptError =
+  | "timeout"
+  | "network_error"
+  | "http_error"
+  | "invalid_json"
+  | "upstream_error"
+  | "empty_response";
+
+/** One request to OpenRouter, whatever became of it. Numbers and IDs only, never any text. */
+export type ModelAttempt = {
+  /** ISO time the request started. */
+  startedAt: string;
+  durationMs: number;
+  /** 1 for the first try, 2 for the retry. */
+  attempt: number;
+  requestedModel: string;
+  /** The model OpenRouter routed to, or null when it did not say. */
+  model: string | null;
+  /** OpenRouter's `gen-…` ID. */
+  generationId: string | null;
+  ok: boolean;
+  /** Null when no response arrived. */
+  httpStatus: number | null;
+  error: ModelAttemptError | null;
+  finishReason: string | null;
+  usage: ModelUsage;
+};
+
+const MAX_ID_LENGTH = 200;
+
+function shortText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, MAX_ID_LENGTH) : null;
+}
+
+function tokenCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
+}
+
+/** Reads `usage`, dropping anything that is not a sensible number. */
+function parseUsage(value: unknown): ModelUsage {
+  const usage = (value ?? {}) as {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown } | null;
+    completion_tokens_details?: { reasoning_tokens?: unknown } | null;
+    cost?: unknown;
+  };
+  return {
+    promptTokens: tokenCount(usage.prompt_tokens),
+    completionTokens: tokenCount(usage.completion_tokens),
+    totalTokens: tokenCount(usage.total_tokens),
+    cachedTokens: tokenCount(usage.prompt_tokens_details?.cached_tokens),
+    cacheWriteTokens: tokenCount(usage.prompt_tokens_details?.cache_write_tokens),
+    reasoningTokens: tokenCount(usage.completion_tokens_details?.reasoning_tokens),
+    cost:
+      typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0
+        ? usage.cost
+        : null,
+  };
+}
 
 /** A function call the model asked for (OpenAI-compatible shape). */
 export type AgentToolCall = {
@@ -89,7 +168,13 @@ const HANDWRITING_ERRORS: ErrorLabels = {
   empty: "AI provider returned no text",
 };
 
-type ClientParams = { apiKey: string; siteUrl?: string; siteName?: string };
+type ClientParams = {
+  apiKey: string;
+  siteUrl?: string;
+  siteName?: string;
+  /** Told about every request as it ends, including failures and retries. */
+  onAttempt?: (attempt: ModelAttempt) => void;
+};
 
 function truncate(value: unknown): string | undefined {
   if (value === undefined || value === null) {
@@ -128,9 +213,10 @@ async function attemptChat(
   params: ClientParams,
   body: string,
   signal: AbortSignal,
-  attempt: number,
+  record: ModelAttempt,
   labels: ErrorLabels
 ): Promise<AttemptResult> {
+  const { attempt } = record;
   let response: Response;
   try {
     response = await fetch(OPENROUTER_API_URL, {
@@ -145,6 +231,7 @@ async function attemptChat(
       signal,
     });
   } catch (error) {
+    record.error = signal.aborted ? "timeout" : "network_error";
     logError("openrouter_request_failed", {
       attempt,
       message: error instanceof Error ? error.message : "unknown_error",
@@ -158,7 +245,9 @@ async function attemptChat(
     };
   }
 
+  record.httpStatus = response.status;
   if (!response.ok) {
+    record.error = "http_error";
     logError("openrouter_http_error", {
       attempt,
       status: response.status,
@@ -182,8 +271,13 @@ async function attemptChat(
 
   let data: OpenRouterChatResponse;
   try {
-    data = (await response.json()) as OpenRouterChatResponse;
+    const parsed: unknown = await response.json();
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new TypeError("response is not a JSON object");
+    }
+    data = parsed;
   } catch (error) {
+    record.error = signal.aborted ? "timeout" : "invalid_json";
     logError("openrouter_invalid_json", {
       attempt,
       message: error instanceof Error ? error.message : "unknown_error",
@@ -192,8 +286,12 @@ async function attemptChat(
   }
 
   const choice = data.choices?.[0];
-  const model =
-    typeof data.model === "string" && data.model.trim() ? data.model.trim() : OPENROUTER_FREE_MODEL;
+  // Read before the checks below: a response that is empty or holds an error may still have cost.
+  record.model = shortText(data.model);
+  record.generationId = shortText(data.id);
+  record.finishReason = shortText(choice?.finish_reason);
+  record.usage = parseUsage(data.usage);
+  const model = record.model ?? OPENROUTER_FREE_MODEL;
   const rawContent = choice?.message?.content;
   const text = typeof rawContent === "string" ? rawContent.trim() : "";
   const toolCalls = parseToolCalls(choice?.message?.tool_calls);
@@ -202,6 +300,7 @@ async function attemptChat(
 
   // A response that only calls tools has no text, and that is a valid answer.
   if (upstreamError || (!text && toolCalls.length === 0)) {
+    record.error = upstreamError ? "upstream_error" : "empty_response";
     // Metadata only: never log the note or the model's output.
     logError(upstreamError ? "openrouter_upstream_error" : "openrouter_empty_summary", {
       attempt,
@@ -230,7 +329,24 @@ async function chat(params: ClientParams, body: string, labels: ErrorLabels): Pr
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let result: AttemptResult | undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    result = await attemptChat(params, body, signal, attempt, labels);
+    const started = Date.now();
+    const record: ModelAttempt = {
+      startedAt: new Date(started).toISOString(),
+      durationMs: 0,
+      attempt,
+      requestedModel: OPENROUTER_FREE_MODEL,
+      model: null,
+      generationId: null,
+      ok: false,
+      httpStatus: null,
+      error: null,
+      finishReason: null,
+      usage: parseUsage(null),
+    };
+    result = await attemptChat(params, body, signal, record, labels);
+    record.ok = result.ok;
+    record.durationMs = Date.now() - started;
+    params.onAttempt?.(record);
     if (result.ok || !result.retryable || signal.aborted) {
       break;
     }

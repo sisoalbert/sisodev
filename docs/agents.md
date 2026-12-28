@@ -49,7 +49,7 @@ Status of the core elements of an agent system, checked against the current code
 - [ ] **Context and state management.** Partial: persona, the owner's local time and time zone, and up to 10 upcoming reminders are loaded per reply, and history is truncated to the last 20 messages. Missing: summarization, a working scratchpad and task state.
 - [x] **Memory layer.** Short-term: chat history in each ChatRoom Durable Object's `messages` table. Long-term: per-agent `memory_md` written by the `add_memory` / `remove_memory` tools and editable by the owner (see [Memory](#memory-memory_md)). Missing: memory shared across agents and retrieval beyond injecting the whole (capped) note.
 - [x] **Guardrails and permissions.** Ownership checks, input validation, reply token and character caps, per-owner rate limits, sign-in disabled for agent accounts. Tools act only for the room's owner and agent (never from model arguments), reuse the reminder validation and the 50-reminder cap, and the reminder list and memory in the prompt are fenced as data. Missing: a cost budget and human approval gates.
-- [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab (and summarised for the owner in the chat's details page), with daily counters per agent and per tool. Failures also log structured `console.error` events. Missing: token usage and cost per call.
+- [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab (and summarised for the owner in the chat's details page), with daily counters per agent and per tool. Token usage and cost are recorded per model request (see [Model call costs](#model-call-costs-admin)). Failures also log structured `console.error` events.
 - [ ] **Evaluation and replay.** Partial: `test/agents.test.ts`, `test/chat-reminders.test.ts` and `test/agent-memory.test.ts` cover the API, the reply flow and scripted tool calls (reminders, memory, bad arguments, the 3-call cap, prompt fencing). Missing: scored scenario suites against real models and replay of saved conversations.
 
 ## Chat reminders and the tool loop
@@ -101,6 +101,15 @@ Every agent run is recorded for the admin dashboard (`docs/admin.md`, Agents tab
 - **Where it lives.** In the chat's own `ChatRoom` Durable Object SQLite (`agent_runs`, the newest 300 per chat), linked to the messages by `answered_seq` and `reply_seq`, so it costs no D1 writes and goes when the chat is deleted. `getAgentThread` returns a page of messages with their runs; steps go over RPC as JSON text (`stepsJson`) and the admin route parses them.
 - **Counters.** Each run also adds to `agent_activity_daily` in D1 (`run`, `model_call`, `tool_call`, `tool:<name>`, `tool_error`, `fallback`, `reminder_posted`), written in the background with one upsert batch, pruned after 90 days and deleted with the agent.
 - **Privacy.** Admins can read agent chats and traces; every view is in the owner's security log. Chats between people are never exposed.
+
+## Model call costs (admin)
+
+Every request to the model is also a row in D1 `agent_model_calls` (`0019_agent_model_calls.sql`, `lib/agent-costs.ts`), shown in the admin dashboard's Costs tab (`docs/admin.md`, Model call costs).
+
+- **Capture.** `chat()` in `lib/openrouter.ts` reports each request, retries and failures included, through `onAttempt`; `runAgentTurn` passes it on as `onModelCall` with the call's number. `ChatRoom.alarm()` owns the list, so calls already made are saved even if the run throws.
+- **Writing.** One batch per run in `ctx.waitUntil`, after the reply is sent. A failed write logs `agent_model_calls_write_failed` and never affects the reply.
+- **Contents.** IDs, model, result, timing, tokens and cost, never text. The model steps of a run trace also carry `tokens` and `cost` when reported.
+- **Deletion.** `deleteAgents` and account deletion (`DELETE /auth/me`) clear the owner and chat but keep the rows for past totals; the insert looks both up again, so a reply that finishes after the deletion does not restore the link. Kept 365 days.
 
 ## Not in the MVP
 
