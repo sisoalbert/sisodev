@@ -2,9 +2,11 @@ import { type FormEvent, useEffect, useState } from "react";
 import { api, ApiError, getToken, type Me, sessionExpired, setToken } from "./api.ts";
 import { Loading } from "./components/ui.tsx";
 import { navigate, useRoute } from "./router.ts";
+import { AccountingTab } from "./tabs/accounting.tsx";
 import { ActivityTab } from "./tabs/activity.tsx";
 import { AgentDetailPage } from "./tabs/agent-detail.tsx";
 import { AgentsTab } from "./tabs/agents.tsx";
+import { CostsTab } from "./tabs/costs.tsx";
 import { MessagingTab } from "./tabs/messaging.tsx";
 import { OverviewTab } from "./tabs/overview.tsx";
 import { SystemTab } from "./tabs/system.tsx";
@@ -15,6 +17,8 @@ const TABS = [
   { path: "/overview", label: "Overview" },
   { path: "/users", label: "Users" },
   { path: "/agents", label: "Agents" },
+  { path: "/costs", label: "Costs" },
+  { path: "/accounting", label: "Accounting" },
   { path: "/activity", label: "Activity" },
   { path: "/messaging", label: "Messaging" },
   { path: "/system", label: "System" },
@@ -127,6 +131,8 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   else if (section === "users") page = <UsersTab />;
   else if (section === "agents" && id) page = <AgentDetailPage id={decodeURIComponent(id)} />;
   else if (section === "agents") page = <AgentsTab />;
+  else if (section === "costs") page = <CostsTab />;
+  else if (section === "accounting") page = <AccountingTab />;
   else if (section === "activity") page = <ActivityTab />;
   else if (section === "messaging") page = <MessagingTab />;
   else if (section === "system") page = <SystemTab me={me} />;

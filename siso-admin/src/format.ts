@@ -8,6 +8,23 @@ const relativeFormat = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" 
 
 export const num = (value: number) => numberFormat.format(value);
 
+const smallCostFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumSignificantDigits: 3 });
+const costFormat = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+/**
+ * A cost in USD. OpenRouter reports it in credits, and 1 credit is $1 (docs/admin.md). Tiny costs
+ * keep 3 significant digits, so they never round to zero.
+ */
+export function cost(value: number | null): string {
+  if (value === null) return "Unknown";
+  return value > 0 && value < 1 ? smallCostFormat.format(value) : costFormat.format(value);
+}
+
 export const dateTime = (iso: string | null) => (iso ? dateTimeFormat.format(new Date(iso)) : "—");
 
 export const date = (iso: string | null) => (iso ? dateFormat.format(new Date(iso)) : "—");

@@ -267,6 +267,8 @@ export type AgentTraceStep =
       error?: string;
       text?: string;
       toolCalls?: string[];
+      tokens?: number;
+      cost?: number;
     }
   | { kind: "tool"; name: string; args: unknown; ok: boolean; result: unknown; ms: number }
   | { kind: "reminder"; reminderId: string; title: string };
@@ -301,4 +303,88 @@ export type AgentThread = {
   messages: ThreadMessage[];
   runs: AgentRun[];
   hasMore: boolean;
+};
+
+// ---- Model call costs (/api/v1/admin/costs, siso-backend/src/routes/admin-costs.ts) ----
+
+/** Null tokens or cost: OpenRouter reported none, which is not the same as zero. */
+export type CostGroup = {
+  calls: number;
+  failed: number;
+  totalTokens: number | null;
+  cost: number | null;
+};
+
+export type CostStats = {
+  days: number;
+  retentionDays: number;
+  /** The oldest recorded call, or null when nothing has been recorded yet. */
+  recordedSince: string | null;
+  totals: {
+    calls: number;
+    failed: number;
+    retries: number;
+    /** Agent replies that called the model at least once. */
+    replies: number;
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number | null;
+    cachedTokens: number | null;
+    cacheWriteTokens: number | null;
+    reasoningTokens: number | null;
+    cost: number | null;
+    callsWithTokens: number;
+    callsWithCost: number;
+    avgTokensPerReply: number | null;
+    avgCostPerReply: number | null;
+    avgDurationMs: number | null;
+  };
+  byDay: (CostGroup & { day: string })[];
+  /** Most tokens first; `name` is null for a deleted agent. */
+  byAgent: (CostGroup & { agentUserId: string; name: string | null; handle: string | null })[];
+  /** Most tokens first; `model` is null for calls that never reached one. */
+  byModel: (CostGroup & { model: string | null })[];
+};
+
+export type ModelCall = {
+  id: string;
+  createdAt: string;
+  agent: { userId: string; name: string | null; handle: string | null };
+  ownerId: string | null;
+  conversationId: string | null;
+  runId: string;
+  callIndex: number;
+  attempt: number;
+  requestedModel: string;
+  model: string | null;
+  generationId: string | null;
+  ok: boolean;
+  httpStatus: number | null;
+  error: string | null;
+  finishReason: string | null;
+  durationMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  cachedTokens: number | null;
+  cacheWriteTokens: number | null;
+  reasoningTokens: number | null;
+  cost: number | null;
+};
+
+export type ModelCallPage = { calls: ModelCall[]; nextBefore: string | null };
+
+// ---- Balance (/api/v1/admin/accounting, siso-backend/src/routes/admin-accounting.ts) ----
+
+/** Amounts are in USD; the totals are all-time. */
+export type Accounting = {
+  /** Can be negative when more was spent than added. */
+  balance: number;
+  added: number;
+  spent: number;
+  /** Successful calls that reported no cost, so nothing was taken off for them. */
+  callsWithoutCost: number;
+  totalEntries: number;
+  /** Newest first, at most 100. `amount` is negative for a correction. */
+  entries: { id: string; createdAt: string; amount: number; note: string; addedBy: string | null }[];
 };

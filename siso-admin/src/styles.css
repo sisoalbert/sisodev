@@ -122,7 +122,8 @@ p {
 /* Layout */
 .shell {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  /* minmax(0, …): a wide table scrolls inside its card instead of stretching the page. */
+  grid-template-columns: 220px minmax(0, 1fr);
   min-height: 100vh;
 }
 .sidebar {
@@ -199,7 +200,8 @@ p {
 
 @media (max-width: 800px) {
   .shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
   .sidebar {
     position: static;
@@ -282,6 +284,19 @@ p {
 .stat-hint {
   color: var(--text-2);
   font-size: 12px;
+}
+.balance {
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.balance.is-negative {
+  color: var(--bad);
+}
+.form-hint {
+  margin-top: 8px;
 }
 .kv {
   display: grid;
@@ -455,6 +470,9 @@ tr.clickable:focus-visible {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.table.calls .truncate {
+  max-width: 160px;
+}
 .table.is-stale {
   opacity: 0.6;
 }
@@ -589,6 +607,7 @@ tr.clickable:hover td {
   margin-bottom: 4px;
 }
 .bar-list-value {
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .bar-list-track {

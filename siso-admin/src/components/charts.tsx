@@ -9,12 +9,16 @@ export function ColumnChart(props: {
   data: { key: string; label: string; value: number }[];
   valueLabel: string;
   height?: number;
+  /** How values are written; the default rounds to 3 decimals, which hides tiny costs. */
+  format?: (value: number) => string;
 }) {
   const { data, valueLabel } = props;
+  const format = props.format ?? num;
   const height = props.height ?? 160;
   const [hover, setHover] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
-  const max = Math.max(1, ...data.map((d) => d.value));
+  // An all-zero chart still needs an axis. Otherwise the data sets the scale, even below 1.
+  const max = Math.max(...data.map((d) => d.value)) || 1;
   // A "nice" top for the axis: 1, 2, 5 × 10^n.
   const magnitude = 10 ** Math.floor(Math.log10(max));
   const top = [1, 2, 5, 10].map((m) => m * magnitude).find((v) => v >= max) ?? max;
@@ -24,7 +28,7 @@ export function ColumnChart(props: {
     <div className="viz-root">
       <div className="chart-toolbar">
         <span className="muted small">
-          {num(total)} {valueLabel} in {data.length} days
+          {format(total)} {valueLabel} in {data.length} days
         </span>
         <button className="link-btn small" onClick={() => setShowTable((v) => !v)}>
           {showTable ? "Show chart" : "Show table"}
@@ -43,7 +47,7 @@ export function ColumnChart(props: {
               {[...data].reverse().map((d) => (
                 <tr key={d.key}>
                   <td>{d.label}</td>
-                  <td className="num">{num(d.value)}</td>
+                  <td className="num">{format(d.value)}</td>
                 </tr>
               ))}
             </tbody>
@@ -52,8 +56,8 @@ export function ColumnChart(props: {
       ) : (
         <div className="column-chart">
           <div className="y-axis" style={{ height }}>
-            <span>{num(top)}</span>
-            <span>{num(top / 2)}</span>
+            <span>{format(top)}</span>
+            <span>{format(top / 2)}</span>
             <span>0</span>
           </div>
           <div className="plot" style={{ height }} onMouseLeave={() => setHover(null)}>
@@ -64,7 +68,7 @@ export function ColumnChart(props: {
                 key={d.key}
                 className={`col-hit ${hover === i ? "is-hover" : ""}`}
                 onMouseEnter={() => setHover(i)}
-                aria-label={`${d.label}: ${d.value} ${valueLabel}`}
+                aria-label={`${d.label}: ${format(d.value)} ${valueLabel}`}
               >
                 <div
                   className="col-bar"
@@ -80,7 +84,7 @@ export function ColumnChart(props: {
               >
                 <div className="tooltip-title">{data[hover].label}</div>
                 <div>
-                  <span className="swatch" /> {num(data[hover].value)} {valueLabel}
+                  <span className="swatch" /> {format(data[hover].value)} {valueLabel}
                 </div>
               </div>
             )}
@@ -97,9 +101,14 @@ export function ColumnChart(props: {
 }
 
 /** Ranked horizontal bars with direct value labels; doubles as its own table. */
-export function BarList(props: { data: { label: string; value: number }[]; empty?: string }) {
+export function BarList(props: {
+  data: { label: string; value: number; detail?: string }[];
+  empty?: string;
+  /** What the percentages are of, when `data` is only the top of a longer list. */
+  total?: number;
+}) {
   const max = Math.max(1, ...props.data.map((d) => d.value));
-  const total = props.data.reduce((sum, d) => sum + d.value, 0);
+  const total = props.total ?? props.data.reduce((sum, d) => sum + d.value, 0);
   if (props.data.length === 0) {
     return <div className="empty">{props.empty ?? "No data yet"}</div>;
   }
@@ -108,7 +117,10 @@ export function BarList(props: { data: { label: string; value: number }[]; empty
       {props.data.map((d) => (
         <li key={d.label} title={`${d.label}: ${num(d.value)}`}>
           <div className="bar-list-row">
-            <span className="bar-list-label">{d.label}</span>
+            <span className="bar-list-label">
+              {d.label}
+              {d.detail && <span className="muted small"> · {d.detail}</span>}
+            </span>
             <span className="bar-list-value">
               {num(d.value)}
               <span className="muted"> · {total ? Math.round((d.value / total) * 100) : 0}%</span>
