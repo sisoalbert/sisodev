@@ -195,12 +195,17 @@ export function AgentDetailsSections({ agentUserId }: { agentUserId: string }) {
             icon={{ ios: 'cpu', android: 'memory', web: 'memory' }}
             tint={TINTS.violet}
             title="Model"
-            subtitle={`${environment.model} via ${environment.provider}`}
+            subtitle={environment.modelName}
+            accessibilityLabel={`Model: ${environment.modelName}. Change model`}
+            onPress={() => router.push({ pathname: '/agents/model', params: { id: agent.userId } })}
             trailing={
-              <Pill
-                label={environment.ready ? 'Ready' : 'Not set up'}
-                color={environment.ready ? TINTS.green : TINTS.amber}
-              />
+              environment.ready ? (
+                <ThemedText type="smallBold" themeColor="textSecondary">
+                  Change
+                </ThemedText>
+              ) : (
+                <Pill label="Not set up" color={TINTS.amber} />
+              )
             }
           />
           <Row

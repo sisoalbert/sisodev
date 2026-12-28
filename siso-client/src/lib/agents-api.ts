@@ -16,6 +16,8 @@ export type Agent = {
   description: string;
   color: AgentColor;
   eyes: number;
+  /** The AI model it replies with: an `AgentModel` id. */
+  model: string;
   createdAt: string;
 };
 
@@ -26,7 +28,20 @@ export type AgentInput = {
   instructions: string;
   color: AgentColor;
   eyes: number;
+  /** Left out, the server picks its default model. */
+  model?: string;
 };
+
+/** A model you can pick for an agent. The server owns the list, so it can change without an app update. */
+export type AgentModel = {
+  id: string;
+  name: string;
+  maker: string;
+  tier: 'everyday' | 'premium';
+  description: string;
+};
+
+export type AgentModelList = { models: AgentModel[]; defaultModel: string };
 
 function authHeaders(token: string, json = false): Record<string, string> {
   return json
@@ -46,6 +61,25 @@ export async function listAgents(token: string): Promise<Agent[]> {
     await authFetch('/api/v1/agents', { method: 'GET', headers: authHeaders(token) })
   );
   return ((await response.json()) as { agents: Agent[] }).agents;
+}
+
+export async function listAgentModels(token: string): Promise<AgentModelList> {
+  const response = await expectOk(
+    await authFetch('/api/v1/agents/models', { method: 'GET', headers: authHeaders(token) })
+  );
+  return (await response.json()) as AgentModelList;
+}
+
+/** Changes the model an agent replies with, from its next reply. */
+export async function setAgentModel(token: string, userId: string, model: string): Promise<string> {
+  const response = await expectOk(
+    await authFetch(`/api/v1/agents/${encodeURIComponent(userId)}/model`, {
+      method: 'PUT',
+      headers: authHeaders(token, true),
+      body: JSON.stringify({ model }),
+    })
+  );
+  return ((await response.json()) as { model: string }).model;
 }
 
 export async function createAgent(token: string, input: AgentInput): Promise<Agent> {
@@ -76,6 +110,7 @@ export type AgentDetails = {
   environment: {
     provider: string;
     model: string;
+    modelName: string;
     ready: boolean;
     timeZone: string;
     historyMessages: number;

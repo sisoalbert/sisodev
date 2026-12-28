@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
+import { AgentModelPicker } from '@/components/agent-model-picker';
 import { DANGER, SectionLabel, SubPage } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
@@ -97,6 +98,7 @@ export default function CreateAgentScreen() {
   const { session } = useSession();
   const agents = useAgentsStore((state) => state.agents);
   const loadAgents = useAgentsStore((state) => state.load);
+  const loadModels = useAgentsStore((state) => state.loadModels);
   const createAgent = useAgentsStore((state) => state.create);
   const openDirectChat = useChatStore((state) => state.openDirectChat);
 
@@ -109,6 +111,11 @@ export default function CreateAgentScreen() {
   const [handleDraft, setHandleDraft] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
+  // `null` until picked: the server's default model.
+  const [modelDraft, setModelDraft] = useState<string | null>(null);
+  const modelList = useAgentsStore((state) => state.modelList);
+  const model = modelDraft ?? modelList?.defaultModel ?? null;
+  const modelName = modelList?.models.find((item) => item.id === model)?.name;
   const [focused, setFocused] = useState<string | null>(null);
   // Held while saving: the new agent joins the list first, which would move on to the next name.
   const [saving, setSaving] = useState<{ name: string; handle: string } | null>(null);
@@ -130,8 +137,10 @@ export default function CreateAgentScreen() {
   useEffect(() => {
     if (session) {
       void loadAgents(session);
+      // The picker shows its own error and retry; without the list the server uses its default.
+      loadModels(session).catch(() => {});
     }
-  }, [session, loadAgents]);
+  }, [session, loadAgents, loadModels]);
 
   const inputStyle = useCallback(
     (key: string) => [
@@ -163,6 +172,7 @@ export default function CreateAgentScreen() {
       instructions: instructions.trim(),
       color,
       eyes,
+      ...(modelDraft ? { model: modelDraft } : {}),
     };
     try {
       const agent = await createAgent(session, input).catch((error: unknown) => {
@@ -236,6 +246,11 @@ export default function CreateAgentScreen() {
               <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
                 @{handle}
               </ThemedText>
+              {modelName ? (
+                <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                  {modelName}
+                </ThemedText>
+              ) : null}
             </View>
             <Pressable
               accessibilityRole="button"
@@ -319,6 +334,8 @@ export default function CreateAgentScreen() {
                 />
               </View>
             </Field>
+
+            <AgentModelPicker value={model} onChange={setModelDraft} disabled={isSaving} />
 
             <Field label="Description" optional>
               <TextInput
