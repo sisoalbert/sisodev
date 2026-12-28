@@ -3,6 +3,7 @@ import { type SymbolViewProps } from 'expo-symbols';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
+import { AgentContextCard } from '@/components/agent-context-card';
 import { DANGER, Group, Pill, Row, SectionLabel, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
@@ -115,8 +116,14 @@ function TextCard({ text, empty }: { text: string; empty: string }) {
   );
 }
 
-/** An agent's usage, environment, instructions, memory, capabilities and latest activity. */
-export function AgentDetailsSections({ agentUserId }: { agentUserId: string }) {
+/** An agent's usage, environment, instructions, memory, context, capabilities and latest activity. */
+export function AgentDetailsSections({
+  agentUserId,
+  conversationId,
+}: {
+  agentUserId: string;
+  conversationId: string;
+}) {
   const theme = useTheme();
   const { session } = useSession();
   const [details, setDetails] = useState<AgentDetails | null>(null);
@@ -251,6 +258,8 @@ export function AgentDetailsSections({ agentUserId }: { agentUserId: string }) {
         </SectionLabel>
         <TextCard text={readableMemory(agent.memory)} empty="Nothing remembered yet." />
       </View>
+
+      <AgentContextCard details={details} conversationId={conversationId} />
 
       <View style={styles.section}>
         <SectionLabel>Capabilities</SectionLabel>

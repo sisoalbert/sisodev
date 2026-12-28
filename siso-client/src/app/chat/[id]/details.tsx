@@ -82,7 +82,7 @@ export default function ChatDetailsScreen() {
       <AvatarBadge username={peer.username} imageUrl={peer.avatarUrl} agent={agent} size={88} />
 
       {agent ? (
-        <AgentDetailsSections agentUserId={peer.id} />
+        <AgentDetailsSections agentUserId={peer.id} conversationId={id} />
       ) : (
         <Group>
           <Row
