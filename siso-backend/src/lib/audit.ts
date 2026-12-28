@@ -19,6 +19,7 @@ export type AuditEvent =
   // Admin actions, recorded on the account that was changed or looked at.
   | "admin_role_changed"
   | "admin_sessions_revoked"
+  | "admin_ai_limit_changed"
   // An admin opened one of the account's AI agents (persona, memory, reminders) or its chat.
   | "admin_viewed_agent"
   | "admin_viewed_agent_chat";

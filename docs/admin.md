@@ -8,12 +8,12 @@ Siso account and only works for accounts whose `users.role` is `admin`.
 | Tab | Shows |
 | --- | --- |
 | Overview | user totals, new sign-ups (24h / 7d / 30d), active users (DAU/WAU/MAU from session `last_seen_at`), verified share, active sessions, a 30-day sign-up chart, sign-ups by platform and country, content totals, security events of the last 7 days |
-| Users | searchable (email or username), filterable (role) and sortable list, 25 per page; a row opens the user page |
+| Users | searchable (email or username), filterable (role) and sortable list with what each user's agents cost this month and their limit, 25 per page; a row opens the user page |
 | Agents | AI agent totals, replies per day and tools called (30 days), then every agent with its owner, last message, message count, runs and tool calls (30 days), scheduled chat reminders and memory size; a row opens the agent page |
 | Costs | what the agents' model calls use, for the last 7, 30 or 90 days: total cost, calls, tokens in and out, averages per reply, failed calls, response time, charts per day, the agents and models that use the most tokens; then every call on record with filters (agent, model, result), 50 at a time with "Load older" |
 | Accounting | the balance left in large type: money added by hand, less what the recorded model calls cost; a form to add money (with a note), and the newest 100 entries |
 | Agent page (`#/agents/<id>`) | persona (description, instructions), memory, 30-day usage and tool counts, the agent's chat reminders, and its chat with the owner: messages oldest to newest with "Load older", and under each agent message the trace of the run that wrote it (trigger, outcome, duration, every model call with the model and its text, every tool call with arguments and result) |
-| User page (`#/users/<id>`) | profile and sign-up origin, per-user counts, active sessions, push devices, the last 50 security events; actions **Make admin / Remove admin** and **Sign out everywhere** |
+| User page (`#/users/<id>`) | profile and sign-up origin, per-user counts, the **monthly AI limit** (spent this month, change it or go back to the default), active sessions, push devices, the last 50 security events; actions **Make admin / Remove admin** and **Sign out everywhere** |
 | Activity | the `audit_events` log across all accounts, filterable by event, paged with "Load older" |
 | Messaging | push devices by platform, notifications by type, reminders by status |
 | System | `/health` status and round trip for the API the dashboard uses, and the signed-in admin |
@@ -46,6 +46,7 @@ Active-user numbers are approximate because `last_seen_at` is touched at most ho
 | `GET /users?q=&role=&sort=&limit=&offset=` | user list (`sort`: `newest`, `oldest`, `email`, `last_seen`) |
 | `GET /users/:id` | user page data |
 | `PATCH /users/:id` `{ "role": "user" \| "admin" }` | change a role; an admin cannot change their own, so at least one admin always remains |
+| `PUT /users/:id/ai-limit` `{ "limitCents": 500 }` | set the user's monthly AI limit in whole US cents, $0 to $1,000; `null` goes back to the default (`docs/agents.md`, Monthly limit). Allowed for yourself |
 | `POST /users/:id/revoke-sessions` | delete all of a user's sessions (their push devices cascade); not for yourself |
 | `GET /audit-events?event=&before=&limit=` | audit log, newest first; `nextBefore` is the cursor for the next page |
 | `GET /agents/stats` | agent totals, 30-day usage (`runs`, `modelCalls`, `toolCalls`, `toolErrors`, `fallbacks`, `remindersPosted`), tools called, replies per day |
@@ -105,10 +106,10 @@ hand, in cents) less the cost of every row in `agent_model_calls`.
   without a reported cost take off nothing (the page counts them). Note summaries and handwriting are
   not recorded, so not deducted. If a paid model is ever used for them, record those calls too.
 - **A record only.** It does not top up or read the OpenRouter account, and agents keep replying when
-  it reaches zero.
+  it reaches zero (each user's monthly limit is what stops them).
 
 Role changes and revocations are written to `audit_events` as `admin_role_changed` /
-`admin_sessions_revoked` on the affected account. Tests: `siso-backend/test/admin.test.ts`,
+`admin_sessions_revoked` / `admin_ai_limit_changed` on the affected account. Tests: `siso-backend/test/admin.test.ts`,
 `siso-backend/test/admin-agents.test.ts`, `siso-backend/test/admin-costs.test.ts` and
 `siso-backend/test/admin-accounting.test.ts`.
 
@@ -149,7 +150,7 @@ others from the user page.
 ## Deploying
 
 1. `bun --cwd siso-backend db:migrate:remote` (`0014` adds `users.role`, `0018` adds
-   `agent_activity_daily`, `0019` adds `agent_model_calls`), then `bun backend:deploy` (admin routes, run tracing and the
+   `agent_activity_daily`, `0019` adds `agent_model_calls`, `0022` adds the AI limits), then `bun backend:deploy` (admin routes, run tracing and the
    `https://admin.sisodev.com` CORS origin).
 2. The dashboard is the Vercel project `siso-admin`, linked from `siso-admin/` (its own
    `.vercel/`, separate from the client's root link) and served on `https://admin.sisodev.com`

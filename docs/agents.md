@@ -22,9 +22,19 @@ An agent is an AI assistant you create and then chat with like a person. The MVP
 - **The server owns the list.** The apps read `GET /agents/models`, so adding, renaming or removing a model needs a backend deploy but no app update. Only add models that support tool calling, and try them on the real prompt and tools first.
 - **Default.** New agents, and requests from app versions without the picker, get `DEFAULT_AGENT_MODEL`. The migration's column default moved every existing agent to it. Changing the default later does not change agents that already exist.
 - **Removed models.** An id that is no longer in the list falls back to the default when the agent replies, and shows as the default in the app.
-- **Cost.** All of these are paid models, billed to the app's OpenRouter account, and any owner can pick any of them. The only limit is the reply rate limit below; there is no per-user budget. The admin Costs tab shows the spending.
+- **Cost.** All of these are paid models, billed to the app's OpenRouter account, and any owner can pick any of them. Each user has a [monthly limit](#monthly-limit) on what their agents may cost. The admin Costs tab shows the spending.
 - **Rate limits.** OpenRouter limits new accounts per model (20 requests a minute on Gemini Helium in December 2026). A refused call ends in the apology.
 - Note summaries and handwriting still use `openrouter/free`.
+
+## Monthly limit
+
+Each user's agents may cost **$0.50 per calendar month (UTC)** together, unless an admin gives that user another limit (`lib/ai-limits.ts`, `DEFAULT_AI_LIMIT_CENTS`; `0022_user_ai_limits.sql`).
+
+- **Limit.** `users.ai_limit_cents`, `NULL` for the default, `0` turns AI replies off. Admins change it on the user page (`PUT /admin/users/:id/ai-limit`, `docs/admin.md`).
+- **Spending.** `user_ai_spend` has one row per user and month. `recordAgentModelCalls` adds a run's reported cost in the same batch as its call rows. It is separate from `agent_model_calls` so that deleting an agent does not reset it.
+- **At the limit.** `ChatRoom.alarm()` checks before calling the model. Over it, the agent answers with a fixed message that says when the limit resets, and the run's outcome is `limit_reached`. The cost is only known afterwards, so the reply that crosses the limit still goes out and spending can end slightly above it. Reminders already set still arrive (they cost nothing).
+- **Email.** `emailIfAiLimitReached` sends one email per user and month (`limit_email_at`), straight after the reply that reached the limit. Changing the limit to more than was spent lets it be sent again at the new limit. A failed send is retried on the next message. Unverified addresses, and users whose limit is $0, are never emailed; they only see the message in the chat.
+- Note summaries and handwriting use free models and do not count.
 
 ## API (`/api/v1/agents`, signed in)
 
@@ -55,7 +65,7 @@ Deleting an account also deletes the agents it owns (`DELETE /auth/me`).
 ## Deploying
 
 1. `bun --cwd siso-backend db:migrate:remote` (`0015_agents.sql` adds `users.is_agent` and `agents`; `0016_chat_reminders.sql` adds the chat reminder columns and `users.timezone`). Always before the Worker: the new code reads those columns.
-   `0017_agent_memory.sql` adds `agents.memory_md`; `0021_agent_model.sql` adds `agents.model`.
+   `0017_agent_memory.sql` adds `agents.memory_md`; `0021_agent_model.sql` adds `agents.model`; `0022_user_ai_limits.sql` adds `users.ai_limit_cents` and `user_ai_spend`.
 2. `bun backend:deploy`. `OPENROUTER_API_KEY` must be set (it already powers note summaries).
 3. Deploy the web client and publish an OTA update (no native modules were added).
 
@@ -67,7 +77,7 @@ Status of the core elements of an agent system, checked against the current code
 - [x] **Tool and action interface.** Four reminder tools and two memory tools with JSON schemas (`AGENT_TOOLS`), argument parsing and validation on the server, at most 5 tool calls per response, and errors returned to the model as results instead of thrown. No sandboxing is needed yet: the tools only touch the owner's own reminder rows.
 - [ ] **Context and state management.** Partial: persona, the owner's local time and time zone, and up to 10 upcoming reminders are loaded per reply, and history is truncated to the last 20 messages. Missing: summarization, a working scratchpad and task state.
 - [x] **Memory layer.** Short-term: chat history in each ChatRoom Durable Object's `messages` table. Long-term: per-agent `memory_md` written by the `add_memory` / `remove_memory` tools and editable by the owner (see [Memory](#memory-memory_md)). Missing: memory shared across agents and retrieval beyond injecting the whole (capped) note.
-- [x] **Guardrails and permissions.** Ownership checks, input validation, reply token and character caps, per-owner rate limits, sign-in disabled for agent accounts. Tools act only for the room's owner and agent (never from model arguments), reuse the reminder validation and the 50-reminder cap, and the reminder list and memory in the prompt are fenced as data. Missing: a cost budget and human approval gates.
+- [x] **Guardrails and permissions.** Ownership checks, input validation, reply token and character caps, per-owner rate limits, sign-in disabled for agent accounts. Tools act only for the room's owner and agent (never from model arguments), reuse the reminder validation and the 50-reminder cap, and the reminder list and memory in the prompt are fenced as data. Each owner has a monthly cost limit. Missing: human approval gates.
 - [x] **Observability and tracing.** Every run is traced (trigger, outcome, duration, each model call with the routed model, timing and text, each tool call with arguments, result and timing) and shown in the admin dashboard's Agents tab (and summarised for the owner in the chat's details page), with daily counters per agent and per tool. Token usage and cost are recorded per model request (see [Model call costs](#model-call-costs-admin)). Failures also log structured `console.error` events.
 - [ ] **Evaluation and replay.** Partial: `test/agents.test.ts`, `test/chat-reminders.test.ts` and `test/agent-memory.test.ts` cover the API, the reply flow and scripted tool calls (reminders, memory, bad arguments, the 3-call cap, prompt fencing). Missing: scored scenario suites against real models and replay of saved conversations.
 
@@ -115,7 +125,7 @@ Each agent keeps a short note of durable facts about its owner across chats ("Pr
 
 Every agent run is recorded for the admin dashboard (`docs/admin.md`, Agents tab; `lib/agent-trace.ts`).
 
-- **What a run is.** One reply (`trigger: "reply"`, from `ChatRoom.alarm()`) or one reminder delivery (`trigger: "reminder"`, from `postAgentMessage`). Its `outcome` is `ok`, `fallback` (the model failed or returned nothing, so the apology was sent), `rate_limited`, `not_configured` (no `OPENROUTER_API_KEY`) or `error`.
+- **What a run is.** One reply (`trigger: "reply"`, from `ChatRoom.alarm()`) or one reminder delivery (`trigger: "reminder"`, from `postAgentMessage`). Its `outcome` is `ok`, `fallback` (the model failed or returned nothing, so the apology was sent), `rate_limited`, `limit_reached` (the owner's [monthly limit](#monthly-limit)), `not_configured` (no `OPENROUTER_API_KEY`) or `error`.
 - **Steps.** `runAgentTurn` returns every step: `model` (routed model, ms, ok/error, the text it wrote, the tools it asked for) and `tool` (name, parsed arguments, the result returned to the model, ok, ms). Reminder runs have one `reminder` step. Text is cut at 600 characters and each argument or result at 2000 characters of JSON.
 - **Where it lives.** In the chat's own `ChatRoom` Durable Object SQLite (`agent_runs`, the newest 300 per chat), linked to the messages by `answered_seq` and `reply_seq`, so it costs no D1 writes and goes when the chat is deleted. `getAgentThread` returns a page of messages with their runs; steps go over RPC as JSON text (`stepsJson`) and the admin route parses them.
 - **Counters.** Each run also adds to `agent_activity_daily` in D1 (`run`, `model_call`, `tool_call`, `tool:<name>`, `tool_error`, `fallback`, `reminder_posted`), written in the background with one upsert batch, pruned after 90 days and deleted with the agent.

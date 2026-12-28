@@ -47,7 +47,14 @@ export type AgentTraceStep =
   | { kind: "reminder"; reminderId: string; title: string };
 
 export type AgentRunTrigger = "reply" | "reminder";
-export type AgentRunOutcome = "ok" | "fallback" | "rate_limited" | "not_configured" | "error";
+export type AgentRunOutcome = 
+  | "ok"
+  | "fallback"
+  | "rate_limited"
+  /** The owner has used up their monthly AI limit (lib/ai-limits.ts). */
+  | "limit_reached"
+  | "not_configured"
+  | "error";
 
 export type AgentRun = {
   id: string;

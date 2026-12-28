@@ -3,6 +3,7 @@
  * (docs/admin.md). Every request made for an agent's reply, retries included, is one row in D1
  * `agent_model_calls`: IDs, tokens, cost and how it ended, never any text.
  */
+import { aiMonth } from "./ai-limits.ts";
 import type { ModelAttempt } from "./openrouter.ts";
 
 /** Rows older than this are deleted by the hourly scheduled run. */
@@ -12,7 +13,8 @@ export const MODEL_CALL_RETENTION_DAYS = 365;
 export type AgentModelCall = ModelAttempt & { callIndex: number };
 
 /**
- * Saves the requests of one run in a single batch. Best-effort: never throws.
+ * Saves the requests of one run in a single batch, and adds their cost to what the owner has spent
+ * this month (lib/ai-limits.ts). Best-effort: never throws.
  *
  * The owner and chat are looked up as the rows are written, so a reply that finishes after its
  * agent was deleted does not store a link to them again.
@@ -25,9 +27,10 @@ export async function recordAgentModelCalls(
   if (calls.length === 0) {
     return;
   }
+  const cost = calls.reduce((sum, call) => sum + (call.usage.cost ?? 0), 0);
   try {
-    await db.batch(
-      calls.map((call) =>
+    await db.batch([
+      ...calls.map((call) =>
         db
           .prepare(
             `INSERT INTO agent_model_calls
@@ -64,8 +67,19 @@ export async function recordAgentModelCalls(
             call.usage.reasoningTokens,
             call.usage.cost
           )
-      )
-    );
+      ),
+      ...(cost > 0
+        ? [
+            db
+              .prepare(
+                `INSERT INTO user_ai_spend (user_id, month, cost)
+                 SELECT owner_id, ?2, ?3 FROM agents WHERE user_id = ?1
+                 ON CONFLICT (user_id, month) DO UPDATE SET cost = cost + excluded.cost`
+              )
+              .bind(run.agentUserId, aiMonth(new Date(calls[0].startedAt)), cost),
+          ]
+        : []),
+    ]);
   } catch (error) {
     console.error(
       JSON.stringify({

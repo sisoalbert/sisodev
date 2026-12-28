@@ -1,4 +1,10 @@
 import { Hono } from "hono";
+import {
+  DEFAULT_AI_LIMIT_CENTS,
+  MAX_AI_LIMIT_CENTS,
+  setAiLimit,
+  toAiUsage,
+} from "../lib/ai-limits.ts";
 import { detectPlatform, recordAuditEvent, requestOrigin } from "../lib/audit.ts";
 import { avatarUrl } from "../lib/avatars.ts";
 import { hasPasswordHash } from "../lib/crypto.ts";
@@ -55,11 +61,16 @@ type AdminUserRow = {
   last_seen_at: string | null;
   google_linked: number;
   note_count: number;
+  is_agent: number;
+  ai_limit_cents: number | null;
+  ai_spent: number;
 };
 
 const ADMIN_USER_COLUMNS = `
   u.id, u.email, u.username, u.role, u.password_hash, u.avatar_key, u.email_verified,
-  u.created_at, u.signup_country, u.signup_city, u.signup_platform, u.signup_network,
+  u.created_at, u.signup_country, u.signup_city, u.signup_platform, u.signup_network, u.is_agent, u.ai_limit_cents,
+  COALESCE((SELECT m.cost FROM user_ai_spend m
+             WHERE m.user_id = u.id AND m.month = strftime('%Y-%m', 'now')), 0) AS ai_spent,
   (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at,
   EXISTS (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id) AS google_linked,
   (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id) AS note_count`;
@@ -77,6 +88,8 @@ function toAdminUser(row: AdminUserRow, assetsBaseUrl: string) {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     noteCount: row.note_count,
+    /** AI agent spending this month (UTC) and the limit on it; null for an agent's own account. */
+    ai: row.is_agent === 1 ? null : { ...toAiUsage(row), defaultLimitCents: DEFAULT_AI_LIMIT_CENTS },
     signup: {
       country: row.signup_country,
       city: row.signup_city,
@@ -461,6 +474,38 @@ adminRoutes.patch("/users/:id", requireCsrfForCookieAuth, async (c) => {
   }
 
   return c.json({ id, role }, 200);
+});
+
+/**
+ * Sets how much a user's AI agents may cost per month, in whole US cents; null goes back to the
+ * default. Admins can change their own.
+ */
+adminRoutes.put("/users/:id/ai-limit", requireCsrfForCookieAuth, async (c) => {
+  const id = c.req.param("id");
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const limitCents = (parsed.data as { limitCents?: unknown } | null)?.limitCents;
+  if (
+    limitCents !== null &&
+    (typeof limitCents !== "number" ||
+      !Number.isSafeInteger(limitCents) ||
+      limitCents < 0 ||
+      limitCents > MAX_AI_LIMIT_CENTS)
+  ) {
+    return c.json({ error: `The limit must be from $0 to $${MAX_AI_LIMIT_CENTS / 100}` }, 400);
+  }
+  const usage = await setAiLimit(c.env.DB, id, limitCents, new Date());
+  if (!usage) {
+    return c.json({ error: "User not found" }, 404);
+  }
+  await recordAuditEvent(c.env.DB, {
+    event: "admin_ai_limit_changed",
+    userId: id,
+    origin: requestOrigin(c.req.raw),
+  });
+  return c.json({ ai: { ...usage, defaultLimitCents: DEFAULT_AI_LIMIT_CENTS } }, 200);
 });
 
 /** Signs a user out everywhere (their push devices go with their sessions). */

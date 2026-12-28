@@ -14,6 +14,7 @@ import {
   stampOwnerMessage,
   stripMessageStamp,
 } from "../lib/agents.ts";
+import { aiLimitResetDay, emailIfAiLimitReached, isOverAiLimit } from "../lib/ai-limits.ts";
 import {
   type ChatMessage,
   type ConversationSnapshot,
@@ -51,6 +52,9 @@ const AGENT_RUN_LIMIT = 300;
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
 const AGENT_RATE_LIMITED_REPLY =
   "You're sending a lot of messages. Give me a few minutes and try again.";
+
+const agentLimitReply = (now: Date) =>
+  `You've reached your AI limit for this month, so I can't reply for now. It resets on ${aiLimitResetDay(now)}.`;
 
 type RoomSocketAttachment = {
   userId: string;
@@ -467,6 +471,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     // Collected here, not returned, so requests already made are recorded even if the run throws.
     const modelCalls: AgentModelCall[] = [];
     let agentId: string | null = null;
+    let ownerId: string | null = null;
     let replySeq: number | null = null;
     try {
       agentId = await this.getAgentUserId(meta);
@@ -474,6 +479,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       if (!agentId || !persona) {
         return;
       }
+      ownerId = persona.ownerId;
 
       // The agent "reads" what it is about to answer, which shows as read ticks to its owner.
       await this.markRead({ userId: agentId, readSeq: pending.after_seq });
@@ -487,6 +493,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
       if (!rate.allowed) {
         run.outcome = "rate_limited";
         const sent = await this.sendMessage({ senderId: agentId, text: AGENT_RATE_LIMITED_REPLY });
+        replySeq = sent.ok ? sent.message.seq : null;
+        return;
+      }
+
+      if (await isOverAiLimit(this.env.DB, persona.ownerId, startedAt)) {
+        run.outcome = "limit_reached";
+        const sent = await this.sendMessage({ senderId: agentId, text: agentLimitReply(startedAt) });
         replySeq = sent.ok ? sent.message.seq : null;
         return;
       }
@@ -547,15 +560,22 @@ export class ChatRoom extends DurableObject<AppBindings> {
       if (agentId) {
         this.saveAgentRun(agentId, { ...run, replySeq, durationMs: Date.now() - startedAt.getTime() });
         // After the reply is sent, in the background: recording never delays or breaks it.
+        const recorded = recordAgentModelCalls(
+          this.env.DB,
+          { runId: run.id, agentUserId: agentId, conversationId: meta.conversation_id },
+          modelCalls
+        );
         this.ctx.waitUntil(
-          recordAgentModelCalls(
-            this.env.DB,
-            { runId: run.id, agentUserId: agentId, conversationId: meta.conversation_id },
-            modelCalls
-          )
+          ownerId ? this.emailAfter(recorded, ownerId, startedAt) : recorded
         );
       }
     }
+  }
+
+  /** Once this run's cost is saved, tells the owner if it used up their monthly limit. */
+  private async emailAfter(recorded: Promise<void>, ownerId: string, now: Date): Promise<void> {
+    await recorded;
+    await emailIfAiLimitReached(this.env, ownerId, now);
   }
 
   /**
