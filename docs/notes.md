@@ -31,6 +31,7 @@ interface CanvasNoteV2 {
   pages: Array<{
     id: string;
     text: string;                    // keyboard text layer, ≤ 10,000 characters
+    continues?: true;                // the text carries on from the page before (automatic page)
     strokes: Array<{
       id: string;
       tool: 'pen' | 'fountain' | 'pencil' | 'highlighter';
@@ -43,7 +44,12 @@ interface CanvasNoteV2 {
 }
 ```
 
-- **Page units, not pixels.** A page is 1000 units wide and at least 1414 tall (A4). Each client scales by `pixelWidth / 1000`, including the text layer's font size and padding, so ink stays where it was drawn relative to the text on every screen. A page grows taller when its text or ink runs past the bottom.
+- **Page units, not pixels.** A page is 1000 units wide and at least 1414 tall (A4). Each client scales by `pixelWidth / 1000`, including the text layer's font size and padding, so ink stays where it was drawn relative to the text on every screen. A page grows taller only for what cannot move to the next one (see Page flow).
+- **Page flow** (`lib/page-flow.ts`, pure functions; `hooks/use-page-flow.ts` runs them). While typing, pasting or adding a photo, whole paragraphs and list items that run past the bottom move to the next page, and the caret goes with them. They go into the next page only if it has `continues`; otherwise a new `continues` page is inserted, so text never spills into a page the user made. Ink stays where it is.
+  - The device that edits decides the breaks and they are saved. Opening a note never moves text: a device that wraps slightly differently lets the page stretch. Pages already more than 3 lines too long are left alone; `⋮` → Fit text to pages splits them, and also closes gaps left by deleted text.
+  - A pass reads the page's real height before moving anything and moves a little too little rather than too much, then measures again. Text moves are part of the typing's undo step. Undo and redo never trigger a pass.
+  - Backspace at the start of a continued page joins it to the page above (web and Android; the iOS editor does not report that key, so use Fit text to pages there). Continued pages left empty are dropped when entering reading mode or going back.
+  - Limits: a single paragraph longer than a page stretches it, and a numbered list that crosses a page starts again at 1 in the editor.
 - **Encoded points** (`lib/ink-encoding.ts`). x and y are whole page units and pressure 0–100. The first point is absolute; every later one is the difference from the one before. Each number is written as a base64 VLQ (the source-map scheme), so a point usually takes 3 characters (about 14 in `canvas_v1`). Points closer than 1.5 units are dropped.
 - **Pens** (`lib/ink-render.ts`). Each stroke is drawn as a filled outline from [`perfect-freehand`](https://github.com/steveruizok/perfect-freehand), so pressure changes the width. Fountain pens thin and taper the most. Fingers and mice report no pressure, so for them the fountain pen uses drawing speed instead. Pencil is drawn at 82% opacity, the highlighter at 38% and under all other ink. Snapped `shape` strokes are drawn as an even line through their points, which keeps corners sharp.
 - **Limits:** 100 pages, 5,000 strokes per page, 5,000 points per stroke, 250,000 characters of JSON in all. The client shows "Too large to save" rather than sending a note over the limit.
@@ -73,7 +79,7 @@ Limits: request body 1 MiB (`413` above that), title 120 characters, content 250
 
 - **Tab**: `src/app/(tabs)/notes.tsx`, registered in `components/app-tabs.tsx` and `app-tabs.web.tsx`. Pull to refresh, empty/error states, "+" creates a note and opens it.
 - **Editor**: `src/app/note/[id].tsx`, in the signed-in `<Stack.Protected>` group, composed from `src/components/notes/`:
-  - `note-header.tsx`: back, inline title, save state, and Reading mode, which locks text and ink, hides the tools and shows a "Return to edit mode" pill. It also has the `+` Insert menu (Add page at the default position, Add paper on top or at bottom, the default Top/Bottom toggle), the Page sorter, and `⋮` (Summarise with AI, two-tap Delete).
+  - `note-header.tsx`: back, inline title, save state, and Reading mode, which locks text and ink, hides the tools and shows a "Return to edit mode" pill. It also has the `+` Insert menu (Add page at the default position, Add paper on top or at bottom, the default Top/Bottom toggle), the Page sorter, and `⋮` (Summarise with AI, Share as text, Fit text to pages, two-tap Delete).
   - `note-page-list.tsx`: the grey workspace that stacks every page vertically with "Add paper on top" above page 1 and "Add paper at bottom" below the last; the page nearest the middle of the screen is the active page.
   - `note-page-card.tsx`: one white A4 sheet: the text layer (a multiline `TextInput`, editable with the Keyboard tool), the ink layer on top, and an `n/N` counter.
   - `note-side-toolbar.tsx`: the tool palette, a 48 px column on the right on wide screens and a sideways-scrolling bar under the header on phones. Tools: Keyboard (focuses the active page's text), Pen, Highlighter, Eraser and Lasso, then three quick colours for the current pen, then Undo/Redo. Tapping the selected Pen, Highlighter or Eraser again (or long-pressing it) opens its settings.

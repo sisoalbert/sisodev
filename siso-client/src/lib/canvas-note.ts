@@ -137,6 +137,8 @@ export interface NotePage {
   markdown: string;
   /** Pen ink layer, drawn on top of the text. */
   strokes: Stroke[];
+  /** The text runs on from the page before (see `page-flow.ts`). Never set on the first page. */
+  continues?: true;
 }
 
 /** A sketch block: strokes in the block's own box (1000 wide, `height` tall), in page units. */
@@ -241,8 +243,9 @@ function sanitizeDoc(value: unknown): CanvasNotePayload | null {
     if (typeof raw !== 'object' || raw === null) {
       continue;
     }
-    const { id, text, markdown, strokes } = raw as Record<string, unknown>;
+    const { id, text, markdown, strokes, continues } = raw as Record<string, unknown>;
     pages.push({
+      ...(continues === true && pages.length > 0 ? { continues } : null),
       id: typeof id === 'string' && id !== '' ? id : newId(),
       // Pages saved by an app without rich text only have the plain `text`; its characters
       // are escaped so none of them turns into formatting.
@@ -371,12 +374,13 @@ export function serializeDoc(doc: CanvasNotePayload): string {
   return JSON.stringify({
     version: 2,
     insertDefault: doc.insertDefault,
-    pages: doc.pages.map((page) => ({
+    pages: doc.pages.map((page, index) => ({
       id: page.id,
       markdown: page.markdown,
       // The plain words of the page, for the list preview and apps that predate rich text.
       text: markdownToPlainText(page.markdown).slice(0, MAX_PAGE_TEXT_LENGTH),
       strokes: page.strokes.map(serializeStroke),
+      ...(page.continues && index > 0 ? { continues: true } : null),
     })),
     inks,
     assets,
@@ -385,10 +389,13 @@ export function serializeDoc(doc: CanvasNotePayload): string {
 
 /** All typed text, page by page, without formatting markers: what the AI summary reads. */
 export function docPlainText(doc: CanvasNotePayload): string {
-  return doc.pages
-    .map((page) => markdownToPlainText(page.markdown))
-    .filter((text) => text !== '')
-    .join('\n\n');
+  return doc.pages.reduce((all, page) => {
+    const text = markdownToPlainText(page.markdown);
+    if (text === '' || all === '') {
+      return all + text;
+    }
+    return `${all}${page.continues ? '\n' : '\n\n'}${text}`;
+  }, '');
 }
 
 export function docHasInk(doc: CanvasNotePayload): boolean {
@@ -437,11 +444,29 @@ export function addPage(
   };
 }
 
+/** The page at `index` no longer follows the page it continued, so it stands on its own. */
+function detachPage(pages: NotePage[], index: number): void {
+  const page = pages[index];
+  if (page?.continues) {
+    const { continues: _, ...own } = page;
+    pages[index] = own;
+  }
+}
+
 export function removePage(doc: CanvasNotePayload, pageId: string): CanvasNotePayload {
   if (doc.pages.length <= 1) {
     return doc;
   }
-  return { ...doc, pages: doc.pages.filter((page) => page.id !== pageId) };
+  const index = doc.pages.findIndex((page) => page.id === pageId);
+  if (index < 0) {
+    return doc;
+  }
+  const pages = doc.pages.filter((page) => page.id !== pageId);
+  // Text after a removed middle page still continues the page before it.
+  if (!doc.pages[index].continues) {
+    detachPage(pages, index);
+  }
+  return { ...doc, pages };
 }
 
 export function movePage(doc: CanvasNotePayload, pageId: string, offset: number): CanvasNotePayload {
@@ -452,7 +477,10 @@ export function movePage(doc: CanvasNotePayload, pageId: string, offset: number)
   }
   const pages = [...doc.pages];
   const [page] = pages.splice(from, 1);
+  detachPage(pages, from);
   pages.splice(to, 0, page);
+  detachPage(pages, to);
+  detachPage(pages, to + 1);
   return { ...doc, pages };
 }
 
@@ -474,10 +502,8 @@ function updatePage(
 }
 
 export function setPageMarkdown(doc: CanvasNotePayload, pageId: string, markdown: string): CanvasNotePayload {
-  return updatePage(doc, pageId, (page) => ({
-    ...page,
-    markdown: markdown.slice(0, MAX_PAGE_MARKDOWN_LENGTH),
-  }));
+  const next = markdown.slice(0, MAX_PAGE_MARKDOWN_LENGTH);
+  return updatePage(doc, pageId, (page) => (page.markdown === next ? page : { ...page, markdown: next }));
 }
 
 /**

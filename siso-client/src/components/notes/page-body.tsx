@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { type ComponentRef, useEffect, useMemo, useRef } from 'react';
 import { View } from 'react-native';
 
 import type { Brush, EraserSettings, SketchTool } from '@/components/note-sketch-pad';
@@ -12,8 +12,15 @@ import { ImageBlock, type ImageActions } from '@/components/notes/image-block';
 import { ReadOnlyText } from '@/components/notes/read-only-text';
 import { SketchBlock, type SketchActions } from '@/components/notes/sketch-block';
 import type { NoteEngine } from '@/hooks/use-note-engine';
-import type { InkBlock, NotePage } from '@/lib/canvas-note';
+import {
+  type InkBlock,
+  type NotePage,
+  PAGE_HEIGHT,
+  PAGE_PADDING,
+  TEXT_FONT_SIZE,
+} from '@/lib/canvas-note';
 import type { AssetRef } from '@/lib/note-assets';
+import type { TailEditor } from '@/lib/page-flow';
 import { joinSegments, type Segment, splitSegments } from '@/lib/sketch-blocks';
 
 /**
@@ -48,9 +55,19 @@ export type PageEditorHandle = Pick<
   | 'applyLink'
   | 'editLink'
   | 'unlink'
+  | 'insertText'
 > & {
   /** Which text segment (0-based, among the text segments) was typed in last. */
   focusedTextIndex: () => number;
+  /** The page's last text editor, whose end is what runs onto the next page. */
+  tail: () => TailEditor | null;
+  setTail: (markdown: string, onLate?: (text: string) => void) => void;
+  /** Measures how far the page's text runs past the bottom right now, in page units. */
+  measureOverflow: (done: (units: number) => void) => void;
+  /** The caret, when one of the page's editors has the focus. */
+  caret: () => { textIndex: number; offset: number } | null;
+  /** Puts the caret in text segment `textIndex` at `offset`. */
+  focusTextAt: (textIndex: number, offset: number) => void;
 };
 
 type Props = {
@@ -78,6 +95,7 @@ type Props = {
   onFormatState: (pageId: string, state: StyleState) => void;
   onEditorReady: (pageId: string, handle: PageEditorHandle | null) => void;
   onActivate: () => void;
+  onBackspaceAtStart: (pageId: string) => boolean;
   onPanScroll?: (phase: PanScrollPhase, dy: number) => void;
 };
 
@@ -110,9 +128,15 @@ export function PageBody({
   onFormatState,
   onEditorReady,
   onActivate,
+  onBackspaceAtStart,
   onPanScroll,
 }: Props) {
   const segments = useMemo(() => splitSegments(page.markdown), [page.markdown]);
+  const column = useRef<ComponentRef<typeof View>>(null);
+  const scale = useRef(1);
+  useEffect(() => {
+    scale.current = fontSize / TEXT_FONT_SIZE;
+  }, [fontSize]);
   const latest = useRef(page.markdown);
   useEffect(() => {
     latest.current = page.markdown;
@@ -125,6 +149,7 @@ export function PageBody({
   const handle = useMemo<PageEditorHandle>(() => {
     const current = () =>
       editors.current.get(focused.current) ?? editors.current.get(textKeys(splitSegments(latest.current))[0]);
+    const last = () => editors.current.get(textKeys(splitSegments(latest.current)).at(-1) ?? '');
     return {
       focus: () => current()?.focus(),
       toggleBold: () => current()?.toggleBold(),
@@ -138,6 +163,32 @@ export function PageBody({
       applyLink: async (link) => current()?.applyLink(link),
       editLink: async (oldUrl, newUrl) => current()?.editLink(oldUrl, newUrl),
       unlink: async (oldUrl) => current()?.unlink(oldUrl),
+      insertText: (text) => current()?.insertText(text),
+      tail: () => last()?.content() ?? null,
+      setTail: (markdown, onLate) => last()?.setContent(markdown, onLate),
+      measureOverflow: (done) =>
+        column.current?.measure((_x, _y, _width, height) =>
+          done(Math.max(0, height / scale.current - (PAGE_HEIGHT - PAGE_PADDING * 2)))
+        ),
+      caret: () => {
+        const keys = textKeys(splitSegments(latest.current));
+        for (const [textIndex, key] of keys.entries()) {
+          const offset = editors.current.get(key)?.content().caret ?? null;
+          if (offset !== null) {
+            return { textIndex, offset };
+          }
+        }
+        return null;
+      },
+      focusTextAt: (textIndex, offset) => {
+        const key = textKeys(splitSegments(latest.current))[textIndex];
+        const editor = editors.current.get(key);
+        if (editor) {
+          focused.current = key;
+          editor.focus();
+          editor.setSelection(offset, offset);
+        }
+      },
       focusedTextIndex: () => {
         const index = textKeys(splitSegments(latest.current)).indexOf(focused.current);
         return index < 0 ? 0 : index;
@@ -173,7 +224,7 @@ export function PageBody({
   const textIndexes = segments.map((_, i) => segments.slice(0, i).filter((s) => s.kind === 'text').length);
 
   return (
-    <View style={{ flexGrow: 1 }}>
+    <View ref={column} collapsable={false} style={{ flexGrow: 1 }}>
       {segments.map((segment, i) => {
         if (segment.kind === 'image') {
           const asset = assets[segment.id];
@@ -237,6 +288,7 @@ export function PageBody({
                 focused.current = key;
                 onActivate();
               }}
+              onBackspaceAtStart={index === 0 ? () => onBackspaceAtStart(pageId) : undefined}
               onReady={(editor) => {
                 if (editor) {
                   editors.current.set(key, editor);

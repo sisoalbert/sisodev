@@ -24,6 +24,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { NoteEngine } from '@/hooks/use-note-engine';
 import type { InkBlock, InkEdit, NotePage, PageInsertPosition } from '@/lib/canvas-note';
 import type { AssetRef } from '@/lib/note-assets';
+import type { CaretTarget } from '@/lib/page-flow';
 
 export const WORKSPACE_LIGHT = '#E6E7E9';
 export const WORKSPACE_DARK = '#1C1D20';
@@ -36,6 +37,8 @@ export type NotePageListHandle = {
   /** Scrolls a page into view, now or as soon as it has been laid out. */
   scrollToPage: (pageId: string) => void;
   focusPageText: (pageId: string) => void;
+  /** Puts the caret in a page's text and brings that page into view if it is not. */
+  focusTextAt: (caret: CaretTarget) => void;
   /** Applies a formatting button to the page's selection. */
   formatPage: (pageId: string, action: FormatAction) => void;
   /** A page's editor handle (text selection and link actions), if it is mounted. */
@@ -67,6 +70,9 @@ type Props = {
   onMarkdownChange: (pageId: string, markdown: string) => void;
   /** The formatting at the caret of a page's editor, for the format bar. */
   onFormatState: (pageId: string, state: StyleState) => void;
+  /** See `NotePageCard`. */
+  onOverflow: (pageId: string, units: number) => void;
+  onBackspaceAtStart: (pageId: string) => boolean;
   onInkEdit: (pageId: string, edit: InkEdit) => void;
   onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
 };
@@ -96,6 +102,8 @@ export function NotePageList({
   onActivePageChange,
   onMarkdownChange,
   onFormatState,
+  onOverflow,
+  onBackspaceAtStart,
   onInkEdit,
   onSelect,
 }: Props) {
@@ -104,6 +112,7 @@ export function NotePageList({
   const layouts = useRef(new Map<string, { y: number; height: number }>());
   const editors = useRef(new Map<string, PageEditorHandle>());
   const pendingScroll = useRef<string | null>(null);
+  const pendingReveal = useRef<CaretTarget | null>(null);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
   const scrollY = useRef(0);
@@ -158,7 +167,31 @@ export function NotePageList({
     scrollRef.current?.scrollTo({ y: Math.max(0, centered), animated: true });
   };
 
+  /** Scrolls just enough to see the edge of the page the caret went to (its top, or its bottom). */
+  const reveal = (caret: CaretTarget) => {
+    const layout = layouts.current.get(caret.pageId);
+    if (!layout) {
+      pendingReveal.current = caret;
+      return;
+    }
+    pendingReveal.current = null;
+    const view = viewportHeight.current;
+    // Text arrives at the top of the next page, or goes back to the bottom of the previous one.
+    const forward = layout.y + layout.height / 2 > scrollY.current + view / 2;
+    const edge = forward ? layout.y : layout.y + layout.height;
+    const visible = forward
+      ? edge > scrollY.current && edge < scrollY.current + view * 0.6
+      : edge > scrollY.current + view * 0.3 && edge < scrollY.current + view;
+    if (!visible) {
+      scrollRef.current?.scrollTo({ y: Math.max(0, edge - view * (forward ? 0.35 : 0.6)), animated: true });
+    }
+  };
+
   useImperativeHandle(ref, () => ({
+    focusTextAt: (caret) => {
+      editors.current.get(caret.pageId)?.focusTextAt(caret.textIndex, caret.offset);
+      reveal(caret);
+    },
     scrollToPage: scrollTo,
     focusPageText: (pageId) => editors.current.get(pageId)?.focus(),
     focusedTextIndex: (pageId) => editors.current.get(pageId)?.focusedTextIndex() ?? 0,
@@ -278,6 +311,8 @@ export function NotePageList({
               onEditorReady={registerEditor}
               onFormatState={onFormatState}
               onMarkdownChange={onMarkdownChange}
+              onOverflow={onOverflow}
+              onBackspaceAtStart={onBackspaceAtStart}
               onInkEdit={onInkEdit}
               onSelect={onSelect}
               onPanScroll={drawing ? panScroll : undefined}
@@ -287,6 +322,9 @@ export function NotePageList({
                 layouts.current.set(pageId, { y, height });
                 if (pendingScroll.current === pageId) {
                   scrollTo(pageId);
+                }
+                if (pendingReveal.current?.pageId === pageId) {
+                  reveal(pendingReveal.current);
                 }
               }}
             />

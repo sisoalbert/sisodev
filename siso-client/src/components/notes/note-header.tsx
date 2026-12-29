@@ -28,6 +28,8 @@ type Props = {
   /** False while the note has no typed text (drawings are not shared). */
   canShare: boolean;
   onShare: () => void;
+  /** Splits pages that are too long and closes gaps between continued ones. */
+  onFitPages: () => void;
   isDeleting: boolean;
   onDelete: () => void;
   onBack: () => void;
@@ -35,7 +37,7 @@ type Props = {
 
 /**
  * The note's top bar: back, inline title, then Reading mode, Page sorter and the overflow menu
- * (Summarise, Share, Delete). Insert (+) lives in the editor toolbar.
+ * (Summarise, Share, Fit text to pages, Delete). Insert (+) lives in the editor toolbar.
  */
 export function NoteHeader(props: Props) {
   const theme = useTheme();
@@ -141,6 +143,15 @@ export function NoteHeader(props: Props) {
           disabled={!props.canShare}
           onPress={() => {
             props.onShare();
+            closeMenu();
+          }}
+        />
+        <MenuItem
+          icon="pages"
+          label="Fit text to pages"
+          disabled={!props.canShare}
+          onPress={() => {
+            props.onFitPages();
             closeMenu();
           }}
         />

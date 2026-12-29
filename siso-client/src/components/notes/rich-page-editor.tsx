@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import {
   EnrichedMarkdownTextInput,
@@ -10,6 +10,7 @@ import {
 import { WebNoOutlineStyle } from '@/constants/theme';
 import { markdownLink, replaceLinkDestination, unlinkInMarkdown } from '@/lib/links';
 import { markdownToPlainText } from '@/lib/markdown-text';
+import type { TailEditor } from '@/lib/page-flow';
 import { installModifierLinkClick } from '@/lib/web-link-click';
 
 /**
@@ -32,10 +33,23 @@ export type PageEditorInstance = EnrichedMarkdownTextInputInstance & {
   editLink: (oldUrl: string, newUrl: string) => Promise<void>;
   /** Removes the link at the caret, keeping its text. */
   unlink: (oldUrl: string) => Promise<void>;
+  /** The editor's content right now, and the caret if it has the focus. */
+  content: () => TailEditor;
+  /**
+   * Replaces the text after its last lines moved to another page, keeping the caret. When the
+   * caret moved with them, `onLate` gets letters that were typed here before it arrived there.
+   */
+  setContent: (markdown: string, onLate?: (text: string) => void) => void;
 };
 export type { StyleState };
 
 const LINK_COLOR = '#2563EB';
+/** How long letters can still arrive from the old text after `setContent`. */
+const LATE_INPUT_MS = 250;
+/** Android reports a Backspace that just emptied the text as one at the start of it. */
+const BACKSPACE_AFTER_EDIT_MS = 80;
+
+const withoutIndents = (markdown: string) => markdownToPlainText(markdown).replace(/^[ \t]+/gm, '');
 
 type Props = {
   markdown: string;
@@ -43,6 +57,11 @@ type Props = {
   onChangeMarkdown: (markdown: string) => void;
   onChangeState?: (state: StyleState) => void;
   onFocus?: () => void;
+  /**
+   * Backspace with the caret at the very start (iOS does not report this one). Returns whether it
+   * was handled, so the browser does not also delete a letter where the caret went.
+   */
+  onBackspaceAtStart?: () => boolean;
   editable: boolean;
   placeholder?: string;
   /** Registers the editor so the toolbar can drive it; called with `null` on unmount. */
@@ -76,6 +95,7 @@ export function RichPageEditor({
   onChangeMarkdown,
   onChangeState,
   onFocus,
+  onBackspaceAtStart,
   editable,
   placeholder,
   onReady,
@@ -89,6 +109,11 @@ export function RichPageEditor({
   // The editor reports its text only after edits, so start from the Markdown it was given.
   const plainText = useRef(markdownToPlainText(markdown));
   const selection = useRef({ start: 0, end: 0 });
+  const focused = useRef(false);
+  const textChangedAt = useRef(0);
+  /** When the text was last set from outside; the web editor reports that back as an edit. */
+  const importedAt = useRef(0);
+  const replaced = useRef<{ from: string; to: string; at: number; onLate?: (text: string) => void } | null>(null);
   const latestOnChange = useRef(onChangeMarkdown);
   useEffect(() => {
     latestOnChange.current = onChangeMarkdown;
@@ -158,6 +183,24 @@ export function RichPageEditor({
         }
         commit(unlinkInMarkdown(await base.getMarkdown(), oldUrl));
       },
+      content: () => ({
+        markdown: lastSeen.current,
+        text: plainText.current,
+        caret: focused.current ? selection.current.start : null,
+      }),
+      setContent: (next, onLate) => {
+        if (next === lastSeen.current) {
+          return;
+        }
+        const { start, end } = selection.current;
+        replaced.current = { from: lastSeen.current, to: next, at: Date.now(), onLate };
+        lastSeen.current = next;
+        importedAt.current = Date.now();
+        base.setValue(next);
+        if (focused.current && !onLate) {
+          base.setSelection(start, end);
+        }
+      },
     });
     return () => onReady?.(null);
     // Registers once per mount; `onReady` is stable for the life of a page card.
@@ -170,12 +213,65 @@ export function RichPageEditor({
   useEffect(() => {
     if (markdown !== lastSeen.current) {
       lastSeen.current = markdown;
+      importedAt.current = Date.now();
       editor.current?.setValue(markdown);
     }
   }, [markdown]);
 
+  /** Whether this is an echo of text set from outside, or an edit to text it has replaced. */
+  const isLate = (next: string) => {
+    // The same words, spelled the editor's way (its own list indents, say): not an edit.
+    if (
+      Date.now() - importedAt.current < LATE_INPUT_MS &&
+      withoutIndents(next) === withoutIndents(lastSeen.current)
+    ) {
+      return true;
+    }
+    const last = replaced.current;
+    if (!last || Date.now() - last.at > LATE_INPUT_MS) {
+      return false;
+    }
+    const base = [last.from, last.to].find((text) => next.startsWith(text));
+    const stale = next.split('\n').length >= last.from.split('\n').length;
+    if (!stale && !last.onLate) {
+      return false; // The caret stayed here, so this is ordinary typing in the new text.
+    }
+    editor.current?.setValue(last.to);
+    const typed = base === undefined ? '' : next.slice(base.length);
+    if (typed !== '') {
+      last.onLate?.(typed);
+    }
+    return true;
+  };
+
+  const handleBackspace = () => {
+    const { start, end } = selection.current;
+    const atStart = start === 0 && end === 0;
+    return atStart && Date.now() - textChangedAt.current > BACKSPACE_AFTER_EDIT_MS
+      ? (onBackspaceAtStart?.() ?? false)
+      : false;
+  };
+  // The web editor has no `onKeyPress`; it passes DOM handlers on to its element.
+  const keyHandler: object =
+    Platform.OS === 'web'
+      ? {
+          onKeyDown: (event: KeyboardEvent) => {
+            if (event.key === 'Backspace' && !event.nativeEvent.isComposing && handleBackspace()) {
+              event.preventDefault();
+            }
+          },
+        }
+      : {
+          onKeyPress: (event: { nativeEvent: { key: string } }) => {
+            if (event.nativeEvent.key === 'Backspace') {
+              handleBackspace();
+            }
+          },
+        };
+
   return (
     <EnrichedMarkdownTextInput
+      {...keyHandler}
       ref={editor}
       defaultValue={initial}
       editable={editable}
@@ -185,17 +281,27 @@ export function RichPageEditor({
       placeholderTextColor="#9E9E9E"
       markdownStyle={headingStyle(fontSize, color)}
       onChangeMarkdown={(next) => {
+        if (isLate(next)) {
+          return;
+        }
         lastSeen.current = next;
         onChangeMarkdown(next);
       }}
       onChangeText={(text) => {
         plainText.current = text;
+        textChangedAt.current = Date.now();
       }}
       onChangeSelection={(next) => {
         selection.current = next;
       }}
       onChangeState={onChangeState}
-      onFocus={onFocus}
+      onFocus={() => {
+        focused.current = true;
+        onFocus?.();
+      }}
+      onBlur={() => {
+        focused.current = false;
+      }}
       // One plain object: the web editor hands `style` to a DOM node, which cannot take an array,
       // and CSS reads a bare `lineHeight` number as a multiple of the font size, so give it px.
       style={{

@@ -54,6 +54,9 @@ type Props = {
   onMarkdownChange: (pageId: string, markdown: string) => void;
   onInkEdit: (pageId: string, edit: InkEdit) => void;
   onSelect: (pageId: string, ids: ReadonlySet<string> | null) => void;
+  /** How far the text runs past the bottom of an A4 page, in page units (0 when it fits). */
+  onOverflow: (pageId: string, units: number) => void;
+  onBackspaceAtStart: (pageId: string) => boolean;
   onPanScroll?: (phase: PanScrollPhase, dy: number) => void;
   onActivate: (pageId: string) => void;
   onLayout?: (pageId: string, event: LayoutChangeEvent) => void;
@@ -62,7 +65,9 @@ type Props = {
 /**
  * One sheet of paper: the keyboard text layer below, the ink layer on top, and a `n/N` counter.
  * Everything scales with the page width, so text and ink keep their positions on any screen.
- * A page is A4 (1 : 1.414) and grows taller when its text or ink runs past the bottom.
+ * A page is A4 (1 : 1.414). Text typed past the bottom moves to the next page (`use-page-flow.ts`);
+ * the page only grows taller for what cannot move: ink, one very long paragraph, or a note whose
+ * page breaks were made on a device that wraps a little differently.
  */
 export function NotePageCard({
   page,
@@ -87,6 +92,8 @@ export function NotePageCard({
   onMarkdownChange,
   onInkEdit,
   onSelect,
+  onOverflow,
+  onBackspaceAtStart,
   onPanScroll,
   onActivate,
   onLayout,
@@ -116,7 +123,11 @@ export function NotePageCard({
         active && total > 1 && !readMode && styles.activePage,
       ]}>
       <View
-        onLayout={(event) => setContentHeight(event.nativeEvent.layout.height)}
+        onLayout={(event) => {
+          const measured = event.nativeEvent.layout.height;
+          setContentHeight(measured);
+          onOverflow(page.id, Math.max(0, (measured - minTextHeight) / scale));
+        }}
         style={[
           styles.text,
           {
@@ -151,6 +162,7 @@ export function NotePageCard({
           onFormatState={onFormatState}
           onEditorReady={onEditorReady}
           onActivate={() => onActivate(page.id)}
+          onBackspaceAtStart={onBackspaceAtStart}
           onPanScroll={onPanScroll}
         />
       </View>

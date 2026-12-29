@@ -36,6 +36,7 @@ import { useSession } from '@/context/session';
 import { haptic } from '@/lib/haptics';
 import { plainTextToMarkdown } from '@/lib/markdown-text';
 import { useNoteEngine } from '@/hooks/use-note-engine';
+import { usePageFlow } from '@/hooks/use-page-flow';
 import { useTheme } from '@/hooks/use-theme';
 import { summariseNote, transcribeHandwriting } from '@/lib/ai-api';
 import {
@@ -66,6 +67,7 @@ import {
   setInsertDefault,
   setPageMarkdown,
 } from '@/lib/canvas-note';
+import { dropEmptyContinuedPages } from '@/lib/page-flow';
 import { strokesToPngDataUrl } from '@/lib/ink-raster';
 import { openLink } from '@/lib/open-link';
 import { MAX_ASSETS } from '@/lib/note-assets';
@@ -110,7 +112,8 @@ const SAVE_LABEL: Record<SaveState, string> = {
 /** A document state to return to, and the page the change touched (to bring it into view). */
 type HistoryEntry = { doc: CanvasNotePayload; pageId: string | null };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
-type ChangeKind = 'text' | 'edit' | 'setting';
+/** `flow` is text moving to the next page: part of the typing that caused it when undone. */
+type ChangeKind = 'text' | 'edit' | 'flow' | 'setting';
 /** A lasso selection: strokes of a page's own ink, or (with `inkId`) of one of its sketch blocks. */
 type Selection = { pageId: string; inkId?: string; ids: ReadonlySet<string> };
 
@@ -333,7 +336,7 @@ export default function NoteScreen() {
       const folds =
         kind === 'text' && last !== null && last.pageId === pageId && now - last.at < TEXT_UNDO_WINDOW_MS;
       lastTextEdit.current = kind === 'text' && pageId ? { pageId, at: now } : null;
-      if (kind !== 'setting' && !folds) {
+      if (kind !== 'setting' && kind !== 'flow' && !folds) {
         setHistory((h) => ({
           past: [...h.past.slice(-(MAX_HISTORY - 1)), { doc: previous, pageId }],
           future: [],
@@ -345,15 +348,24 @@ export default function NoteScreen() {
     []
   );
 
+  const {
+    onOverflow,
+    onEdited,
+    onBackspaceAtStart,
+    release: releaseFlow,
+    fitAll,
+  } = usePageFlow({ doc, docRef, listRef, change, onCaretPage: setActivePageId });
+
   const restore = useCallback((entry: HistoryEntry) => {
     lastTextEdit.current = null;
+    releaseFlow();
     docRef.current = entry.doc;
     setDoc(entry.doc);
     if (entry.pageId && entry.doc.pages.some((page) => page.id === entry.pageId)) {
       setActivePageId(entry.pageId);
       listRef.current?.scrollToPage(entry.pageId);
     }
-  }, []);
+  }, [releaseFlow]);
 
   const undo = useCallback(() => {
     const entry = history.past[history.past.length - 1];
@@ -416,9 +428,11 @@ export default function NoteScreen() {
   // --- Page edits ---
 
   const handleMarkdownChange = useCallback(
-    (pageId: string, markdown: string) =>
-      change(pageId, (d) => setPageMarkdown(d, pageId, markdown), 'text'),
-    [change]
+    (pageId: string, markdown: string) => {
+      change(pageId, (d) => setPageMarkdown(d, pageId, markdown), 'text');
+      onEdited(pageId);
+    },
+    [change, onEdited]
   );
 
   /** Formatting at the caret of the page being typed on; drives the format bar's highlights. */
@@ -473,8 +487,13 @@ export default function NoteScreen() {
   );
 
   const handleInkEdit = useCallback(
-    (pageId: string, edit: InkEdit) => change(pageId, (d) => applyInkEdit(d, pageId, edit), 'edit'),
-    [change]
+    (pageId: string, edit: InkEdit) => {
+      change(pageId, (d) => applyInkEdit(d, pageId, edit), 'edit');
+      if (edit.markdown !== undefined) {
+        onEdited(pageId);
+      }
+    },
+    [change, onEdited]
   );
 
   const handleSelect = useCallback((pageId: string, ids: ReadonlySet<string> | null) => {
@@ -583,12 +602,13 @@ export default function NoteScreen() {
         return;
       }
       change(pageId, (d) => insertImage(d, pageId, textIndex, picked.asset) ?? d, 'edit');
+      onEdited(pageId);
       haptic('success');
       setActivePageId(pageId);
     } finally {
       setAddingImage(false);
     }
-  }, [activePageId, userId, addingImage, id, change]);
+  }, [activePageId, userId, addingImage, id, change, onEdited]);
 
   /** Insert > Sketch: a new block after the text being typed in, open for drawing. */
   const handleInsertSketch = useCallback(() => {
@@ -706,6 +726,7 @@ export default function NoteScreen() {
           (d) => applyInkEdit(applyBlockInkEdit(d, inkId, { remove }), page.id, { markdown }),
           'edit'
         );
+        onEdited(page.id);
       } else {
         handleInkEdit(page.id, { remove, markdown });
       }
@@ -716,7 +737,7 @@ export default function NoteScreen() {
     } finally {
       setIsConverting(false);
     }
-  }, [session, selectedStrokes, isConverting, handleInkEdit, change]);
+  }, [session, selectedStrokes, isConverting, handleInkEdit, change, onEdited]);
 
   const insertPage = useCallback(
     (position: PageInsertPosition, page: NotePage = createPage()) => {
@@ -791,13 +812,15 @@ export default function NoteScreen() {
   // --- Note actions ---
 
   const handleBack = useCallback(async () => {
+    // Enter on a page's last line starts a new page; do not keep it if nothing was typed there.
+    change(null, dropEmptyContinuedPages, 'setting');
     await flush();
     if (router.canGoBack()) {
       router.back();
     } else {
       router.replace('/notes');
     }
-  }, [flush]);
+  }, [change, flush]);
 
   const handleSummarise = useCallback(async () => {
     if (!session || !id || isSummarising) {
@@ -816,14 +839,16 @@ export default function NoteScreen() {
       });
       // The summary goes on a new first page, so no page's own text is pushed around.
       haptic('success');
-      insertPage('top', createPage(`# Summary\n\n${summary.trim()}`));
+      const page = createPage(`# Summary\n\n${summary.trim()}`);
+      insertPage('top', page);
+      onEdited(page.id);
     } catch (e) {
       haptic('error');
       setNotice(e instanceof Error ? e.message : 'Could not summarise this note');
     } finally {
       setIsSummarising(false);
     }
-  }, [session, id, isSummarising, insertPage]);
+  }, [session, id, isSummarising, insertPage, onEdited]);
 
   const handleShare = useCallback(async () => {
     try {
@@ -885,6 +910,7 @@ export default function NoteScreen() {
         readMode={readMode}
         onToggleReadMode={() => {
           setEditingInk(null);
+          change(null, dropEmptyContinuedPages, 'setting');
           setReadMode((value) => !value);
         }}
         onOpenSorter={() => setSorterOpen(true)}
@@ -893,6 +919,10 @@ export default function NoteScreen() {
         onSummarise={handleSummarise}
         canShare={docPlainText(doc) !== ''}
         onShare={() => void handleShare()}
+        onFitPages={() => {
+          setReadMode(false);
+          fitAll();
+        }}
         isDeleting={isDeleting}
         onDelete={handleDelete}
         onBack={handleBack}
@@ -971,6 +1001,8 @@ export default function NoteScreen() {
                 onActivePageChange={setActivePageId}
                 onMarkdownChange={handleMarkdownChange}
                 onFormatState={handleFormatState}
+                onOverflow={onOverflow}
+                onBackspaceAtStart={onBackspaceAtStart}
                 onInkEdit={handleInkEdit}
                 onSelect={handleSelect}
               />
