@@ -14,6 +14,7 @@ import {
   updateAgentNote,
 } from "./agent-notes.ts";
 import { type AgentTraceStep, cutText, traceToolCall } from "./agent-trace.ts";
+import type { MessageLink } from "./chats.ts";
 import {
   type AgentChatTurn,
   type AgentToolCall,
@@ -58,6 +59,8 @@ export type AgentToolContext = {
   conversationId: string;
   timeZone: string;
   now: Date;
+  /** Notes and reminders saved so far in this turn, by id, filled in by the tools. */
+  links?: Map<string, MessageLink>;
 };
 
 const REMINDER_TIME_PROPERTIES = {
@@ -510,6 +513,10 @@ export async function listAgentReminders(
   return results;
 }
 
+function linkReminder(ctx: AgentToolContext, row: Pick<ReminderRow, "id" | "title">): void {
+  ctx.links?.set(row.id, { type: "reminder", id: row.id, title: row.title });
+}
+
 async function createReminderTool(
   args: Record<string, unknown>,
   ctx: AgentToolContext
@@ -573,6 +580,7 @@ async function createReminderTool(
       ctx.timeZone
     )
     .run();
+  linkReminder(ctx, row);
 
   return {
     ok: true,
@@ -640,6 +648,7 @@ async function updateReminderTool(
   if (!row) {
     return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
   }
+  linkReminder(ctx, row);
   return {
     ok: true,
     message: `Updated reminder "${row.title}": ${describeSchedule(row.remind_at, row.repeat, row.timezone, ctx.now)}.`,
@@ -659,6 +668,7 @@ async function cancelReminderTool(
     .prepare("DELETE FROM reminders WHERE id = ?1 AND user_id = ?2 AND agent_user_id = ?3")
     .bind(existing.id, ctx.ownerId, ctx.agentUserId)
     .run();
+  ctx.links?.delete(existing.id);
   return { ok: true, message: `Cancelled reminder "${existing.title}".` };
 }
 
@@ -671,6 +681,9 @@ async function completeReminderTool(
     return { ok: false, error: "No reminder with that id in this chat. Use list_reminders." };
   }
   const row = await markReminderDone(ctx.db, { id: existing.id, userId: ctx.ownerId }, ctx.now);
+  if (row) {
+    linkReminder(ctx, row);
+  }
   return row
     ? { ok: true, message: `Marked "${row.title}" as done.` }
     : { ok: false, error: `"${existing.title}" repeats and has not been sent yet, so there is nothing to mark as done.` };
@@ -712,6 +725,7 @@ async function snoozeReminderTool(
     return { ok: false, error: "The reminder changed just now. Use list_reminders and try again." };
   }
   const { row } = waiting;
+  linkReminder(ctx, row);
   const when = row.follow_up_at ?? row.remind_at;
   return {
     ok: true,
@@ -739,6 +753,9 @@ async function createNoteTool(args: Record<string, unknown>, ctx: AgentToolConte
     { title: stringArg(args, "title") ?? "", content: stringArg(args, "content") ?? "" },
     ctx.now
   );
+  if (result.ok) {
+    ctx.links?.set(result.note.id, { type: "note", id: result.note.id, title: result.note.title });
+  }
   return result.ok
     ? { ok: true, message: `Saved the note "${result.note.title}".`, note: savedNote(result.note) }
     : result;
@@ -772,13 +789,20 @@ async function updateNoteTool(args: Record<string, unknown>, ctx: AgentToolConte
     },
     ctx.now
   );
+  if (result.ok) {
+    ctx.links?.set(result.note.id, { type: "note", id: result.note.id, title: result.note.title });
+  }
   return result.ok
     ? { ok: true, message: `Updated the note "${result.note.title}".`, note: savedNote(result.note) }
     : result;
 }
 
 async function deleteNoteTool(args: Record<string, unknown>, ctx: AgentToolContext): Promise<ToolResult> {
-  const result = await deleteAgentNote(ctx, stringArg(args, "id") ?? "");
+  const id = stringArg(args, "id") ?? "";
+  const result = await deleteAgentNote(ctx, id);
+  if (result.ok) {
+    ctx.links?.delete(id);
+  }
   return result.ok ? { ok: true, message: `Deleted the note "${result.title}".` } : result;
 }
 
@@ -870,6 +894,8 @@ export type AgentTurnResult = (
   modelCalls: number;
   /** Every model and tool call, for the admin trace (lib/agent-trace.ts). */
   steps: AgentTraceStep[];
+  /** Notes and reminders this turn saved and did not delete again, to link from the reply. */
+  links: MessageLink[];
 };
 
 /**
@@ -896,8 +922,16 @@ export async function runAgentTurn(params: {
   let toolCallCount = 0;
   let modelCalls = 0;
   let lastConfirmations: string[] = [];
+  const links = new Map<string, MessageLink>();
+  const ctx: AgentToolContext = { ...params.ctx, links };
   const done = (result: { ok: true; text: string } | { ok: false; status: 429 | 502; error: string }) =>
-    ({ ...result, toolCalls: toolCallCount, modelCalls, steps }) as AgentTurnResult;
+    ({
+      ...result,
+      toolCalls: toolCallCount,
+      modelCalls,
+      steps,
+      links: [...links.values()],
+    }) as AgentTurnResult;
 
   for (let call = 1; call <= MAX_MODEL_CALLS; call += 1) {
     const started = Date.now();
@@ -945,7 +979,7 @@ export async function runAgentTurn(params: {
     lastConfirmations = [];
     for (const toolCall of calls) {
       const toolStarted = Date.now();
-      const outcome = await runAgentTool(toolCall, params.ctx);
+      const outcome = await runAgentTool(toolCall, ctx);
       toolCallCount += 1;
       steps.push({
         kind: "tool",

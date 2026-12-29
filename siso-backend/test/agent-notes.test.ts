@@ -4,7 +4,7 @@ import { MAX_AGENT_NOTE_LENGTH, MAX_NOTES_PER_AGENT } from "../src/lib/agent-not
 import type { ChatRoom } from "../src/durable-objects/chat-room.ts";
 import { runAgentTool } from "../src/lib/agent-tools.ts";
 import type { Agent } from "../src/lib/agents.ts";
-import type { ConversationSummary } from "../src/lib/chats.ts";
+import type { ChatMessage, ConversationSummary } from "../src/lib/chats.ts";
 import { OPENROUTER_API_URL } from "../src/lib/openrouter.ts";
 
 const AUTH = "http://localhost/api/v1/auth";
@@ -175,6 +175,50 @@ describe("agent notes", () => {
     expect(traces).toContain("create_note");
     expect(traces).toContain("characters]");
     expect(traces).not.toContain("Passport");
+  });
+
+  it("links the notes a reply saved from its message", async () => {
+    const { owner, conversation, say } = await setUp();
+    const newestReply = async () => {
+      const res = await api(`${CHATS}/${conversation.id}/messages?limit=1`, owner.token);
+      return ((await res.json()) as { messages: ChatMessage[] }).messages[0];
+    };
+
+    script = [
+      { toolCalls: [{ name: "create_note", args: { title: "X Notes", content: "One" } }] },
+      { content: "Done." },
+    ];
+    await say("Create a note called X Notes");
+    const [{ id }] = await rows();
+    expect(await newestReply()).toMatchObject({ text: "Done.", links: [{ type: "note", id, title: "X Notes" }] });
+
+    // Changed twice in one reply: one link, with the newest title.
+    script = [
+      {
+        toolCalls: [
+          { name: "update_note", args: { id, append: "Two" } },
+          { name: "update_note", args: { id, title: "Links" } },
+        ],
+      },
+      { content: "Renamed." },
+    ];
+    await say("Add two and rename it");
+    expect((await newestReply()).links).toEqual([{ type: "note", id, title: "Links" }]);
+
+    script = [{ content: "Hello!" }];
+    await say("Hi");
+    expect(await newestReply()).not.toHaveProperty("links");
+
+    // Nothing to open once the same reply has deleted it.
+    script = [
+      { toolCalls: [{ name: "update_note", args: { id, append: "Three" } }] },
+      { toolCalls: [{ name: "delete_note", args: { id } }] },
+      { content: "Gone." },
+    ];
+    await say("Add three, no, delete it");
+    const last = await newestReply();
+    expect(last.text).toBe("Gone.");
+    expect(last).not.toHaveProperty("links");
   });
 
   it("appends and replaces passages", async () => {

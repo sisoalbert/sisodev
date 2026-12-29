@@ -237,6 +237,33 @@ describe("chat reminders", () => {
     });
   });
 
+  it("links the reminders a reply saved, and not cancelled ones", async () => {
+    const { owner, conversation } = await setUp();
+    script = [
+      { toolCalls: [{ name: "create_reminder", args: { title: "Read a book", time: "15:00" } }] },
+      { content: "Saved." },
+    ];
+    await say(owner.token, conversation.id, "Remind me to read at 3pm");
+    const [{ id }] = await reminderRows();
+    const newest = async () => (await messagesOf(owner.token, conversation.id)).at(-1)!;
+    expect((await newest()).links).toEqual([{ type: "reminder", id, title: "Read a book" }]);
+
+    script = [
+      { toolCalls: [{ name: "update_reminder", args: { id, title: "Read two books" } }] },
+      { content: "Changed." },
+    ];
+    await say(owner.token, conversation.id, "Make it two books");
+    expect((await newest()).links).toEqual([{ type: "reminder", id, title: "Read two books" }]);
+
+    script = [
+      { toolCalls: [{ name: "update_reminder", args: { id, title: "Read" } }] },
+      { toolCalls: [{ name: "cancel_reminder", args: { id } }] },
+      { content: "Cancelled." },
+    ];
+    await say(owner.token, conversation.id, "Actually, cancel it");
+    expect(await newest()).not.toHaveProperty("links");
+  });
+
   it("posts the reminder into the chat when it is due and schedules the next day", async () => {
     const { owner, agent, conversation } = await setUp();
     script = [
@@ -315,6 +342,7 @@ describe("chat reminders", () => {
 
     it("offers 👍 and 👎, and 👍 marks it done until it is taken back", async () => {
       const { owner, agent, messages, react, post } = await sendReminder();
+      expect(post.links).toEqual([{ type: "reminder", id: "r1", title: "Buy milk" }]);
       expect(post.reactions).toEqual([
         { emoji: "👍", userIds: [agent.userId] },
         { emoji: "👎", userIds: [agent.userId] },
@@ -353,6 +381,7 @@ describe("chat reminders", () => {
       expect(Date.parse(row.follow_up_at!)).toBeGreaterThan(Date.now());
       const reply = (await messages()).at(-1)!;
       expect(reply.senderId).toBe(agent.userId);
+      expect(reply.links).toEqual([{ type: "reminder", id: "r1", title: "Buy milk" }]);
       expect(reply.text).toContain(
         `I'll remind you again ${describeFollowUp(row.follow_up_at!, new Date(), SAST)}`
       );

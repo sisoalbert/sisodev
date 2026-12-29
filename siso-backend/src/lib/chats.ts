@@ -19,6 +19,14 @@ export type MessageReaction = {
   userIds: string[];
 };
 
+/** A note or reminder an agent's message is about, so the app can open it (docs/agents.md). */
+export type MessageLink = {
+  type: "note" | "reminder";
+  id: string;
+  /** As it was when the message was sent. */
+  title: string;
+};
+
 /** A message's full set of reactions; `reactionsRev` only grows, so clients drop older ones. */
 export type MessageReactionState = {
   reactions: MessageReaction[];
@@ -36,6 +44,8 @@ export type ChatMessage = MessageReactionState & {
   createdAt: string;
   /** Set on a voice message; `text` is then VOICE_MESSAGE_TEXT (docs/voice-messages.md). */
   audio?: VoiceMessage;
+  /** Set on an agent's message that saved or posted something the app can open. */
+  links?: MessageLink[];
 };
 
 /** Different emojis one person can put on a message; another replaces their oldest. */

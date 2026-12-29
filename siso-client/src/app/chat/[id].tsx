@@ -1,4 +1,5 @@
 import {
+  Bubble,
   Chat,
   type IMessage,
   type MessageAudioProps,
@@ -7,7 +8,7 @@ import {
 } from '@kesha-antonov/react-native-chat';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -34,6 +35,7 @@ import {
   generateClientId,
   markConversationRead,
   MAX_VOICE_SECONDS,
+  type MessageLink,
   requestWsTicket,
   type RoomServerEvent,
   sendMessageHttp,
@@ -45,6 +47,7 @@ import { playChatSound, preloadChatSounds, restoreChatAudioMode } from '@/lib/ch
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { haptic, hapticIncoming } from '@/lib/haptics';
+import { messageLinkTextProps, withLinkTitles } from '@/lib/message-links';
 import { canShareText, shareText } from '@/lib/share';
 import {
   discardRecording,
@@ -67,7 +70,20 @@ const REACTION_AVATAR_SIZE = 20;
 const CHAT_REPLY = { isEnabled: false } as const;
 
 /** What our bubble needs on top of the library's message. */
-type VoiceIMessage = IMessage & { voice?: ChatMessageItem };
+type ChatIMessage = IMessage & { voice?: ChatMessageItem; links?: MessageLink[] };
+
+/** The library's bubble, with links to the notes and reminders an agent's message is about. */
+function renderBubble(props: ComponentProps<typeof Bubble>) {
+  const { links } = props.currentMessage as ChatIMessage;
+  return links?.length ? (
+    <Bubble
+      {...props}
+      messageTextProps={{ ...props.messageTextProps, ...messageLinkTextProps(links) }}
+    />
+  ) : (
+    <Bubble {...props} />
+  );
+}
 
 function renderCopyIcon({ color, size }: { color: string; size: number }) {
   return (
@@ -882,7 +898,7 @@ export default function ChatDetailScreen() {
 
   const renderVoiceNote = useCallback(
     ({ currentMessage, position }: MessageAudioProps<IMessage>) => {
-      const voice = (currentMessage as VoiceIMessage).voice;
+      const voice = (currentMessage as ChatIMessage).voice;
       if (!voice?.audio) {
         return null;
       }
@@ -908,7 +924,7 @@ export default function ChatDetailScreen() {
     [session, conversationId]
   );
 
-  const chatMessages = useMemo<VoiceIMessage[]>(() => {
+  const chatMessages = useMemo<ChatIMessage[]>(() => {
     const items = thread?.messages ?? [];
     const myName = currentUsername ? `@${currentUsername}` : 'You';
     const peerName = peerAgent ? peerAgent.name : peerUsername ? `@${peerUsername}` : 'Chat';
@@ -918,7 +934,7 @@ export default function ChatDetailScreen() {
       const isRead = isMine && msg.status === 'sent' && msg.seq !== null && msg.seq <= peerReadSeq;
       return {
         _id: msg.id,
-        text: msg.audio ? '' : msg.text,
+        text: msg.audio ? '' : withLinkTitles(msg.text, msg.links),
         ...(msg.audio
           ? {
               // Only marks the message as audio: `renderVoiceNote` finds the recording itself.
@@ -939,6 +955,7 @@ export default function ChatDetailScreen() {
         sent: isMine && msg.status === 'sent',
         received: isRead,
         reactions: msg.reactions,
+        links: msg.links,
       };
     });
   }, [
@@ -1086,6 +1103,7 @@ export default function ChatDetailScreen() {
               attachments={false}
               audioRecording={audioRecording}
               renderMessageAudio={renderVoiceNote}
+              renderBubble={renderBubble}
               videoRecording={false}
               loadEarlierMessagesProps={{
                 isAvailable: thread?.hasMore ?? false,

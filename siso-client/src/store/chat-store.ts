@@ -13,6 +13,7 @@ import {
   openDirectChat as openDirectChatRequest,
   type VoiceMessage,
   type VoiceUpdate,
+  type MessageLink,
 } from '@/lib/chat-api';
 import { clearVoiceFiles, forgetVoiceFile } from '@/lib/voice-files';
 import { stopVoice, useVoicePlayer } from '@/lib/voice-player';
@@ -30,6 +31,8 @@ export type ChatMessageItem = {
   reactionsRev?: number;
   /** Set on a voice message. The recording is found by `voiceFileKey` (lib/voice-files.ts). */
   audio?: VoiceMessage;
+  /** Notes and reminders the message links to. */
+  links?: MessageLink[];
 };
 
 /** The same before and after a sent recording is acknowledged, so it is never downloaded back. */
@@ -74,6 +77,7 @@ function toMessageItem(message: ChatMessage): ChatMessageItem {
     reactions: message.reactions,
     reactionsRev: message.reactionsRev,
     audio: message.audio,
+    links: message.links,
   };
 }
 

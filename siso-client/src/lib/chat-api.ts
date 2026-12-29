@@ -44,6 +44,9 @@ export const MAX_VOICE_SECONDS = 300;
 /** What the server puts in `text` for a voice message, for previews and older app versions. */
 export const VOICE_MESSAGE_TEXT = '🎤 Voice message';
 
+/** A note or reminder an agent's message is about; `title` is from when it was sent. */
+export type MessageLink = { type: 'note' | 'reminder'; id: string; title: string };
+
 /** The reaction fields are missing from a server older than reactions. */
 export type ChatMessage = Partial<MessageReactionState> & {
   id: string;
@@ -54,6 +57,8 @@ export type ChatMessage = Partial<MessageReactionState> & {
   createdAt: string;
   /** Set on a voice message. */
   audio?: VoiceMessage;
+  /** Set on an agent's message about notes or reminders. */
+  links?: MessageLink[];
 };
 
 export type ConversationLastMessage = {

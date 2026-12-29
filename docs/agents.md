@@ -127,6 +127,14 @@ Each agent keeps a short note of durable facts about its owner across chats ("Pr
 - **Owner API.** `GET /api/v1/agents/:id/memory` returns `{ memory, maxLength }`; `PUT` with `{ memory }` replaces it (empty clears it; line endings normalised, control characters removed, `400` over the cap, `404` unless you own the agent).
 - **Client.** New chat → **Manage** → **Memory** opens `app/agents/memory.tsx` (`/agents/memory?id=…`): the note as editable text with a character count, **Save memory**, and **Clear memory** (second tap confirms).
 
+## Links to notes and reminders
+
+An agent's message can carry `links: [{ type: "note" | "reminder", id, title }]`, so the app can open what it is about.
+
+- **Which messages.** Replies that created or changed a note or reminder (marking it done and snoozing included), reminder posts and their follow-ups, and the answer to 👎. Something deleted in the same reply is left out. Listing reminders adds no links.
+- **Server.** The tools collect them during the turn (`AgentToolContext.links`), never from the model's text. They are stored in the `links` JSON column of the room's `messages`, which existing rooms add when they next start. Older messages have none.
+- **Client.** `lib/message-links.ts` turns the title in the text into a link to `/agents/note?id=…` or `/automations/<id>` and hides `**` around it. A title the text does not mention is added below it. The reminder pages reload the list on every visit, so a reminder made a moment ago is found; one deleted since shows as no longer existing.
+
 ## Agent notes
 
 An agent can write longer things down: "save that packing list as a note" creates an **agent note**, and "add sunscreen", "tidy it up" or "delete it" change it. The agent that wrote a note is the only one that can read or change it. Agents have no access to the notes you write yourself (`docs/notes.md`).
@@ -137,6 +145,7 @@ An agent can write longer things down: "save that packing list as a note" create
 - **Long text.** A model call is capped at 3000 tokens, so a long note can arrive cut off as broken JSON. Nothing is saved and the agent is told to write it in parts with `append`.
 - **Traces.** `traceToolCall` stores the length of note text instead of the text, so a deleted note does not live on in the run traces. Titles are kept. What the agent writes in the chat is still a chat message.
 - **Owner API** (`/api/v1/agent-notes`, signed in): `GET /` (`?agentId=` for one agent) returns `{ notes: [{ id, title, preview, createdAt, updatedAt, agent: { userId, name, color, eyes } }] }`, where `preview` is the first 200 characters of Markdown; `GET /:id` returns `{ note }` with `content`; `DELETE /:id` answers `204`. `404` for anyone else's.
+- **Links in the chat.** See [Links to notes and reminders](#links-to-notes-and-reminders).
 - **Client.** The Notes tab shows them in the same grid as your notes, latest first, with their own cover: the agent's color, frog and name. `app/agents/note.tsx` (`/agents/note?id=…`) shows one with Copy, Share and Delete; it is read-only, and images are dropped because a model wrote the text. The agent's details page links to the Notes tab when it has any.
 
 ## Run traces (admin)

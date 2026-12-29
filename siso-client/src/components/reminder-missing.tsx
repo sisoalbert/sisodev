@@ -12,12 +12,14 @@ import { useRemindersStore } from '@/store/reminders-store';
 export function ReminderMissing() {
   const theme = useTheme();
   const { session } = useSession();
-  const { status, error, load } = useRemindersStore();
+  const { status, isLoading, error, load } = useRemindersStore();
 
   return (
     <SubPage title="Reminder" backHref="/automations">
       <View style={styles.centered}>
-        {status === 'error' ? (
+        {isLoading ? (
+          <ActivityIndicator color={theme.text} />
+        ) : status === 'error' ? (
           <>
             <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
               {error ?? 'Could not load this reminder'}

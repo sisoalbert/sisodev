@@ -120,7 +120,7 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
   finished reminder needs a new time to run again.
 
 Create and edit share `components/reminder-form.tsx`. Both `[id]` pages read the reminder from the
-store with `hooks/use-reminder.ts`, which loads the list when the page is opened from a link
+store with `hooks/use-reminder.ts`, which loads the list on every visit (chat messages link here)
 (`components/reminder-missing.tsx` covers loading, errors and deleted reminders).
 
 Data goes through `lib/reminders-api.ts` and the `useRemindersStore` Zustand store (reset on

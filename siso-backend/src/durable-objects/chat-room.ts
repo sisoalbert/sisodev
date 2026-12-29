@@ -20,6 +20,7 @@ import {
 import { aiLimitResetDay, emailIfAiLimitReached, isOverAiLimit } from "../lib/ai-limits.ts";
 import {
   type ChatMessage,
+  type MessageLink,
   type ConversationSnapshot,
   type InboxConversationState,
   type InboxServerEvent,
@@ -81,7 +82,7 @@ const REACTION_CATCH_UP_LIMIT = 100;
 const VOICE_CATCH_UP_LIMIT = 20;
 /** Voice messages transcribed for one reply; more than this unanswered is very unlikely. */
 const MAX_TRANSCRIPTIONS_PER_RUN = 5;
-const MESSAGE_COLUMNS = "seq, id, client_id, sender_id, text, created_at, audio";
+const MESSAGE_COLUMNS = "seq, id, client_id, sender_id, text, created_at, audio, links";
 /** What an agent puts on a message once it starts working on it. */
 const AGENT_SEEN_EMOJI = "👀";
 
@@ -120,6 +121,8 @@ type MessageRow = {
   created_at: string;
   /** JSON StoredVoice for a voice message. */
   audio: string | null;
+  /** JSON MessageLink[] for an agent's message about notes or reminders. */
+  links: string | null;
 };
 
 export type MessagePageResult = {
@@ -233,6 +236,7 @@ function mapMessageRow(row: MessageRow): ChatMessage {
     reactions: [],
     reactionsRev: 0,
     ...(row.audio ? { audio: toVoiceMessage(JSON.parse(row.audio) as StoredVoice) } : {}),
+    ...(row.links ? { links: JSON.parse(row.links) as MessageLink[] } : {}),
   };
 }
 
@@ -339,13 +343,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
         CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at);
         CREATE INDEX IF NOT EXISTS idx_agent_runs_reply ON agent_runs(reply_seq);
       `);
-      // Rooms created before voice messages lack the column.
-      const hasAudio = this.ctx.storage.sql
+      // Rooms created before voice messages or links lack these columns.
+      const columns = this.ctx.storage.sql
         .exec<{ name: string }>("SELECT name FROM pragma_table_info('messages')")
         .toArray()
-        .some((column) => column.name === "audio");
-      if (!hasAudio) {
-        this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN audio TEXT");
+        .map((column) => column.name);
+      for (const name of ["audio", "links"]) {
+        if (!columns.includes(name)) {
+          this.ctx.storage.sql.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
+        }
       }
     });
   }
@@ -730,6 +736,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
 
       const apiKey = this.env.OPENROUTER_API_KEY?.trim();
       let text = AGENT_FALLBACK_REPLY;
+      let links: MessageLink[] = [];
       if (apiKey) {
         run.steps = await this.transcribeForAgent(agentId, apiKey, (call) => modelCalls.push(call));
       }
@@ -768,6 +775,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         run.steps = [...run.steps, ...result.steps];
         run.modelCalls = result.modelCalls;
         run.toolCalls = result.toolCalls;
+        links = result.links;
         const reply = result.ok ? stripMessageStamp(result.text) : "";
         if (reply) {
           text = reply.slice(0, MAX_CHAT_MESSAGE_LENGTH);
@@ -780,7 +788,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         run.error = "OPENROUTER_API_KEY is not set";
         console.error(JSON.stringify({ event: "chat_agent_not_configured" }));
       }
-      const sent = await this.sendMessage({ senderId: agentId, text });
+      const sent = await this.sendMessage({ senderId: agentId, text, links });
       replySeq = sent.ok ? sent.message.seq : null;
     } catch (error) {
       run.outcome = "error";
@@ -1245,6 +1253,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const sent = await this.sendMessage({
         senderId: agentId,
         text: `OK, not done yet. ${when}. Want another time? Just tell me.`,
+        links: [{ type: "reminder", id: row.id, title: row.title }],
       });
       if (!sent.ok) {
         console.error(JSON.stringify({ event: "chat_reminder_reply_failed", code: sent.code }));
@@ -1411,6 +1420,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
     userBId?: string;
     /** A recording already stored in R2; the caller deletes it if the message is not created. */
     voice?: Pick<StoredVoice, "key" | "mime" | "bytes" | "duration" | "waveform">;
+    /** Notes and reminders an agent's message is about, which the app links to. */
+    links?: MessageLink[];
   }): Promise<SendMessageResult> {
     const validated = validateChatMessageInput({
       text: input.voice ? VOICE_MESSAGE_TEXT : input.text,
@@ -1448,6 +1459,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
           transcriptionStatus: (await this.getAgentUserId(activeMeta)) ? "pending" : null,
         }
       : null;
+    const links = input.links?.length ? input.links : null;
     const nowIso = new Date().toISOString();
 
     const outcome = this.ctx.storage.transactionSync(() => {
@@ -1476,15 +1488,16 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const id = crypto.randomUUID();
       const inserted = this.ctx.storage.sql
         .exec<{ seq: number }>(
-          `INSERT INTO messages (id, client_id, sender_id, text, created_at, audio)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO messages (id, client_id, sender_id, text, created_at, audio, links)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            RETURNING seq`,
           id,
           validated.clientId,
           input.senderId,
           validated.text,
           nowIso,
-          voice ? JSON.stringify(voice) : null
+          voice ? JSON.stringify(voice) : null,
+          links ? JSON.stringify(links) : null
         )
         .one();
 
@@ -1508,6 +1521,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         reactions: [],
         reactionsRev: 0,
         ...(voice ? { audio: toVoiceMessage(voice) } : {}),
+        ...(links ? { links } : {}),
       };
 
       const snapshot = this.buildSnapshotSync(activeMeta, true);
@@ -1708,7 +1722,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
       return { ok: false, status: 403, code: "forbidden", error: "Not this room's agent" };
     }
     const started = Date.now();
-    const result = await this.sendMessage({ senderId: input.agentUserId, text: input.text });
+    const result = await this.sendMessage({
+      senderId: input.agentUserId,
+      text: input.text,
+      links: input.reminder && [
+        { type: "reminder", id: input.reminder.id, title: input.reminder.title },
+      ],
+    });
     if (input.reminder && result.ok) {
       this.askForAnswer(input.agentUserId, result.message, input.reminder);
     }
