@@ -1,6 +1,7 @@
 import {
   Chat,
   type IMessage,
+  type MessageAudioProps,
   type MessageMenuItem,
   toggleReaction,
 } from '@kesha-antonov/react-native-chat';
@@ -17,6 +18,7 @@ import { Icon } from '@/components/icon';
 import { Pressable } from '@/components/pressable';
 import { DANGER, Pill, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
+import { VoiceNote } from '@/components/voice-note';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -28,19 +30,30 @@ import { AuthApiError } from '@/lib/auth-api';
 import {
   buildWebSocketUrl,
   deleteMessage,
+  fetchVoiceRecording,
   generateClientId,
   markConversationRead,
+  MAX_VOICE_SECONDS,
   requestWsTicket,
   type RoomServerEvent,
   sendMessageHttp,
+  sendVoiceMessage,
   setMessageReaction,
+  VOICE_MESSAGE_TEXT,
 } from '@/lib/chat-api';
-import { playChatSound, preloadChatSounds } from '@/lib/chat-sounds';
+import { playChatSound, preloadChatSounds, restoreChatAudioMode } from '@/lib/chat-sounds';
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { haptic, hapticIncoming } from '@/lib/haptics';
 import { canShareText, shareText } from '@/lib/share';
-import { type ChatMessageItem, useChatStore } from '@/store/chat-store';
+import {
+  discardRecording,
+  rememberVoiceFile,
+  saveVoiceFile,
+  voiceFileUri,
+} from '@/lib/voice-files';
+import { stopVoice } from '@/lib/voice-player';
+import { type ChatMessageItem, useChatStore, voiceFileKey } from '@/store/chat-store';
 
 // A message sent over the socket that is not acknowledged in this time is marked as failed.
 const ACK_TIMEOUT_MS = 15_000;
@@ -52,6 +65,9 @@ const CHAT_BACKGROUND = { light: '#F4F5F7', dark: '#0F1115' } as const;
 const REACTION_AVATAR_SIZE = 20;
 
 const CHAT_REPLY = { isEnabled: false } as const;
+
+/** What our bubble needs on top of the library's message. */
+type VoiceIMessage = IMessage & { voice?: ChatMessageItem };
 
 function renderCopyIcon({ color, size }: { color: string; size: number }) {
   return (
@@ -303,7 +319,8 @@ export default function ChatDetailScreen() {
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
         for (const item of pendingOldestFirst) {
-          if (!item.clientId) continue;
+          // A voice message is an upload of its own, not affected by the socket.
+          if (!item.clientId || item.audio) continue;
           const sent = socketRef.current?.sendJson({
             type: 'message.send',
             text: item.text,
@@ -322,6 +339,7 @@ export default function ChatDetailScreen() {
           // Messages deleted while this device was not connected.
           store.removeMessages(conversationId, event.deletedMessageIds ?? []);
           store.applyReactions(conversationId, event.reactionUpdates ?? []);
+          store.applyVoiceUpdates(conversationId, event.voiceUpdates ?? []);
 
           const currentMessages = useChatStore.getState().threads[conversationId]?.messages ?? [];
           const localMaxSeq = currentMessages.reduce(
@@ -363,6 +381,11 @@ export default function ChatDetailScreen() {
 
         if (event.type === 'message.reactions') {
           store.applyReactions(conversationId, [event]);
+          return;
+        }
+
+        if (event.type === 'message.voice') {
+          store.applyVoiceUpdates(conversationId, [event]);
           return;
         }
 
@@ -501,6 +524,34 @@ export default function ChatDetailScreen() {
     [session, currentUserId, conversationId, armAckTimeout, clearAckTimeout, playSendChime]
   );
 
+  const dispatchVoice = useCallback(
+    async (clientId: string, audio: { duration: number; waveform: number[] }) => {
+      const uri = voiceFileUri(clientId);
+      if (!session || !currentUserId || !conversationId) {
+        return;
+      }
+      setSendError(null);
+      try {
+        if (!uri) {
+          throw new Error('The recording is no longer on this device.');
+        }
+        const res = await sendVoiceMessage(session, conversationId, {
+          uri,
+          clientId,
+          duration: audio.duration,
+          waveform: audio.waveform,
+        });
+        playSendChime(clientId);
+        useChatStore.getState().reconcileServerMessage(conversationId, res.message, currentUserId);
+      } catch (err) {
+        useChatStore.getState().markOptimisticFailed(conversationId, clientId);
+        haptic('error');
+        setSendError(err instanceof Error ? err.message : 'Could not send the voice message.');
+      }
+    },
+    [session, currentUserId, conversationId, playSendChime]
+  );
+
   const handleSend = useCallback(
     (newMessages: IMessage[] = []) => {
       if (!currentUserId || !conversationId) {
@@ -508,6 +559,29 @@ export default function ChatDetailScreen() {
       }
 
       for (const incoming of newMessages) {
+        if (incoming.audio) {
+          haptic('press');
+          const clientId = generateClientId();
+          const audio = {
+            duration: Math.max(0.1, Math.min(incoming.duration ?? 0, MAX_VOICE_SECONDS)),
+            // The recorder gives levels from 0 to 1.
+            waveform: (incoming.waveform ?? []).map((level) => Math.round(level * 31)),
+          };
+          rememberVoiceFile(clientId, incoming.audio);
+          useChatStore.getState().addOptimisticMessage(conversationId, {
+            id: clientId,
+            seq: null,
+            clientId,
+            senderId: currentUserId,
+            text: VOICE_MESSAGE_TEXT,
+            createdAt: new Date().toISOString(),
+            status: 'pending',
+            audio: { ...audio, transcription: null, transcriptionStatus: null },
+          });
+          void dispatchVoice(clientId, audio);
+          continue;
+        }
+
         const trimmed = incoming.text.trim();
         if (!trimmed) continue;
 
@@ -527,7 +601,7 @@ export default function ChatDetailScreen() {
         void dispatchMessage(trimmed, clientId);
       }
     },
-    [currentUserId, conversationId, dispatchMessage]
+    [currentUserId, conversationId, dispatchMessage, dispatchVoice]
   );
 
   const handleRetryMessage = useCallback(
@@ -539,6 +613,12 @@ export default function ChatDetailScreen() {
         .getState()
         .threads[conversationId]?.messages.find((item) => item.id === String(failed._id));
       const clientId = existing?.clientId ?? String(failed._id);
+      if (existing?.audio) {
+        haptic('press');
+        useChatStore.getState().retryOptimistic(conversationId, clientId);
+        void dispatchVoice(clientId, existing.audio);
+        return;
+      }
       const text = (existing?.text ?? failed.text).trim();
       if (!text) return;
 
@@ -559,7 +639,7 @@ export default function ChatDetailScreen() {
       }
       void dispatchMessage(text, clientId);
     },
-    [currentUserId, conversationId, dispatchMessage]
+    [currentUserId, conversationId, dispatchMessage, dispatchVoice]
   );
 
   const requestDelete = useCallback(
@@ -620,14 +700,16 @@ export default function ChatDetailScreen() {
           onPress: () => handleRetryMessage(message),
         });
       }
-      if (message.text) {
+      // For a voice message: what was said, once it is transcribed.
+      const text = message.text || message.transcription;
+      if (text) {
         items.push({
           key: 'copy',
           label: 'Copy',
           icon: renderCopyIcon,
           onPress: () => {
             haptic('select');
-            copyTextToClipboard(message.text);
+            copyTextToClipboard(text);
           },
         });
         if (canShareText) {
@@ -637,7 +719,7 @@ export default function ChatDetailScreen() {
             icon: renderShareIcon,
             onPress: () => {
               haptic('tap');
-              shareText(message.text).catch(() => {
+              shareText(text).catch(() => {
                 haptic('error');
                 setSendError('Could not share the message.');
               });
@@ -772,7 +854,61 @@ export default function ChatDetailScreen() {
     ]
   );
 
-  const chatMessages = useMemo<IMessage[]>(() => {
+  // Playing stops when the chat is left.
+  useEffect(() => () => stopVoice(), [conversationId]);
+
+  const audioRecording = useMemo(
+    () => ({
+      maxDurationMs: MAX_VOICE_SECONDS * 1000,
+      onPermissionDenied: () =>
+        setSendError('Allow access to the microphone in your settings to send voice messages.'),
+      onTooShort: () => setSendError('Hold the button to record a voice message.'),
+      onError: (error: unknown) => {
+        if (__DEV__) console.warn('Voice recording failed', error);
+        setSendError('Could not record a voice message.');
+      },
+      onDiscardRecording: discardRecording,
+      onAudioSessionChange: (held: boolean) => {
+        if (held) {
+          setSendError(null);
+          stopVoice({ forRecording: true });
+        } else {
+          restoreChatAudioMode();
+        }
+      },
+    }),
+    []
+  );
+
+  const renderVoiceNote = useCallback(
+    ({ currentMessage, position }: MessageAudioProps<IMessage>) => {
+      const voice = (currentMessage as VoiceIMessage).voice;
+      if (!voice?.audio) {
+        return null;
+      }
+      const fileKey = voiceFileKey(voice);
+      return (
+        <VoiceNote
+          fileKey={fileKey}
+          audio={voice.audio}
+          position={position ?? 'left'}
+          load={async () => {
+            const local = voiceFileUri(fileKey);
+            if (local) return local;
+            if (!session) throw new Error('Not signed in');
+            return saveVoiceFile(
+              fileKey,
+              await fetchVoiceRecording(session, conversationId, voice.id)
+            );
+          }}
+          onError={setSendError}
+        />
+      );
+    },
+    [session, conversationId]
+  );
+
+  const chatMessages = useMemo<VoiceIMessage[]>(() => {
     const items = thread?.messages ?? [];
     const myName = currentUsername ? `@${currentUsername}` : 'You';
     const peerName = peerAgent ? peerAgent.name : peerUsername ? `@${peerUsername}` : 'Chat';
@@ -782,7 +918,16 @@ export default function ChatDetailScreen() {
       const isRead = isMine && msg.status === 'sent' && msg.seq !== null && msg.seq <= peerReadSeq;
       return {
         _id: msg.id,
-        text: msg.text,
+        text: msg.audio ? '' : msg.text,
+        ...(msg.audio
+          ? {
+              // Only marks the message as audio: `renderVoiceNote` finds the recording itself.
+              audio: `voice:${voiceFileKey(msg)}`,
+              duration: msg.audio.duration,
+              transcription: msg.audio.transcription ?? undefined,
+              voice: msg,
+            }
+          : null),
         createdAt: new Date(msg.createdAt),
         user: {
           _id: msg.senderId,
@@ -939,7 +1084,8 @@ export default function ChatDetailScreen() {
               firstUnreadMessageId={firstUnreadMessageId}
               bottomInset={insets.bottom}
               attachments={false}
-              audioRecording={false}
+              audioRecording={audioRecording}
+              renderMessageAudio={renderVoiceNote}
               videoRecording={false}
               loadEarlierMessagesProps={{
                 isAvailable: thread?.hasMore ?? false,

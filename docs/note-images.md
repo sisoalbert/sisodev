@@ -34,7 +34,7 @@ A page points at a photo with a whole Markdown line `![photo](siso-asset://<id>)
 
 ## Backend
 
-- **Private bucket `siso-note-files`** (binding `NOTE_FILES`, `cloudflare.config.ts`). It has no custom domain and r2.dev access is off. Never attach a public domain to it. Create it once with the CLI before the first deploy:
+- **Private bucket `siso-note-files`** (binding `NOTE_FILES`, `cloudflare.config.ts`). It also holds voice messages, under `voice/` (`docs/voice-messages.md`). It has no custom domain and r2.dev access is off. Never attach a public domain to it. Create it once with the CLI before the first deploy:
 
   ```bash
   cf r2 buckets create --name siso-note-files

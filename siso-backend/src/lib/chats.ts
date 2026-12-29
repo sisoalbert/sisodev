@@ -1,5 +1,6 @@
 import type { AgentAppearance } from "./agents.ts";
 import { avatarUrl } from "./avatars.ts";
+import type { VoiceMessage, VoiceUpdate } from "./voice.ts";
 
 export const MAX_PREVIEW_LENGTH = 200;
 export const MAX_CONVERSATIONS_LIST = 100;
@@ -33,6 +34,8 @@ export type ChatMessage = MessageReactionState & {
   senderId: string;
   text: string;
   createdAt: string;
+  /** Set on a voice message; `text` is then VOICE_MESSAGE_TEXT (docs/voice-messages.md). */
+  audio?: VoiceMessage;
 };
 
 /** Different emojis one person can put on a message; another replaces their oldest. */
@@ -105,10 +108,13 @@ export type RoomServerEvent =
       deletedMessageIds: string[];
       /** Messages whose reactions changed most recently, for the same reason. */
       reactionUpdates: MessageReactionUpdate[];
+      /** The newest transcribed voice messages, for the same reason. */
+      voiceUpdates: VoiceUpdate[];
     }
   | { type: "message.created"; message: ChatMessage }
   | { type: "message.deleted"; messageId: string }
   | ({ type: "message.reactions" } & MessageReactionUpdate)
+  | ({ type: "message.voice" } & VoiceUpdate)
   | { type: "read.updated"; userId: string; readSeq: number; readAt: string }
   | { type: "error"; code: string; message: string; clientId?: string };
 

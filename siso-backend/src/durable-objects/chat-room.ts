@@ -12,6 +12,7 @@ import {
 import {
   AGENT_HISTORY_LIMIT,
   buildAgentSystemPrompt,
+  describeVoiceMessage,
   loadAgentPersona,
   stampOwnerMessage,
   stripMessageStamp,
@@ -37,6 +38,7 @@ import {
   notifyUser,
   retractNotification,
 } from "../lib/notifications.ts";
+import { deleteAssetObjects } from "../lib/note-assets.ts";
 import type { AgentChatTurn } from "../lib/openrouter.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
 import {
@@ -49,12 +51,20 @@ import {
 } from "../lib/reminder-outcomes.ts";
 import { REMINDER_TEXT_PREFIX } from "../lib/reminders.ts";
 import { DEFAULT_TIME_ZONE } from "../lib/timezones.ts";
+import { TRANSCRIPTION_MODEL, transcribeVoice } from "../lib/transcription.ts";
 import {
   MAX_CHAT_BODY_BYTES,
   MAX_CHAT_MESSAGE_LENGTH,
   validateChatMessageInput,
   validateMarkReadInput,
 } from "../lib/validation.ts";
+import {
+  type StoredVoice,
+  toVoiceMessage,
+  VOICE_MESSAGE_TEXT,
+  type VoiceMessage,
+  type VoiceUpdate,
+} from "../lib/voice.ts";
 import type { AppBindings } from "../types.ts";
 
 const DEFAULT_PAGE_LIMIT = 50;
@@ -67,10 +77,17 @@ const AGENT_RUN_LIMIT = 300;
 const DELETED_MESSAGE_LIMIT = 200;
 /** Messages with the newest reaction changes sent to a device that (re)connects. */
 const REACTION_CATCH_UP_LIMIT = 100;
+/** Transcribed voice messages sent to a device that (re)connects. */
+const VOICE_CATCH_UP_LIMIT = 20;
+/** Voice messages transcribed for one reply; more than this unanswered is very unlikely. */
+const MAX_TRANSCRIPTIONS_PER_RUN = 5;
+const MESSAGE_COLUMNS = "seq, id, client_id, sender_id, text, created_at, audio";
 /** What an agent puts on a message once it starts working on it. */
 const AGENT_SEEN_EMOJI = "👀";
 
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
+const AGENT_VOICE_FAILED_REPLY =
+  "Sorry, I couldn't make out that voice message. Please try again, or type it instead.";
 const AGENT_RATE_LIMITED_REPLY =
   "You're sending a lot of messages. Give me a few minutes and try again.";
 
@@ -101,6 +118,8 @@ type MessageRow = {
   sender_id: string;
   text: string;
   created_at: string;
+  /** JSON StoredVoice for a voice message. */
+  audio: string | null;
 };
 
 export type MessagePageResult = {
@@ -213,6 +232,7 @@ function mapMessageRow(row: MessageRow): ChatMessage {
     createdAt: row.created_at,
     reactions: [],
     reactionsRev: 0,
+    ...(row.audio ? { audio: toVoiceMessage(JSON.parse(row.audio) as StoredVoice) } : {}),
   };
 }
 
@@ -319,6 +339,14 @@ export class ChatRoom extends DurableObject<AppBindings> {
         CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at);
         CREATE INDEX IF NOT EXISTS idx_agent_runs_reply ON agent_runs(reply_seq);
       `);
+      // Rooms created before voice messages lack the column.
+      const hasAudio = this.ctx.storage.sql
+        .exec<{ name: string }>("SELECT name FROM pragma_table_info('messages')")
+        .toArray()
+        .some((column) => column.name === "audio");
+      if (!hasAudio) {
+        this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN audio TEXT");
+      }
     });
   }
 
@@ -388,7 +416,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       .one();
     const last = sql
       .exec<MessageRow>(
-        `SELECT seq, id, client_id, sender_id, text, created_at
+        `SELECT ${MESSAGE_COLUMNS}
          FROM messages ORDER BY seq DESC LIMIT 1`
       )
       .toArray()[0];
@@ -513,16 +541,115 @@ export class ChatRoom extends DurableObject<AppBindings> {
 
   private recentTurnsForAgent(agentUserId: string, timeZone: string): AgentChatTurn[] {
     const rows = this.ctx.storage.sql
-      .exec<{ sender_id: string; text: string; created_at: string }>(
-        "SELECT sender_id, text, created_at FROM messages ORDER BY seq DESC LIMIT ?",
+      .exec<{ sender_id: string; text: string; created_at: string; audio: string | null }>(
+        "SELECT sender_id, text, created_at, audio FROM messages ORDER BY seq DESC LIMIT ?",
         AGENT_HISTORY_LIMIT
       )
       .toArray()
       .reverse();
-    return rows.map((row) =>
-      row.sender_id === agentUserId
-        ? { role: "assistant", content: row.text }
-        : { role: "user", content: stampOwnerMessage(row.text, row.created_at, timeZone) }
+    return rows.map((row) => {
+      if (row.sender_id === agentUserId) {
+        return { role: "assistant", content: row.text };
+      }
+      const text = row.audio
+        ? describeVoiceMessage((JSON.parse(row.audio) as StoredVoice).transcription)
+        : row.text;
+      return { role: "user", content: stampOwnerMessage(text, row.created_at, timeZone) };
+    });
+  }
+
+  /**
+   * Transcribes the owner's voice messages the agent is about to read, and shows the text under
+   * each one. Runs after the limit checks, so a voice message sent at a limit costs nothing until
+   * a later reply includes it. A failure is stored too, so it is never paid for twice.
+   */
+  private async transcribeForAgent(
+    agentUserId: string,
+    apiKey: string,
+    onModelCall: (call: AgentModelCall) => void
+  ): Promise<AgentRun["steps"]> {
+    const waiting = this.ctx.storage.sql
+      .exec<{ id: string; sender_id: string; audio: string | null }>(
+        "SELECT id, sender_id, audio FROM messages ORDER BY seq DESC LIMIT ?",
+        AGENT_HISTORY_LIMIT
+      )
+      .toArray()
+      .flatMap((row) => {
+        const voice = row.audio ? (JSON.parse(row.audio) as StoredVoice) : null;
+        const isOpen = voice?.transcriptionStatus === "pending" || voice?.transcriptionStatus === null;
+        return voice && isOpen && row.sender_id !== agentUserId ? [{ id: row.id, voice }] : [];
+      })
+      .slice(0, MAX_TRANSCRIPTIONS_PER_RUN);
+
+    return Promise.all(
+      waiting.map(async ({ id, voice }) => {
+        const started = Date.now();
+        let cost: number | null = null;
+        let transcription: string | null = null;
+        let error: string | undefined;
+        try {
+          const object = await this.env.NOTE_FILES.get(voice.key);
+          if (!object) {
+            throw new Error("recording not found");
+          }
+          const result = await transcribeVoice({
+            apiKey,
+            audio: await object.arrayBuffer(),
+            mime: voice.mime,
+            onAttempt: (attempt) => {
+              if (attempt.usage.cost !== null) {
+                cost = (cost ?? 0) + attempt.usage.cost;
+              }
+              onModelCall({ ...attempt, callIndex: 0 });
+            },
+          });
+          if (result.ok) {
+            transcription = result.text;
+          } else {
+            error = result.error;
+          }
+        } catch (cause) {
+          error = cause instanceof Error ? cause.message : "unknown_error";
+        }
+        const updated: StoredVoice = {
+          ...voice,
+          transcription,
+          transcriptionStatus: transcription === null ? "failed" : "done",
+        };
+        const written = this.ctx.storage.sql.exec(
+          "UPDATE messages SET audio = ? WHERE id = ?",
+          JSON.stringify(updated),
+          id
+        ).rowsWritten;
+        // Nothing is written when the message was deleted in the meantime.
+        if (written > 0) {
+          this.broadcast({ type: "message.voice", messageId: id, audio: toVoiceMessage(updated) });
+        }
+        return {
+          kind: "transcription" as const,
+          model: TRANSCRIPTION_MODEL,
+          ms: Date.now() - started,
+          ok: transcription !== null,
+          ...(error ? { error } : {}),
+          ...(cost !== null ? { cost } : {}),
+        };
+      })
+    );
+  }
+
+  /** Whether all there is to answer is one voice message that could not be transcribed. */
+  private isOnlyFailedVoice(agentUserId: string, seq: number): boolean {
+    const [newest, previous] = this.ctx.storage.sql
+      .exec<{ seq: number; sender_id: string; audio: string | null }>(
+        "SELECT seq, sender_id, audio FROM messages WHERE seq <= ? ORDER BY seq DESC LIMIT 2",
+        seq
+      )
+      .toArray();
+    return (
+      newest?.seq === seq &&
+      newest.audio !== null &&
+      (JSON.parse(newest.audio) as StoredVoice).transcriptionStatus === "failed" &&
+      (!previous || previous.sender_id === agentUserId)
     );
   }
 
@@ -604,6 +731,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const apiKey = this.env.OPENROUTER_API_KEY?.trim();
       let text = AGENT_FALLBACK_REPLY;
       if (apiKey) {
+        run.steps = await this.transcribeForAgent(agentId, apiKey, (call) => modelCalls.push(call));
+      }
+      if (apiKey && this.isOnlyFailedVoice(agentId, pending.after_seq)) {
+        text = AGENT_VOICE_FAILED_REPLY;
+        run.outcome = "fallback";
+        run.error = "voice message could not be transcribed";
+      } else if (apiKey) {
         // Who the tools act for comes from the room, never from the model.
         const now = new Date();
         const toolContext = {
@@ -631,7 +765,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
           ctx: toolContext,
           onModelCall: (call) => modelCalls.push(call),
         });
-        run.steps = result.steps;
+        run.steps = [...run.steps, ...result.steps];
         run.modelCalls = result.modelCalls;
         run.toolCalls = result.toolCalls;
         const reply = result.ok ? stripMessageStamp(result.text) : "";
@@ -837,7 +971,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? DEFAULT_PAGE_LIMIT)), MAX_PAGE_LIMIT);
     const rows = this.ctx.storage.sql
       .exec<MessageRow>(
-        `SELECT seq, id, client_id, sender_id, text, created_at FROM messages
+        `SELECT ${MESSAGE_COLUMNS} FROM messages
           WHERE seq < ? ORDER BY seq DESC LIMIT ?`,
         input.beforeSeq ?? Number.MAX_SAFE_INTEGER,
         limit + 1
@@ -1214,7 +1348,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       // then return newest-first to match the standard page order.
       const rows = this.ctx.storage.sql
         .exec<MessageRow>(
-          `SELECT seq, id, client_id, sender_id, text, created_at
+          `SELECT ${MESSAGE_COLUMNS}
            FROM messages
            WHERE seq > ?
            ORDER BY seq ASC
@@ -1238,7 +1372,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       input.beforeSeq !== undefined
         ? this.ctx.storage.sql
             .exec<MessageRow>(
-              `SELECT seq, id, client_id, sender_id, text, created_at
+              `SELECT ${MESSAGE_COLUMNS}
                FROM messages
                WHERE seq < ?
                ORDER BY seq DESC
@@ -1249,7 +1383,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
             .toArray()
         : this.ctx.storage.sql
             .exec<MessageRow>(
-              `SELECT seq, id, client_id, sender_id, text, created_at
+              `SELECT ${MESSAGE_COLUMNS}
                FROM messages
                ORDER BY seq DESC
                LIMIT ?`,
@@ -1275,9 +1409,11 @@ export class ChatRoom extends DurableObject<AppBindings> {
     conversationId?: string;
     userAId?: string;
     userBId?: string;
+    /** A recording already stored in R2; the caller deletes it if the message is not created. */
+    voice?: Pick<StoredVoice, "key" | "mime" | "bytes" | "duration" | "waveform">;
   }): Promise<SendMessageResult> {
     const validated = validateChatMessageInput({
-      text: input.text,
+      text: input.voice ? VOICE_MESSAGE_TEXT : input.text,
       clientId: input.clientId ?? undefined,
     });
     if (!validated.ok) {
@@ -1304,13 +1440,21 @@ export class ChatRoom extends DurableObject<AppBindings> {
     }
 
     const activeMeta = meta;
+    // Only an agent needs the words: recordings between people are never sent to an AI provider.
+    const voice: StoredVoice | null = input.voice
+      ? {
+          ...input.voice,
+          transcription: null,
+          transcriptionStatus: (await this.getAgentUserId(activeMeta)) ? "pending" : null,
+        }
+      : null;
     const nowIso = new Date().toISOString();
 
     const outcome = this.ctx.storage.transactionSync(() => {
       if (validated.clientId) {
         const existing = this.ctx.storage.sql
           .exec<MessageRow>(
-            `SELECT seq, id, client_id, sender_id, text, created_at
+            `SELECT ${MESSAGE_COLUMNS}
              FROM messages
              WHERE sender_id = ? AND client_id = ?`,
             input.senderId,
@@ -1332,14 +1476,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const id = crypto.randomUUID();
       const inserted = this.ctx.storage.sql
         .exec<{ seq: number }>(
-          `INSERT INTO messages (id, client_id, sender_id, text, created_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO messages (id, client_id, sender_id, text, created_at, audio)
+           VALUES (?, ?, ?, ?, ?, ?)
            RETURNING seq`,
           id,
           validated.clientId,
           input.senderId,
           validated.text,
-          nowIso
+          nowIso,
+          voice ? JSON.stringify(voice) : null
         )
         .one();
 
@@ -1362,6 +1507,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         createdAt: nowIso,
         reactions: [],
         reactionsRev: 0,
+        ...(voice ? { audio: toVoiceMessage(voice) } : {}),
       };
 
       const snapshot = this.buildSnapshotSync(activeMeta, true);
@@ -1441,7 +1587,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     const outcome = this.ctx.storage.transactionSync(() => {
       const row = sql
         .exec<MessageRow>(
-          "SELECT seq, id, client_id, sender_id, text, created_at FROM messages WHERE id = ?",
+          `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ?`,
           input.messageId
         )
         .toArray()[0];
@@ -1491,6 +1637,11 @@ export class ChatRoom extends DurableObject<AppBindings> {
     }
 
     const { row, snapshot } = outcome;
+    if (row.audio) {
+      this.ctx.waitUntil(
+        deleteAssetObjects(this.env.NOTE_FILES, [(JSON.parse(row.audio) as StoredVoice).key])
+      );
+    }
     this.broadcast({ type: "message.deleted", messageId: row.id });
     await this.syncD1(meta, snapshot);
     await this.notifyInboxes(meta, snapshot, (state) => ({
@@ -1597,6 +1748,18 @@ export class ChatRoom extends DurableObject<AppBindings> {
     });
     const { changed: _changed, ...state } = update;
     this.broadcast({ type: "message.reactions", ...state });
+  }
+
+  /** Where a voice message's recording is, for the route that serves it (it checks membership). */
+  async getVoice(messageId: string): Promise<{ key: string; mime: string } | null> {
+    const row = this.ctx.storage.sql
+      .exec<{ audio: string | null }>("SELECT audio FROM messages WHERE id = ?", messageId)
+      .toArray()[0];
+    if (!row?.audio) {
+      return null;
+    }
+    const { key, mime } = JSON.parse(row.audio) as StoredVoice;
+    return { key, mime };
   }
 
   async markRead(input: {
@@ -1712,8 +1875,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
       }
     }
     this.sendTimestamps.clear();
+    const recordings = this.ctx.storage.sql
+      .exec<{ audio: string }>("SELECT audio FROM messages WHERE audio IS NOT NULL")
+      .toArray()
+      .map((row) => (JSON.parse(row.audio) as StoredVoice).key);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    await deleteAssetObjects(this.env.NOTE_FILES, recordings);
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -1738,7 +1906,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
     );
     await this.healD1IfDirty(meta);
 
-    const { myReadSeq, peerReadSeq, lastSeq, deletedMessageIds, reactionUpdates } = this.ctx.storage.transactionSync(() => {
+    const { myReadSeq, peerReadSeq, lastSeq, deletedMessageIds, reactionUpdates, voiceUpdates } = this.ctx.storage.transactionSync(() => {
       const watermarks = this.getReadWatermarks(userId);
       const maxSeqRow = this.ctx.storage.sql
         .exec<{ max_seq: number }>("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages")
@@ -1764,6 +1932,19 @@ export class ChatRoom extends DurableObject<AppBindings> {
               reactionsRev: row.rev,
             })
           ),
+        voiceUpdates: this.ctx.storage.sql
+          .exec<{ id: string; audio: string }>(
+            "SELECT id, audio FROM messages WHERE audio IS NOT NULL ORDER BY seq DESC LIMIT ?",
+            VOICE_CATCH_UP_LIMIT
+          )
+          .toArray()
+          .map(
+            (row): VoiceUpdate => ({
+              messageId: row.id,
+              audio: toVoiceMessage(JSON.parse(row.audio) as StoredVoice),
+            })
+          )
+          .filter(({ audio }: { audio: VoiceMessage }) => audio.transcriptionStatus !== null),
       };
     });
 
@@ -1781,6 +1962,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       lastSeq,
       deletedMessageIds,
       reactionUpdates,
+      voiceUpdates,
     });
 
     return new Response(null, { status: 101, webSocket: client });

@@ -5,9 +5,11 @@ import {
   listConversationsForUser,
   loadConversationSummaryForUser,
 } from "../lib/chats.ts";
+import { deleteAssetObjects } from "../lib/note-assets.ts";
 import { D1RateLimiter, RATE_LIMITS } from "../lib/rate-limit.ts";
 import {
   MAX_CHAT_BODY_BYTES,
+  readBoundedBytes,
   readBoundedJson,
   validateChatMessageInput,
   validateDirectChatInput,
@@ -15,6 +17,14 @@ import {
   validateReactionInput,
   validateWsTicketInput,
 } from "../lib/validation.ts";
+import {
+  detectVoiceType,
+  MAX_VOICE_BYTES,
+  parseVoiceDuration,
+  parseWaveform,
+  VOICE_MESSAGE_TEXT,
+  voiceKey,
+} from "../lib/voice.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import {
   noStoreMiddleware,
@@ -412,6 +422,107 @@ chatsRoutes.post("/:id/messages", requireAuth, requireCsrfForCookieAuth, async (
     },
     result.duplicate ? 200 : 201
   );
+});
+
+/**
+ * Sends a voice message: the body is the recording, `clientId`, `duration` (seconds) and `waveform`
+ * are query parameters. Safe to retry with the same `clientId` (docs/voice-messages.md).
+ */
+chatsRoutes.post("/:id/voice", requireAuth, requireCsrfForCookieAuth, async (c) => {
+  const user = c.get("user");
+  const conversationId = c.req.param("id");
+
+  const membership = await getConversationMembership(c.env.DB, conversationId, user.id);
+  if (!membership) {
+    return c.json({ error: "Conversation not found" }, 404);
+  }
+
+  const input = validateChatMessageInput({
+    text: VOICE_MESSAGE_TEXT,
+    clientId: c.req.query("clientId"),
+  });
+  if (!input.ok || !input.clientId) {
+    return c.json({ error: "A valid clientId is required" }, 400);
+  }
+  const duration = parseVoiceDuration(c.req.query("duration"));
+  if (duration === null) {
+    return c.json({ error: "Voice messages can be up to 5 minutes long" }, 400);
+  }
+
+  const limit = await new D1RateLimiter(c.env.DB).consume(
+    `voice-message:user:${user.id}`,
+    RATE_LIMITS.voiceMessageUser.limit,
+    RATE_LIMITS.voiceMessageUser.windowSeconds
+  );
+  if (!limit.allowed) {
+    c.header("Retry-After", String(limit.retryAfterSeconds));
+    return c.json({ error: "Too many voice messages. Please try again later." }, 429);
+  }
+
+  const body = await readBoundedBytes(c.req.raw, MAX_VOICE_BYTES);
+  if (!body.ok) {
+    return c.json({ error: body.error }, body.status);
+  }
+  const mime = detectVoiceType(body.bytes);
+  if (!mime) {
+    return c.json({ error: "Unsupported audio format" }, 400);
+  }
+
+  const key = voiceKey(membership.id);
+  await c.env.NOTE_FILES.put(key, body.bytes, { httpMetadata: { contentType: mime } });
+
+  let created = false;
+  try {
+    const result = await c.env.CHAT_ROOMS.getByName(conversationId).sendMessage({
+      senderId: user.id,
+      text: VOICE_MESSAGE_TEXT,
+      clientId: input.clientId,
+      conversationId: membership.id,
+      userAId: membership.userAId,
+      userBId: membership.userBId,
+      voice: {
+        key,
+        mime,
+        bytes: body.bytes.byteLength,
+        duration,
+        waveform: parseWaveform(c.req.query("waveform")),
+      },
+    });
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status);
+    }
+    created = !result.duplicate;
+    return c.json(
+      {
+        message: result.message,
+        myReadSeq: result.myReadSeq,
+        peerReadSeq: result.peerReadSeq,
+      },
+      created ? 201 : 200
+    );
+  } finally {
+    // Refused, or a retry of one that was already sent: this copy belongs to no message.
+    if (!created) {
+      await deleteAssetObjects(c.env.NOTE_FILES, [key]);
+    }
+  }
+});
+
+/** The recording of a voice message, for the two people in the chat only. */
+chatsRoutes.get("/:id/messages/:messageId/audio", requireAuth, async (c) => {
+  const conversationId = c.req.param("id");
+  const membership = await getConversationMembership(c.env.DB, conversationId, c.get("user").id);
+  const voice = membership
+    ? await c.env.CHAT_ROOMS.getByName(conversationId).getVoice(c.req.param("messageId"))
+    : null;
+  const object = voice ? await c.env.NOTE_FILES.get(voice.key) : null;
+  if (!voice || !object) {
+    return c.json({ error: "Voice message not found" }, 404);
+  }
+  return c.body(object.body, 200, {
+    "Content-Type": voice.mime,
+    "Content-Length": String(object.size),
+  });
 });
 
 /**

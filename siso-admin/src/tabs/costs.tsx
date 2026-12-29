@@ -320,7 +320,7 @@ function CallRow({ call: c }: { call: ModelCall }) {
       <td title={c.createdAt}>
         <div>{dateTime(c.createdAt)}</div>
         <div className="muted small" title={`Run ${c.runId}`}>
-          Call {c.callIndex}
+          {c.callIndex === 0 ? "Transcription" : `Call ${c.callIndex}`}
           {c.attempt > 1 && " · retry"}
         </div>
       </td>

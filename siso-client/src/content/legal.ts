@@ -6,7 +6,7 @@
  * someone qualified before a public launch, and bump `LEGAL_LAST_UPDATED` on every change.
  */
 
-export const LEGAL_LAST_UPDATED = '28 December 2026';
+export const LEGAL_LAST_UPDATED = '29 December 2026';
 export const LEGAL_CONTACT_EMAIL = 'support@sisodev.com';
 export const APP_NAME = 'Siso';
 export const APP_WEBSITE = 'https://www.sisodev.com';
@@ -62,7 +62,7 @@ const privacy: LegalDoc = {
         {
           list: [
             'Account data: email address, username (assigned from your email at sign-up, and changeable), optional profile photo, whether your email is verified, the sign-in methods linked to your account and when you created your account.',
-            'Content you create: notes, chat messages with other users, read receipts and any automations you set up.',
+            'Content you create: notes, chat messages with other users, voice messages you record, read receipts and any automations you set up.',
             'AI agents: the agents you create (name, username, description, instructions and look), your chats with them, the memory each agent keeps about you (short facts it saves, or that you type in), the notes an agent writes for you and the reminders it sets for you in its chat.',
             'AI activity records: for each agent reply or reminder it posts, a record of what the agent did, including the AI model calls and actions it took (such as creating a reminder, saving a memory or updating one of its notes) with their inputs, results and timings, kept with that chat. For the notes an agent writes, these records include the title but not the text; and a daily count per agent of replies and actions.',
             'AI usage records: for each request an agent makes to an AI model, which agent, account and chat it was for, the model, the time, whether it worked, and how many tokens it used and what it cost. They do not contain your messages or the agent\'s replies.',
@@ -115,7 +115,7 @@ const privacy: LegalDoc = {
         `${APP_NAME}'s AI features only run when you use them. To produce an answer, we send the content they need to OpenRouter, a service that passes the request to an AI model run by a third-party model provider:`,
         {
           list: [
-            'AI agents: when you message one of your agents, we send its name, description and instructions, the memory it keeps about you, its upcoming reminders, the titles of the notes it has written (and the text of any it opens to answer you), your local date, time and time zone, and the last 20 messages of that chat. We do not send your email address, your other chats or the notes you write yourself.',
+            'AI agents: when you message one of your agents, we send its name, description and instructions, the memory it keeps about you, its upcoming reminders, the titles of the notes it has written (and the text of any it opens to answer you), your local date, time and time zone, and the last 20 messages of that chat. If you send your agent a voice message, we also send the recording, to turn it into text the agent can read. We do not send your email address, your other chats or the notes you write yourself.',
             'Note summaries: the title and text of the note you ask to summarise.',
             'Handwriting to text: an image of the handwriting you select.',
           ],
@@ -133,7 +133,7 @@ const privacy: LegalDoc = {
         'We share data only with the providers that run the service for us. Except for AI model providers (see "AI features" above), their terms limit their use of it to providing their service to us:',
         {
           list: [
-            'Cloudflare: hosts our API, database (D1), realtime chat (Durable Objects) and profile photo storage (R2).',
+            'Cloudflare: hosts our API, database (D1), realtime chat (Durable Objects) and storage for profile photos, note photos and voice messages (R2).',
             'Vercel: hosts the web app at sisodev.com and our admin dashboard.',
             'Resend: delivers verification and password reset emails.',
             'OpenRouter and the AI model providers it routes to: run the AI features, as described in "AI features" above.',
@@ -161,6 +161,7 @@ const privacy: LegalDoc = {
             'Rate-limit counters: minutes to hours.',
             'Account security log: 90 days.',
             'AI agents, their chats, memory, notes and reminders: until you delete them, the agent or your account.',
+            'Voice messages: until you delete the message, its chat or your account.',
             'AI activity records: the most recent 300 per agent chat, until the chat is deleted; daily counts per agent: 90 days.',
             'Your monthly AI usage totals: until you delete your account.',
             'AI usage records: 365 days. If you delete the agent or your account sooner, we remove the link to your account and chat and keep only the usage numbers with the agent\'s internal ID.',

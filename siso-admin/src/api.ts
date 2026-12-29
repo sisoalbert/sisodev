@@ -276,6 +276,7 @@ export type AgentTraceStep =
       cost?: number;
     }
   | { kind: "tool"; name: string; args: unknown; ok: boolean; result: unknown; ms: number }
+  | { kind: "transcription"; model: string; ms: number; ok: boolean; error?: string; cost?: number }
   | { kind: "reminder"; reminderId: string; title: string };
 
 export type AgentRun = {
@@ -298,6 +299,8 @@ export type ThreadMessage = {
   senderId: string;
   text: string;
   createdAt: string;
+  /** Set on a voice message. */
+  audio?: { duration: number; transcription: string | null };
 };
 
 export type AgentThread = {

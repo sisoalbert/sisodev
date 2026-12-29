@@ -4,9 +4,10 @@ export type AgentStatus = 'running' | 'idle';
 
 /**
  * A reply makes at most 3 model calls of up to 60 seconds each (siso-backend/src/lib/agent-tools.ts),
+ * after up to 45 seconds to transcribe a voice message,
  * so an unanswered message older than this failed and is not being worked on.
  */
-const MAX_REPLY_MS = 200_000;
+const MAX_REPLY_MS = 245_000;
 
 /**
  * Whether the agent is writing a reply. The backend starts one for every message you send and always

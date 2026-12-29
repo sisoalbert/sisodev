@@ -2,7 +2,7 @@
   "expo": {
     "name": "Siso",
     "slug": "siso",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "siso",
@@ -69,14 +69,14 @@
         {
           "photosPermission": "Allow $(PRODUCT_NAME) to access your photos so you can choose a profile picture.",
           "cameraPermission": false,
-          "microphonePermission": false
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use your microphone so you can send voice messages."
         }
       ],
       [
         "expo-audio",
         {
-          "microphonePermission": false,
-          "recordAudioAndroid": false,
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use your microphone so you can send voice messages.",
+          "recordAudioAndroid": true,
           "enableBackgroundPlayback": false
         }
       ],

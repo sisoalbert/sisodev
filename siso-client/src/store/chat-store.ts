@@ -11,7 +11,11 @@ import {
   type MessageReaction,
   type MessageReactionUpdate,
   openDirectChat as openDirectChatRequest,
+  type VoiceMessage,
+  type VoiceUpdate,
 } from '@/lib/chat-api';
+import { clearVoiceFiles, forgetVoiceFile } from '@/lib/voice-files';
+import { stopVoice, useVoicePlayer } from '@/lib/voice-player';
 
 export type ChatMessageItem = {
   id: string;
@@ -24,7 +28,19 @@ export type ChatMessageItem = {
   reactions?: MessageReaction[];
   /** Version of `reactions` from the server; an update with a lower one is ignored. */
   reactionsRev?: number;
+  /** Set on a voice message. The recording is found by `voiceFileKey` (lib/voice-files.ts). */
+  audio?: VoiceMessage;
 };
+
+/** The same before and after a sent recording is acknowledged, so it is never downloaded back. */
+export function voiceFileKey(message: Pick<ChatMessageItem, 'id' | 'clientId'>): string {
+  return message.clientId ?? message.id;
+}
+
+/** Transcription only ever goes from waiting to settled, so the settled copy is the newer one. */
+function isVoiceSettled(audio: VoiceMessage | undefined): boolean {
+  return audio?.transcriptionStatus === 'done' || audio?.transcriptionStatus === 'failed';
+}
 
 export type ThreadState = {
   messages: ChatMessageItem[];
@@ -57,6 +73,7 @@ function toMessageItem(message: ChatMessage): ChatMessageItem {
     status: 'sent',
     reactions: message.reactions,
     reactionsRev: message.reactionsRev,
+    audio: message.audio,
   };
 }
 
@@ -79,7 +96,7 @@ function upsertConversation(
 /**
  * Merges incoming messages with existing thread messages, deduplicating by server `id` and
  * `(senderId, clientId)` so optimistic bubbles cleanly reconcile into server messages.
- * The cached copy of a message is kept, with whichever reactions are newer.
+ * The cached copy of a message is kept, with whichever reactions and transcription are newer.
  * Always ordered newest-first (unsent local bubbles first, then persisted by `seq DESC`).
  */
 function mergeMessages(
@@ -96,9 +113,13 @@ function mergeMessages(
     ...all.filter((item) => item.status !== 'sent'),
   ];
 
-  // Reactions are the one part of a sent message that changes after it was sent.
+  // Reactions and transcriptions are the parts of a sent message that change after it was sent.
   const newestReactions = new Map<string, ChatMessageItem>();
+  const settledVoice = new Map<string, VoiceMessage>();
   for (const item of all) {
+    if (item.audio && isVoiceSettled(item.audio)) {
+      settledVoice.set(item.id, item.audio);
+    }
     const known = newestReactions.get(item.id);
     if (!known || (item.reactionsRev ?? 0) > (known.reactionsRev ?? 0)) {
       newestReactions.set(item.id, item);
@@ -121,9 +142,15 @@ function mergeMessages(
       byClientKey.set(clientKey, item);
     }
     const newest = newestReactions.get(item.id);
+    const audio = settledVoice.get(item.id) ?? item.audio;
     deduped.push(
-      newest && newest !== item
-        ? { ...item, reactions: newest.reactions, reactionsRev: newest.reactionsRev }
+      (newest && newest !== item) || audio !== item.audio
+        ? {
+            ...item,
+            reactions: (newest ?? item).reactions,
+            reactionsRev: (newest ?? item).reactionsRev,
+            audio,
+          }
         : item
     );
   }
@@ -185,6 +212,8 @@ type ChatState = {
   removeMessages: (conversationId: string, messageIds: string[]) => void;
   /** Applies reactions from the server, skipping any older than what is shown. */
   applyReactions: (conversationId: string, updates: MessageReactionUpdate[]) => void;
+  /** Applies transcriptions of voice messages. */
+  applyVoiceUpdates: (conversationId: string, updates: VoiceUpdate[]) => void;
   /** Shows a reaction before the server has confirmed it (or takes a refused one back). */
   showReactions: (
     conversationId: string,
@@ -608,6 +637,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
         deletedMessageIds[id] = true;
       }
       const current = state.threads[conversationId];
+      for (const item of current?.messages ?? []) {
+        if (item.audio && deletedMessageIds[item.id]) {
+          const key = voiceFileKey(item);
+          if (useVoicePlayer.getState().key === key) {
+            stopVoice();
+          }
+          forgetVoiceFile(key);
+        }
+      }
       return {
         deletedMessageIds,
         threads: current
@@ -641,6 +679,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
               return update && update.reactionsRev >= (item.reactionsRev ?? 0)
                 ? { ...item, reactions: update.reactions, reactionsRev: update.reactionsRev }
                 : item;
+            }),
+          },
+        },
+      };
+    });
+  },
+
+  applyVoiceUpdates: (conversationId, updates) => {
+    set((state) => {
+      const current = state.threads[conversationId];
+      if (!current || updates.length === 0) {
+        return state;
+      }
+      const byId = new Map(updates.map((update) => [update.messageId, update.audio]));
+      return {
+        threads: {
+          ...state.threads,
+          [conversationId]: {
+            ...current,
+            messages: current.messages.map((item) => {
+              const audio = byId.get(item.id);
+              return audio && !isVoiceSettled(item.audio) ? { ...item, audio } : item;
             }),
           },
         },
@@ -820,7 +880,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
   },
 
-  reset: () =>
+  reset: () => {
+    stopVoice();
+    clearVoiceFiles();
     set({
       conversations: [],
       conversationsStatus: 'idle',
@@ -828,5 +890,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       deletedConversationIds: {},
       deletedMessageIds: {},
       threads: {},
-    }),
+    });
+  },
 }));

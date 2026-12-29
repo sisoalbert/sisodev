@@ -43,12 +43,13 @@ export default defineConfig(({ mode }) => {
         ALLOWED_ORIGINS: bindings.text(
           isProd
             ? "https://www.sisodev.com,https://sisodev.com,https://admin.sisodev.com,http://localhost:8081"
-            : "http://localhost:8081,http://localhost:19006,http://localhost:5174"
+            : "http://localhost:8081,http://localhost:8082,http://localhost:19006,http://localhost:5174"
         ),
         // Profile photos live in R2 and are served publicly by this Worker on the assets domain.
         AVATARS: bindings.r2({ name: "siso-assets" }),
         // Images inside notes live in a separate PRIVATE bucket: no public domain, no r2.dev URL.
-        // Only the authenticated /api/v1/notes/:id/assets routes read or write it.
+        // Only the authenticated /api/v1/notes/:id/assets routes read or write it. Voice messages
+        // are in it too, under `voice/`, behind /api/v1/chats (docs/voice-messages.md).
         NOTE_FILES: bindings.r2({ name: "siso-note-files" }),
         ASSETS_BASE_URL: bindings.text(
           isProd ? "https://assets.sisodev.com" : "http://localhost:5173"
