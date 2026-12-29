@@ -195,6 +195,7 @@ export default function AgentNoteScreen() {
               fontSize={16}
               lineHeight={25}
               color={theme.text}
+              variant="document"
               blockGap={12}
             />
           </>

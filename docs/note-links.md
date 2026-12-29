@@ -16,7 +16,7 @@ Addresses are checked by `normalizeUrl` (`lib/links.ts`): `example.com` becomes 
 
 ## How it works
 
-- **Reading mode** draws each text segment with `EnrichedMarkdownText` (`components/notes/read-only-text.tsx`) instead of the editor. It uses the same font size, line height and heading sizes, so the text lands where it does in the editor and page ink stays aligned. `linkRecognition` (`URL_PATTERN`) makes bare URLs tappable without changing the stored Markdown.
+- **Reading mode** draws each text segment with `EnrichedMarkdownText` (`components/notes/read-only-text.tsx`) instead of the editor. It uses the same font size, line height and heading sizes, so the text lands where it does in the editor and page ink stays aligned. `linkRecognition` (`URL_PATTERN`) makes bare URLs tappable without changing the stored Markdown. The parser flags (`EDITOR_FLAGS`) match the editor's: strikethrough and underline are on, LaTeX is off, and single line breaks and blank lines are kept. Agent notes pass `variant="document"` to be read as ordinary Markdown (with strikethrough).
 - **The editor wrapper** (`components/notes/rich-page-editor.tsx`) gives every platform the same three actions, `applyLink`, `editLink` and `unlink`:
   - Native uses the editor's own `setLink`, `insertLink` and `removeLink`.
   - The web editor renders `[text](url)` links but has no link commands (`react-native-enriched-markdown` 1.2.0 lists them as not implemented on web). The wrapper puts a private marker where the text goes (`insertText` replaces the selection), reads the Markdown, swaps the marker for `[text](url)` (or rewrites/removes the existing link by its address) and loads the result back with `setValue`.
