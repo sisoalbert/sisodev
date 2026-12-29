@@ -15,15 +15,10 @@ import { useTheme } from '@/hooks/use-theme';
 import { type AgentNote, getAgentNote } from '@/lib/agent-notes-api';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { haptic } from '@/lib/haptics';
-import { markdownToPlainText } from '@/lib/markdown-text';
+import { markdownToPlainText, withoutImages } from '@/lib/markdown-text';
 import { formatReminderTime } from '@/lib/reminder-format';
 import { shareNote } from '@/lib/share';
 import { useAgentNotesStore } from '@/store/agent-notes-store';
-
-/** An AI model wrote this text, so its images are dropped: drawing one would call a web address. */
-function withoutImages(markdown: string): string {
-  return markdown.replace(/!(?=\[)/g, '').replace(/<img\b[^>]*>/gi, '');
-}
 
 function ActionButton({
   label,

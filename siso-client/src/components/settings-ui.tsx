@@ -152,7 +152,8 @@ export function HeaderButton({ accessibilityLabel, onPress, children }: HeaderBu
 
 type SubPageProps = PropsWithChildren<{
   title: string;
-  subtitle?: string;
+  /** Plain text, or an element drawn as it is (e.g. text with links). */
+  subtitle?: ReactNode;
   /** Where the back button goes when there is no history (e.g. a page opened from a link). */
   backHref?: Href;
   /** Shown at the top right, opposite the back button (a `HeaderButton`). */
@@ -218,11 +219,13 @@ export function SubPage({
           <ThemedText accessibilityRole="header" style={styles.pageTitle}>
             {title}
           </ThemedText>
-          {subtitle ? (
+          {typeof subtitle === 'string' && subtitle !== '' ? (
             <ThemedText themeColor="textSecondary" style={styles.pageSubtitle}>
               {subtitle}
             </ThemedText>
-          ) : null}
+          ) : (
+            subtitle
+          )}
         </View>
 
         {children}

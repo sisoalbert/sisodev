@@ -63,3 +63,8 @@ export function markdownToPlainText(markdown: string): string {
 export function markdownPreview(markdown: string): string {
   return markdownToPlainText(markdown).replace(/\s+/g, ' ').trim();
 }
+
+/** For text an AI model may have written. Its images are dropped, because drawing one would call a web address. */
+export function withoutImages(markdown: string): string {
+  return markdown.replace(/!(?=\[)/g, '').replace(/<img\b[^>]*>/gi, '');
+}

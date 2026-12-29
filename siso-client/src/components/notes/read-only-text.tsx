@@ -30,6 +30,8 @@ type Props = {
   variant?: 'editor' | 'document';
   /** Space after each block. None by default, to match the editor. */
   blockGap?: number;
+  /** For dark backgrounds, where the default blue is hard to read. */
+  linkColor?: string;
 };
 
 /**
@@ -41,7 +43,7 @@ const LIST_INDENT = 18;
 const LIST_GAP = 7;
 
 /** Matches the editor's sizes and line heights (`headingStyle` in `rich-page-editor.tsx`). */
-function styleFor(fontSize: number, lineHeight: number, color: string, blockGap: number): MarkdownStyle {
+function styleFor(fontSize: number, lineHeight: number, color: string, blockGap: number, linkColor: string): MarkdownStyle {
   const flush = { marginTop: 0, marginBottom: blockGap };
   const heading = (scale: number) => ({
     fontSize: fontSize * scale,
@@ -70,7 +72,7 @@ function styleFor(fontSize: number, lineHeight: number, color: string, blockGap:
       marginLeft: LIST_INDENT,
       ...flush,
     },
-    link: { color: LINK_COLOR, underline: true },
+    link: { color: linkColor, underline: true },
     strikethrough: { color },
   };
 }
@@ -87,6 +89,7 @@ export function ReadOnlyText({
   color,
   variant = 'editor',
   blockGap = 0,
+  linkColor = LINK_COLOR,
 }: Props) {
   if (markdown.trim() === '') {
     return null;
@@ -94,7 +97,7 @@ export function ReadOnlyText({
   return (
     <EnrichedMarkdownText
       markdown={markdown}
-      markdownStyle={styleFor(fontSize, lineHeight, color, blockGap)}
+      markdownStyle={styleFor(fontSize, lineHeight, color, blockGap, linkColor)}
       md4cFlags={variant === 'editor' ? EDITOR_FLAGS : DOCUMENT_FLAGS}
       linkRecognition={{ text: URL_PATTERN }}
       onLinkPress={({ url }) => {

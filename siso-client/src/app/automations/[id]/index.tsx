@@ -3,13 +3,16 @@ import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AgentAvatar } from '@/components/agent-avatar';
+import { ReadOnlyText } from '@/components/notes/read-only-text';
 import { RandomCreature } from '@/components/random-creature';
 import { ReminderMissing } from '@/components/reminder-missing';
 import { DANGER, Group, Row, SubPage, TINTS } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { useSession } from '@/context/session';
 import { useReminder } from '@/hooks/use-reminder';
+import { useTheme } from '@/hooks/use-theme';
 import { haptic } from '@/lib/haptics';
+import { withoutImages } from '@/lib/markdown-text';
 import {
   describeReminder,
   formatReminderTime,
@@ -36,6 +39,7 @@ const STATE_TINT: Record<ReminderState, string> = {
 
 /** One reminder (`/automations/<id>`): when and how it is sent, with edit and delete. */
 export default function ReminderDetailsScreen() {
+  const theme = useTheme();
   const navigation = useNavigation();
   const { session, user } = useSession();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -103,7 +107,20 @@ export default function ReminderDetailsScreen() {
   };
 
   return (
-    <SubPage title={reminder.title} subtitle={reminder.notes || undefined} backHref="/automations">
+    <SubPage
+      title={reminder.title}
+      subtitle={
+        reminder.notes ? (
+          <ReadOnlyText
+            markdown={withoutImages(reminder.notes)}
+            fontSize={16}
+            lineHeight={23}
+            color={theme.textSecondary}
+            linkColor={TINTS.blue}
+          />
+        ) : undefined
+      }
+      backHref="/automations">
       <Group>
         <Row
           icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}

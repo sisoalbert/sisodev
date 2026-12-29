@@ -113,7 +113,8 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
   dev-build rebuild is needed.
 
 - `siso-client/src/app/automations/[id]/index.tsx` (`/automations/<id>`, opened by tapping a
-  reminder in the list): status and time, repeat, how it is delivered (a chat reminder links to
+  reminder in the list): its notes as rich text (Markdown, with tappable web, mail and phone links,
+  drawn by `ReadOnlyText`; images show as links), status and time, repeat, how it is delivered (a chat reminder links to
   its agent's chat), how often a repeating one was done, when it was created, plus Mark as done, Edit and a two-tap Delete.
 - `siso-client/src/app/automations/[id]/edit.tsx` (`/automations/<id>/edit`): name, notes, time and
   repeat. It sends only the changed fields, so keeping the time never reschedules anything; a
