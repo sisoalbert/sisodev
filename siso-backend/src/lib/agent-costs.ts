@@ -9,7 +9,7 @@ import type { ModelAttempt } from "./openrouter.ts";
 /** Rows older than this are deleted by the hourly scheduled run. */
 export const MODEL_CALL_RETENTION_DAYS = 365;
 
-/** One request, plus which of the run's model calls it was for (1-based). */
+/** One request, plus which of the run's model calls it was for (1-based; 0 is a transcription). */
 export type AgentModelCall = ModelAttempt & { callIndex: number };
 
 /**

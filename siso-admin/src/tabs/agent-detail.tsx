@@ -333,7 +333,12 @@ function ThreadCard(props: {
                 <div className="thread-meta muted small">
                   {fromAgent ? props.agentName : "Owner"} · {dateTime(m.createdAt)} · #{m.seq}
                 </div>
-                <div className="bubble">{m.text}</div>
+                <div className="bubble">
+                  {m.text}
+                  {m.audio && (
+                    <div className="small">{m.audio.transcription ?? "Not transcribed"}</div>
+                  )}
+                </div>
                 {run ? (
                   <RunCard run={run} />
                 ) : (
@@ -427,6 +432,22 @@ function StepView({ step, index }: { step: AgentTraceStep; index: number }) {
           <div className="small">Asked for: {step.toolCalls.map(toolLabel).join(", ")}</div>
         )}
         {step.text && <pre className="pre-json">{step.text}</pre>}
+      </div>
+    );
+  }
+  if (step.kind === "transcription") {
+    return (
+      <div className="step">
+        <div className="step-head">
+          <span className="step-index">{index}</span>
+          <span className="strong">Voice message transcribed</span>
+          <Badge tone={step.ok ? "good" : "bad"}>{step.ok ? "OK" : "Failed"}</Badge>
+          <span className="muted small">
+            {step.model} · {num(step.ms)} ms
+            {step.cost !== undefined && ` · cost ${costWithRand(step.cost)}`}
+          </span>
+        </div>
+        {step.error && <div className="small bad-text">{step.error}</div>}
       </div>
     );
   }

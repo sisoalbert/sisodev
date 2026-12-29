@@ -32,6 +32,10 @@ function getBuffer(ctx: AudioContext, kind: ChimeKind): AudioBuffer {
   return buffer;
 }
 
+/** Browsers have no audio session to switch; these match the native file. */
+export async function enterVoiceAudioMode(): Promise<void> {}
+export function restoreChatAudioMode(): void {}
+
 /** Creates the audio context and renders the chimes ahead of time. */
 export function preloadChatSounds(): void {
   try {

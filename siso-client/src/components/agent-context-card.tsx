@@ -78,7 +78,12 @@ export function AgentContextCard({
 
   const context = buildAgentContext(
     details,
-    thread?.status === 'ready' ? thread.messages.filter((item) => item.status === 'sent') : null
+    thread?.status === 'ready'
+      ? thread.messages
+          .filter((item) => item.status === 'sent')
+          // The agent reads what was said in a voice message.
+          .map((item) => ({ ...item, text: item.audio?.transcription ?? item.text }))
+      : null
   );
   const usedShare = formatShare(context.used, context.window);
   const freeColor = theme.backgroundSelected;

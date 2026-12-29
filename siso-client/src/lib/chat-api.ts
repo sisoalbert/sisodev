@@ -1,5 +1,6 @@
 import { API_BASE_URL, AuthApiError, authFetch, parseErrorMessage } from '@/lib/auth-api';
 import type { AgentAppearance } from '@/lib/frog';
+import { uploadVoice } from '@/lib/voice-files';
 
 export const MAX_CHAT_MESSAGE_LENGTH = 4000;
 
@@ -24,6 +25,25 @@ export type MessageReactionState = {
 
 export type MessageReactionUpdate = MessageReactionState & { messageId: string };
 
+/** A voice message's details; the recording itself is fetched when it is played. */
+export type VoiceMessage = {
+  /** Seconds. */
+  duration: number;
+  /** Up to 100 levels, 0-31. */
+  waveform: number[];
+  /** Null in chats between people, which are never transcribed (docs/voice-messages.md). */
+  transcriptionStatus: 'pending' | 'done' | 'failed' | null;
+  transcription: string | null;
+};
+
+export type VoiceUpdate = { messageId: string; audio: VoiceMessage };
+
+/** Recordings stop here (the server refuses longer ones). */
+export const MAX_VOICE_SECONDS = 300;
+
+/** What the server puts in `text` for a voice message, for previews and older app versions. */
+export const VOICE_MESSAGE_TEXT = '🎤 Voice message';
+
 /** The reaction fields are missing from a server older than reactions. */
 export type ChatMessage = Partial<MessageReactionState> & {
   id: string;
@@ -32,6 +52,8 @@ export type ChatMessage = Partial<MessageReactionState> & {
   senderId: string;
   text: string;
   createdAt: string;
+  /** Set on a voice message. */
+  audio?: VoiceMessage;
 };
 
 export type ConversationLastMessage = {
@@ -72,10 +94,13 @@ export type RoomServerEvent =
       deletedMessageIds?: string[];
       /** Recent reaction changes; missing from a server older than reactions. */
       reactionUpdates?: MessageReactionUpdate[];
+      /** Recent transcriptions; missing from a server older than voice messages. */
+      voiceUpdates?: VoiceUpdate[];
     }
   | { type: 'message.created'; message: ChatMessage }
   | { type: 'message.deleted'; messageId: string }
   | ({ type: 'message.reactions' } & MessageReactionUpdate)
+  | ({ type: 'message.voice' } & VoiceUpdate)
   | { type: 'read.updated'; userId: string; readSeq: number; readAt: string }
   | { type: 'error'; code: string; message: string; clientId?: string };
 
@@ -212,6 +237,49 @@ export async function sendMessageHttp(
     myReadSeq: number;
     peerReadSeq: number;
   };
+}
+
+/** Uploads and sends a recording. Safe to retry with the same `clientId`. */
+export async function sendVoiceMessage(
+  token: string,
+  conversationId: string,
+  input: { uri: string; clientId: string; duration: number; waveform: number[] }
+): Promise<{ message: ChatMessage; myReadSeq: number; peerReadSeq: number }> {
+  const params = new URLSearchParams({
+    clientId: input.clientId,
+    duration: String(input.duration),
+    waveform: input.waveform.join(','),
+  });
+  let response: Response;
+  try {
+    response = await uploadVoice(
+      `${API_BASE_URL}/api/v1/chats/${encodeURIComponent(conversationId)}/voice?${params}`,
+      authHeaders(token),
+      input.uri
+    );
+  } catch {
+    throw new AuthApiError('Unable to reach the server. Check your connection and try again.', 0);
+  }
+  await expectOk(response);
+  return (await response.json()) as {
+    message: ChatMessage;
+    myReadSeq: number;
+    peerReadSeq: number;
+  };
+}
+
+/** Downloads a voice message's recording. */
+export async function fetchVoiceRecording(
+  token: string,
+  conversationId: string,
+  messageId: string
+): Promise<Response> {
+  return expectOk(
+    await authFetch(
+      `/api/v1/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/audio`,
+      { method: 'GET', headers: authHeaders(token) }
+    )
+  );
 }
 
 /** Adds (`active`) or removes your emoji on a message. Returns the message's reactions after it. */

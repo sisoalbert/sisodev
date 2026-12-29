@@ -345,6 +345,7 @@ describe("1:1 realtime chats", () => {
         lastSeq: 0,
         deletedMessageIds: [],
         reactionUpdates: [],
+        voiceUpdates: [],
       });
       expect(await bobRoom.nextJson()).toEqual({
         type: "room.ready",
@@ -353,6 +354,7 @@ describe("1:1 realtime chats", () => {
         lastSeq: 0,
         deletedMessageIds: [],
         reactionUpdates: [],
+        voiceUpdates: [],
       });
 
       // Alice sends a message over WebSocket with clientId

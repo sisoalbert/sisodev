@@ -44,6 +44,15 @@ export type AgentTraceStep =
       result: JsonValue;
       ms: number;
     }
+  | {
+      /** A voice message turned into text before the reply. The text itself stays on the message. */
+      kind: "transcription";
+      model: string;
+      ms: number;
+      ok: boolean;
+      error?: string;
+      cost?: number;
+    }
   | { kind: "reminder"; reminderId: string; title: string };
 
 export type AgentRunTrigger = "reply" | "reminder";
@@ -99,6 +108,8 @@ export function redactRunSteps(stepsJson: string): string {
         }
         case "tool":
           return { ...step, args: null, result: null };
+        case "transcription":
+          return step;
         case "reminder":
           return { ...step, title: "" };
       }

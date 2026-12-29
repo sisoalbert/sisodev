@@ -39,6 +39,22 @@ function prepare(): Promise<boolean> {
   return ready;
 }
 
+/** Voice messages play even with the silent switch on, and pause other audio. */
+export async function enterVoiceAudioMode(): Promise<void> {
+  await setAudioModeAsync({
+    playsInSilentMode: true,
+    interruptionMode: 'doNotMix',
+    shouldPlayInBackground: false,
+    allowsRecording: false,
+  }).catch(() => undefined);
+}
+
+/** Back to the chimes' own mode after playing or recording a voice message. */
+export function restoreChatAudioMode(): void {
+  ready = null;
+  void prepare();
+}
+
 /** Loads the chimes ahead of time so the first one plays without delay. */
 export function preloadChatSounds(): void {
   void prepare();

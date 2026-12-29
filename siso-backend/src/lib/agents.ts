@@ -164,6 +164,13 @@ export function stampOwnerMessage(text: string, sentAt: string, timeZone: string
   return `[Sent ${formatLocal(Date.parse(sentAt), timeZone)}] ${text}`;
 }
 
+/** A voice message as the model sees it (docs/voice-messages.md). */
+export function describeVoiceMessage(transcription: string | null): string {
+  return transcription === null
+    ? "(voice message that could not be transcribed)"
+    : `(voice message, transcribed) ${transcription}`;
+}
+
 /** Removes a stamp the model copied onto its own reply. */
 export function stripMessageStamp(text: string): string {
   return text.replace(/^(?:\s*\[Sent [^\]\n]{1,60}\])+\s*/, "");
@@ -201,6 +208,9 @@ export function buildAgentSystemPrompt(persona: AgentPersona, context?: AgentPro
   );
 
   if (context) {
+    parts.push(
+      "Voice messages: your owner can talk to you. Their recording is transcribed automatically and marked (voice message, transcribed). Answer what they said as usual; if a word looks misheard and it matters, ask. If one could not be transcribed, ask them to repeat it or type it. You reply in text and cannot send audio."
+    );
     const zoneNote =
       context.timeZone === DEFAULT_TIME_ZONE && !persona.ownerTimeZone
         ? " (your owner's time zone is not known yet, so times are in UTC; say so when you set a reminder)"
