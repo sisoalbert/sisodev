@@ -6,7 +6,14 @@
  */
 import { addMemoryFact, changeAgentMemory, removeMemoryFact } from "./agent-memory.ts";
 import type { AgentModelCall } from "./agent-costs.ts";
-import { type AgentTraceStep, cutJson, cutText, traceArgs } from "./agent-trace.ts";
+import {
+  type AgentNoteRow,
+  createAgentNote,
+  deleteAgentNote,
+  readAgentNote,
+  updateAgentNote,
+} from "./agent-notes.ts";
+import { type AgentTraceStep, cutText, traceToolCall } from "./agent-trace.ts";
 import {
   type AgentChatTurn,
   type AgentToolCall,
@@ -187,6 +194,83 @@ export const AGENT_TOOLS: AgentToolSpec[] = [
       parameters: {
         type: "object",
         properties: { id: { type: "string", description: "The memory id, e.g. k3f9a2." } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_note",
+      description:
+        "Write a new note of your own, which your owner can read in the app's Notes tab. For longer things worth keeping: a list, plan, draft or summary.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "Short title (max 120 characters)." },
+          content: {
+            type: "string",
+            description:
+              "The note in Markdown, without the title. Under about 4000 characters; add more with update_note.",
+          },
+        },
+        required: ["title", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_note",
+      description: "Read one of your notes: its full text and its revision.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "The note id." } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_note",
+      description:
+        "Change one of your notes. Give a new title, or one kind of text change, or both: append to add to the end, find with replace to change one passage, or content with revision to rewrite it all.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The note id." },
+          title: { type: "string", description: "A new title." },
+          append: { type: "string", description: "Markdown to add on a new line at the end." },
+          find: {
+            type: "string",
+            description: "Text to change, copied exactly from read_note. It must appear only once.",
+          },
+          replace: {
+            type: "string",
+            description: "What to put in place of find. An empty string removes it.",
+          },
+          content: {
+            type: "string",
+            description: "The whole new text, replacing everything. Use read_note first.",
+          },
+          revision: {
+            type: "integer",
+            description: "The revision read_note returned. Required with content.",
+          },
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_note",
+      description: "Delete one of your notes for good. Only when your owner clearly asks for it.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "The note id." } },
         required: ["id"],
       },
     },
@@ -644,6 +728,60 @@ async function listRemindersTool(ctx: AgentToolContext): Promise<ToolResult> {
   };
 }
 
+/** What a write returns to the model: the revision lets it go on to rewrite, the text is not repeated. */
+function savedNote(note: AgentNoteRow): Record<string, unknown> {
+  return { id: note.id, title: note.title, revision: note.revision, length: note.content.length };
+}
+
+async function createNoteTool(args: Record<string, unknown>, ctx: AgentToolContext): Promise<ToolResult> {
+  const result = await createAgentNote(
+    ctx,
+    { title: stringArg(args, "title") ?? "", content: stringArg(args, "content") ?? "" },
+    ctx.now
+  );
+  return result.ok
+    ? { ok: true, message: `Saved the note "${result.note.title}".`, note: savedNote(result.note) }
+    : result;
+}
+
+async function readNoteTool(args: Record<string, unknown>, ctx: AgentToolContext): Promise<ToolResult> {
+  const result = await readAgentNote(ctx, stringArg(args, "id") ?? "");
+  if (!result.ok) {
+    return result;
+  }
+  const { id, title, content, revision } = result.note;
+  return { ok: true, message: `Read the note "${title}".`, note: { id, title, content, revision } };
+}
+
+/** Models often fill unused optional arguments with an empty string; those count as left out. */
+function filledArg(args: Record<string, unknown>, key: string): string | undefined {
+  return stringArg(args, key) || undefined;
+}
+
+async function updateNoteTool(args: Record<string, unknown>, ctx: AgentToolContext): Promise<ToolResult> {
+  const result = await updateAgentNote(
+    ctx,
+    stringArg(args, "id") ?? "",
+    {
+      title: filledArg(args, "title"),
+      append: filledArg(args, "append"),
+      find: filledArg(args, "find"),
+      replace: stringArg(args, "replace"),
+      content: filledArg(args, "content"),
+      revision: args.revision === undefined ? undefined : Number(args.revision),
+    },
+    ctx.now
+  );
+  return result.ok
+    ? { ok: true, message: `Updated the note "${result.note.title}".`, note: savedNote(result.note) }
+    : result;
+}
+
+async function deleteNoteTool(args: Record<string, unknown>, ctx: AgentToolContext): Promise<ToolResult> {
+  const result = await deleteAgentNote(ctx, stringArg(args, "id") ?? "");
+  return result.ok ? { ok: true, message: `Deleted the note "${result.title}".` } : result;
+}
+
 /** Runs one tool call. Never throws: errors become a result the model can read. */
 export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): Promise<ToolResult> {
   let args: Record<string, unknown> = {};
@@ -655,7 +793,14 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
       return { ok: false, error: "Arguments must be a JSON object" };
     }
   } catch {
-    return { ok: false, error: "Arguments are not valid JSON" };
+    // Usually a long note cut off at the model's output limit.
+    return call.function.name === "create_note" || call.function.name === "update_note"
+      ? {
+          ok: false,
+          error: "The note text was cut off, so nothing was saved.",
+          next_step: "Write it in shorter parts: the first part now, then update_note with append.",
+        }
+      : { ok: false, error: "Arguments are not valid JSON" };
   }
 
   try {
@@ -686,6 +831,14 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
         );
         return result.ok ? { ok: true, message: result.message } : result;
       }
+      case "create_note":
+        return await createNoteTool(args, ctx);
+      case "read_note":
+        return await readNoteTool(args, ctx);
+      case "update_note":
+        return await updateNoteTool(args, ctx);
+      case "delete_note":
+        return await deleteNoteTool(args, ctx);
       default:
         return { ok: false, error: `Unknown tool: ${call.function.name}` };
     }
@@ -797,9 +950,8 @@ export async function runAgentTurn(params: {
       steps.push({
         kind: "tool",
         name: toolCall.function.name,
-        args: traceArgs(toolCall.function.arguments),
+        ...traceToolCall(toolCall.function.name, toolCall.function.arguments, outcome),
         ok: outcome.ok,
-        result: cutJson(outcome),
         ms: Date.now() - toolStarted,
       });
       lastConfirmations.push(outcome.ok ? outcome.message : describeToolError(outcome));

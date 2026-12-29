@@ -10,11 +10,13 @@ type Props = {
   fontSize: number;
   lineHeight: number;
   color: string;
+  /** Space after each block. None by default, to match the editor. */
+  blockGap?: number;
 };
 
 /** Heading sizes match the editor's (`headingStyle` in `rich-page-editor.tsx`). */
-function styleFor(fontSize: number, lineHeight: number, color: string): MarkdownStyle {
-  const flush = { marginTop: 0, marginBottom: 0 };
+function styleFor(fontSize: number, lineHeight: number, color: string, blockGap: number): MarkdownStyle {
+  const flush = { marginTop: 0, marginBottom: blockGap };
   return {
     paragraph: { fontSize, lineHeight, color, ...flush },
     h1: { fontSize: fontSize * 1.7, fontWeight: 'bold', color, ...flush },
@@ -30,14 +32,14 @@ function styleFor(fontSize: number, lineHeight: number, color: string): Markdown
  * `[text](url)` links and bare URLs (`https://…`, `www.…`) are tappable. Only web, mail and
  * phone links open (`lib/links.ts`).
  */
-export function ReadOnlyText({ markdown, fontSize, lineHeight, color }: Props) {
+export function ReadOnlyText({ markdown, fontSize, lineHeight, color, blockGap = 0 }: Props) {
   if (markdown.trim() === '') {
     return null;
   }
   return (
     <EnrichedMarkdownText
       markdown={markdown}
-      markdownStyle={styleFor(fontSize, lineHeight, color)}
+      markdownStyle={styleFor(fontSize, lineHeight, color, blockGap)}
       linkRecognition={{ text: URL_PATTERN }}
       onLinkPress={({ url }) => {
         openLink(url);

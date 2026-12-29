@@ -201,6 +201,10 @@ describe("chat reminders", () => {
       "snooze_reminder",
       "add_memory",
       "remove_memory",
+      "create_note",
+      "read_note",
+      "update_note",
+      "delete_note",
     ]);
     expect(modelRequests[0].messages[0].content).toContain(`time zone ${SAST}`);
 

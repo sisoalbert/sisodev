@@ -37,6 +37,16 @@ const CAPABILITIES: Record<string, Capability> = {
     subtitle: 'Only ones set in this chat',
     icon: { ios: 'bell.slash', android: 'notifications_off', web: 'notifications_off' },
   },
+  complete_reminder: {
+    title: 'Mark reminders done',
+    subtitle: 'When you say you did it',
+    icon: { ios: 'checkmark.circle', android: 'check_circle', web: 'check_circle' },
+  },
+  snooze_reminder: {
+    title: 'Ask again later',
+    subtitle: 'When you need more time',
+    icon: { ios: 'clock', android: 'schedule', web: 'schedule' },
+  },
   add_memory: {
     title: 'Remember facts',
     subtitle: 'Saves what matters about you',
@@ -46,6 +56,26 @@ const CAPABILITIES: Record<string, Capability> = {
     title: 'Forget facts',
     subtitle: 'Removes wrong or old ones',
     icon: { ios: 'minus.circle', android: 'do_not_disturb_on', web: 'do_not_disturb_on' },
+  },
+  create_note: {
+    title: 'Write notes',
+    subtitle: 'Shown in your Notes tab',
+    icon: { ios: 'square.and.pencil', android: 'edit_note', web: 'edit_note' },
+  },
+  read_note: {
+    title: 'Read its notes',
+    subtitle: 'Never the ones you wrote',
+    icon: { ios: 'doc.text', android: 'description', web: 'description' },
+  },
+  update_note: {
+    title: 'Update its notes',
+    subtitle: 'Adds to, edits or rewrites them',
+    icon: { ios: 'pencil', android: 'edit', web: 'edit' },
+  },
+  delete_note: {
+    title: 'Delete its notes',
+    subtitle: 'When you ask it to',
+    icon: { ios: 'trash', android: 'delete', web: 'delete' },
   },
 };
 
@@ -182,7 +212,7 @@ export function AgentDetailsSections({
     );
   }
 
-  const { agent, environment, capabilities, usage, scheduledReminders, runs } = details;
+  const { agent, environment, capabilities, usage, scheduledReminders, noteCount = 0, runs } = details;
 
   return (
     <>
@@ -285,15 +315,26 @@ export function AgentDetailsSections({
         </Group>
       </View>
 
-      {scheduledReminders > 0 ? (
+      {scheduledReminders > 0 || noteCount > 0 ? (
         <Group>
-          <Row
-            icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
-            tint={TINTS.green}
-            title={plural(scheduledReminders, 'upcoming reminder')}
-            subtitle="See them in Automations"
-            onPress={() => router.push('/automations')}
-          />
+          {scheduledReminders > 0 ? (
+            <Row
+              icon={{ ios: 'clock', android: 'schedule', web: 'schedule' }}
+              tint={TINTS.green}
+              title={plural(scheduledReminders, 'upcoming reminder')}
+              subtitle="See them in Automations"
+              onPress={() => router.push('/automations')}
+            />
+          ) : null}
+          {noteCount > 0 ? (
+            <Row
+              icon={{ ios: 'doc.text', android: 'description', web: 'description' }}
+              tint={TINTS.amber}
+              title={plural(noteCount, 'note')}
+              subtitle="See them in Notes"
+              onPress={() => router.push('/notes')}
+            />
+          ) : null}
         </Group>
       ) : null}
 

@@ -27,6 +27,10 @@ const TOOL_LABELS: Record<string, string> = {
   snooze_reminder: "Snooze reminder",
   add_memory: "Add memory",
   remove_memory: "Remove memory",
+  create_note: "Create note",
+  read_note: "Read note",
+  update_note: "Update note",
+  delete_note: "Delete note",
 };
 
 export const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;

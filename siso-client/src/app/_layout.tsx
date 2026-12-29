@@ -18,6 +18,7 @@ import { useSyncTimeZone } from '@/hooks/use-sync-time-zone';
 import { startUploadSync } from '@/lib/asset-sync';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useAgentNotesStore } from '@/store/agent-notes-store';
 import { useAgentsStore } from '@/store/agents-store';
 import { useChatStore } from '@/store/chat-store';
 import { useNotesStore } from '@/store/notes-store';
@@ -35,6 +36,7 @@ function RootNavigator() {
   const resetNotes = useNotesStore((state) => state.reset);
   const resetChats = useChatStore((state) => state.reset);
   const resetAgents = useAgentsStore((state) => state.reset);
+  const resetAgentNotes = useAgentNotesStore((state) => state.reset);
   const resetReminders = useRemindersStore((state) => state.reset);
   const resetNotifications = useNotificationsStore((state) => state.reset);
 
@@ -58,10 +60,11 @@ function RootNavigator() {
       resetNotes();
       resetChats();
       resetAgents();
+      resetAgentNotes();
       resetReminders();
       resetNotifications();
     }
-  }, [session, resetNotes, resetChats, resetAgents, resetReminders, resetNotifications]);
+  }, [session, resetNotes, resetChats, resetAgents, resetAgentNotes, resetReminders, resetNotifications]);
 
   // Public legal pages never depend on the session, so render them right away. This also puts
   // their full text into the static HTML from `expo export` (the session is always "loading"
@@ -88,6 +91,7 @@ function RootNavigator() {
         <Stack.Screen name="agents/create" />
         <Stack.Screen name="agents/memory" />
         <Stack.Screen name="agents/model" />
+        <Stack.Screen name="agents/note" />
         <Stack.Screen name="chat/[id]" />
         <Stack.Screen name="chat/[id]/details" />
         <Stack.Screen name="note/[id]" />

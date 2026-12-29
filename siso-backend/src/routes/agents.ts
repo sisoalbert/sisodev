@@ -169,7 +169,7 @@ agentsRoutes.get("/:id", async (c) => {
     return c.json({ error: "Agent not found" }, 404);
   }
 
-  const [metrics, conversations, reminders, owner] = await db.batch([
+  const [metrics, conversations, reminders, owner, notes] = await db.batch([
     db
       .prepare(
         `SELECT metric, SUM(count) AS count FROM agent_activity_daily
@@ -188,6 +188,7 @@ agentsRoutes.get("/:id", async (c) => {
       )
       .bind(id),
     db.prepare("SELECT timezone FROM users WHERE id = ?1").bind(user.id),
+    db.prepare("SELECT COUNT(*) AS count FROM agent_notes WHERE agent_user_id = ?1").bind(id),
   ]);
 
   const conversation = conversations.results[0] as { id: string } | undefined;
@@ -217,6 +218,7 @@ agentsRoutes.get("/:id", async (c) => {
       })),
       usage: { days: ACTIVITY_DAYS, ...totals },
       scheduledReminders: (reminders.results[0] as { count: number }).count,
+      noteCount: (notes.results[0] as { count: number }).count,
       runs: runs.map(toRunSummary),
     },
     200

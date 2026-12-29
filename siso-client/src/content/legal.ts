@@ -63,8 +63,8 @@ const privacy: LegalDoc = {
           list: [
             'Account data: email address, username (assigned from your email at sign-up, and changeable), optional profile photo, whether your email is verified, the sign-in methods linked to your account and when you created your account.',
             'Content you create: notes, chat messages with other users, read receipts and any automations you set up.',
-            'AI agents: the agents you create (name, username, description, instructions and look), your chats with them, the memory each agent keeps about you (short facts it saves, or that you type in) and the reminders an agent sets for you in its chat.',
-            'AI activity records: for each agent reply or reminder it posts, a record of what the agent did, including the AI model calls and actions it took (such as creating a reminder or saving a memory) with their inputs, results and timings, kept with that chat; and a daily count per agent of replies and actions.',
+            'AI agents: the agents you create (name, username, description, instructions and look), your chats with them, the memory each agent keeps about you (short facts it saves, or that you type in), the notes an agent writes for you and the reminders it sets for you in its chat.',
+            'AI activity records: for each agent reply or reminder it posts, a record of what the agent did, including the AI model calls and actions it took (such as creating a reminder, saving a memory or updating one of its notes) with their inputs, results and timings, kept with that chat. For the notes an agent writes, these records include the title but not the text; and a daily count per agent of replies and actions.',
             'AI usage records: for each request an agent makes to an AI model, which agent, account and chat it was for, the model, the time, whether it worked, and how many tokens it used and what it cost. They do not contain your messages or the agent\'s replies.',
             'Time zone: your device\'s time zone, so agents set reminders at your local time.',
             'Session and security data: for every device you are signed in on, a hashed session token, when the session was created, last used and expires, the IP address, the device user agent and, in the mobile apps, the device model. You can see these devices and sign them out under Connections. We also keep short-lived counters keyed by IP address or account to block brute-force and abuse.',
@@ -84,7 +84,7 @@ const privacy: LegalDoc = {
             'To store and sync your notes, chats and settings across your devices.',
             'To let other users find you by username or exact email address so they can start a chat with you.',
             'To send service emails: email verification, password reset and important account notices. We do not send marketing email.',
-            'To run the AI features you choose to use: replies from your AI agents (with their reminders and memory), note summaries and turning handwriting into text. See "AI features" below.',
+            'To run the AI features you choose to use: replies from your AI agents (with their reminders, memory and notes), note summaries and turning handwriting into text. See "AI features" below.',
             'To operate, troubleshoot and improve AI agents, and to investigate abuse, using the AI activity records described above, and to track what they cost to run, using the AI usage records.',
             'To protect the service: rate limiting, detecting abuse and investigating security incidents.',
             'To meet legal obligations.',
@@ -115,7 +115,7 @@ const privacy: LegalDoc = {
         `${APP_NAME}'s AI features only run when you use them. To produce an answer, we send the content they need to OpenRouter, a service that passes the request to an AI model run by a third-party model provider:`,
         {
           list: [
-            'AI agents: when you message one of your agents, we send its name, description and instructions, the memory it keeps about you, its upcoming reminders, your local date, time and time zone, and the last 20 messages of that chat. We do not send your email address or your other chats.',
+            'AI agents: when you message one of your agents, we send its name, description and instructions, the memory it keeps about you, its upcoming reminders, the titles of the notes it has written (and the text of any it opens to answer you), your local date, time and time zone, and the last 20 messages of that chat. We do not send your email address, your other chats or the notes you write yourself.',
             'Note summaries: the title and text of the note you ask to summarise.',
             'Handwriting to text: an image of the handwriting you select.',
           ],
@@ -128,8 +128,8 @@ const privacy: LegalDoc = {
     {
       heading: '6. Who can see your data',
       blocks: [
-        'Other Siso users can see your username and profile photo, and the messages you send them. Profile photos are served from a public address so they load fast, so treat your photo as public. Notes are private to your account. Your AI agents and your chats with them are private to you: other users cannot see or chat with them.',
-        `Siso administrators can see account details (such as your email, username, sign-up origin, sessions and how much content you have) to run and protect the service. For AI agents only, they can also see an agent's settings, its memory and reminders, and your chat with it, including the AI activity records, to operate, troubleshoot and improve the feature and to investigate abuse. They can also see the AI usage records. Every time an administrator opens one of your agents or its chat, it is recorded in your account's security log. The admin tools do not show your notes or your chats with other people.`,
+        'Other Siso users can see your username and profile photo, and the messages you send them. Profile photos are served from a public address so they load fast, so treat your photo as public. Notes are private to your account. Your AI agents, your chats with them and the notes they write are private to you: other users cannot see them. An agent can only open the notes it wrote itself, not yours or another agent\'s.',
+        `Siso administrators can see account details (such as your email, username, sign-up origin, sessions and how much content you have) to run and protect the service. For AI agents only, they can also see an agent's settings, its memory and reminders, and your chat with it, including the AI activity records, to operate, troubleshoot and improve the feature and to investigate abuse. They can also see the AI usage records. Every time an administrator opens one of your agents or its chat, it is recorded in your account's security log. The admin tools do not show your notes, the text of notes your agents write (unless it is quoted in the agent's chat) or your chats with other people.`,
         'We share data only with the providers that run the service for us. Except for AI model providers (see "AI features" above), their terms limit their use of it to providing their service to us:',
         {
           list: [
@@ -160,13 +160,13 @@ const privacy: LegalDoc = {
             'Verification codes: until used, or a short time after they expire.',
             'Rate-limit counters: minutes to hours.',
             'Account security log: 90 days.',
-            'AI agents, their chats, memory and reminders: until you delete them, the agent or your account.',
+            'AI agents, their chats, memory, notes and reminders: until you delete them, the agent or your account.',
             'AI activity records: the most recent 300 per agent chat, until the chat is deleted; daily counts per agent: 90 days.',
             'Your monthly AI usage totals: until you delete your account.',
             'AI usage records: 365 days. If you delete the agent or your account sooner, we remove the link to your account and chat and keep only the usage numbers with the agent\'s internal ID.',
           ],
         },
-        'Deleting an AI agent deletes its chat, memory, reminders and activity records, but not its AI usage records, which are kept without the link to you as described above. When you delete your account we delete your profile, notes, sessions, verification codes, profile photo, security log and AI agents, and every 1:1 conversation you are part of, for both participants. We keep one record that the account was deleted, with its date and approximate location, for up to 90 days. Residual copies can persist in provider backups for a limited time before they are overwritten.',
+        'Deleting an AI agent deletes its chat, memory, notes, reminders and activity records, but not its AI usage records, which are kept without the link to you as described above. When you delete your account we delete your profile, notes, sessions, verification codes, profile photo, security log and AI agents, and every 1:1 conversation you are part of, for both participants. We keep one record that the account was deleted, with its date and approximate location, for up to 90 days. Residual copies can persist in provider backups for a limited time before they are overwritten.',
       ],
     },
     {
@@ -182,7 +182,7 @@ const privacy: LegalDoc = {
         {
           list: [
             'Change your username and profile photo.',
-            'See, edit or clear what each AI agent remembers about you (New chat › Manage › Memory), delete reminders from the Automations tab, or delete an agent with its chat.',
+            'See, edit or clear what each AI agent remembers about you (New chat › Manage › Memory), read or delete the notes your agents write in the Notes tab, delete reminders from the Automations tab, or delete an agent with its chat.',
             'Sign out of one device or every device.',
             'Delete your account from Profile › Settings.',
             'Disconnect Siso from Google at myaccount.google.com/permissions, or from Apple in your Apple ID settings under "Sign in with Apple".',

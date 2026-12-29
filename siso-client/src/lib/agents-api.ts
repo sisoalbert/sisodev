@@ -131,6 +131,8 @@ export type AgentDetails = {
     remindersPosted: number;
   };
   scheduledReminders: number;
+  /** Notes the agent has written; missing on servers older than agent notes. */
+  noteCount?: number;
   /** Newest first. */
   runs: AgentRunSummary[];
 };

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentModelCall, recordAgentModelCalls } from "../lib/agent-costs.ts";
+import { listAgentNoteHeadings } from "../lib/agent-notes.ts";
 import { listAgentReminders, PROMPT_REMINDER_LIMIT, runAgentTurn } from "../lib/agent-tools.ts";
 import {
   type AgentRun,
@@ -613,7 +614,10 @@ export class ChatRoom extends DurableObject<AppBindings> {
           timeZone: persona.ownerTimeZone ?? DEFAULT_TIME_ZONE,
           now,
         };
-        const reminders = await listAgentReminders(toolContext, PROMPT_REMINDER_LIMIT);
+        const [reminders, notes] = await Promise.all([
+          listAgentReminders(toolContext, PROMPT_REMINDER_LIMIT),
+          listAgentNoteHeadings(toolContext),
+        ]);
         const result = await runAgentTurn({
           apiKey,
           model: persona.model,
@@ -621,6 +625,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
             now,
             timeZone: toolContext.timeZone,
             reminders,
+            notes,
           }),
           history: this.recentTurnsForAgent(agentId, toolContext.timeZone),
           ctx: toolContext,

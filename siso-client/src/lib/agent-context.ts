@@ -52,13 +52,15 @@ const CONTEXT_WINDOWS: Record<string, number> = {
 };
 
 const CHARS_PER_TOKEN = 4;
-/** Measured from `buildAgentSystemPrompt` with an empty persona, memory and reminder list. */
-const BASE_PROMPT_CHARS = 2740;
-/** Measured from `AGENT_TOOLS` as JSON, divided by its 6 tools. */
-const CHARS_PER_TOOL = 612;
+/** Measured from `buildAgentSystemPrompt` with an empty persona, memory, reminder and note list. */
+const BASE_PROMPT_CHARS = 4150;
+/** Measured from `AGENT_TOOLS` as JSON, divided by its 12 tools. */
+const CHARS_PER_TOOL = 595;
 /** One line of the prompt's reminder list: id, title and time. At most 10 are sent. */
 const CHARS_PER_REMINDER = 110;
 const MAX_PROMPT_REMINDERS = 10;
+/** One line of the prompt's note list: id, title and time. All of the agent's notes are listed. */
+const CHARS_PER_NOTE = 102;
 /** The `[Sent …]` stamp on each of the owner's messages. */
 const CHARS_PER_STAMP = 35;
 
@@ -68,7 +70,7 @@ function toTokens(chars: number): number {
 
 /** `messages` are the chat's sent messages, newest first; null while they are not loaded. */
 export function buildAgentContext(
-  { agent, environment, capabilities, scheduledReminders }: AgentDetails,
+  { agent, environment, capabilities, scheduledReminders, noteCount = 0 }: AgentDetails,
   messages: ContextMessage[] | null
 ): AgentContext {
   const messageTokens = messages
@@ -88,7 +90,8 @@ export function buildAgentContext(
       agent.name.length +
       agent.description.length +
       agent.instructions.length +
-      Math.min(scheduledReminders, MAX_PROMPT_REMINDERS) * CHARS_PER_REMINDER
+      Math.min(scheduledReminders, MAX_PROMPT_REMINDERS) * CHARS_PER_REMINDER +
+      noteCount * CHARS_PER_NOTE
   );
   const memory = agent.memory.trim();
   const memoryTokens = toTokens(memory.length);

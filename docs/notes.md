@@ -2,6 +2,8 @@
 
 A signed-in user can keep many notes. Each note is a title plus a stack of pages; every page has a keyboard text layer and a pen ink layer, like Samsung Notes. The Notes tab shows notes as a grid of book covers; tapping one opens the multi-page editor.
 
+Notes written by AI agents appear in the same grid with a different cover, but are a separate feature with their own table, API and read-only screen (`docs/agents.md`, Agent notes). The tab reloads both lists every time it is opened.
+
 The ink tools are: pressure-shaped pens (ballpoint, fountain pen, pencil), a highlighter, a stroke or area eraser, and a lasso that moves, recolours, deletes, straightens or converts handwriting to typed text. Auto-fix shapes snaps lines, rectangles, triangles and ellipses. Everything ships over the air; nothing needs a new binary. Photos inside the text flow are covered in `docs/note-images.md`, links in `docs/note-links.md`. The plan for later phases (rich text, Skia, sketch blocks, files) is in `docs/notes-v2-proposal.md`.
 
 ## Data model (D1, `migrations/0003_notes.sql`, `0010_notes_canvas.sql`)

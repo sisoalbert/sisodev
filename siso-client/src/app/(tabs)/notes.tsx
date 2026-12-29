@@ -1,8 +1,9 @@
-import { router } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentAvatar } from '@/components/agent-avatar';
 import { HeaderAddButton } from '@/components/header-add-button';
 import { Pressable } from '@/components/pressable';
 import { ThemedText } from '@/components/themed-text';
@@ -11,7 +12,11 @@ import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
 import { previewText } from '@/lib/canvas-note';
+import type { AgentNoteSummary } from '@/lib/agent-notes-api';
+import { AGENT_COLORS } from '@/lib/frog';
 import { haptic } from '@/lib/haptics';
+import { markdownPreview } from '@/lib/markdown-text';
+import { useAgentNotesStore } from '@/store/agent-notes-store';
 import { useNotesStore } from '@/store/notes-store';
 
 const SPINE_COLORS = ['#3c87f7', '#e5484d', '#30a46c', '#f5a524', '#8e4ec6', '#12a594'];
@@ -31,21 +36,76 @@ function formatDate(iso: string): string {
     : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** The cover of a note an agent wrote: tinted in the agent's color, with its frog and name. */
+function AgentNoteBook({ note }: { note: AgentNoteSummary }) {
+  const theme = useTheme();
+  const color = AGENT_COLORS[note.agent.color] ?? AGENT_COLORS.blue;
+  const preview = markdownPreview(note.preview);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open agent note ${note.title}, by ${note.agent.name}`}
+      onPress={() => router.push({ pathname: '/agents/note', params: { id: note.id } })}
+      style={({ pressed }) => [
+        styles.book,
+        { borderColor: color, backgroundColor: theme.backgroundElement },
+        pressed && styles.pressed,
+      ]}>
+      <View style={[styles.spine, { backgroundColor: color }]} />
+      <View style={[styles.cover, { backgroundColor: `${color}1F` }]}>
+        <View style={styles.agentRow}>
+          <AgentAvatar color={note.agent.color} eyes={note.agent.eyes} size={30} />
+          <ThemedText numberOfLines={1} style={styles.agentName}>
+            {note.agent.name}
+          </ThemedText>
+        </View>
+        <ThemedText numberOfLines={3} style={styles.bookTitle}>
+          {note.title}
+        </ThemedText>
+        {preview ? (
+          <ThemedText numberOfLines={3} themeColor="textSecondary" style={styles.bookPreview}>
+            {preview}
+          </ThemedText>
+        ) : null}
+        <ThemedText themeColor="textSecondary" style={styles.bookDate}>
+          {formatDate(note.updatedAt)}
+        </ThemedText>
+      </View>
+    </Pressable>
+  );
+}
+
 export default function NotesScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const contentWidth = useContentWidth();
   const { session } = useSession();
   const { notes, status, error, load, create } = useNotesStore();
+  const { notes: agentNotes, error: agentNotesError, loaded: agentNotesLoaded, load: loadAgentNotes } =
+    useAgentNotesStore();
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  useEffect(() => {
-    if (session) {
-      void load(session);
-    }
-  }, [session, load]);
+  // On every focus: an agent may have written or changed a note while you chatted with it.
+  useFocusEffect(
+    useCallback(() => {
+      if (session) {
+        void load(session);
+        void loadAgentNotes(session);
+      }
+    }, [session, load, loadAgentNotes])
+  );
+
+  /** Your notes and your agents' notes together, latest first. */
+  const books = useMemo(
+    () =>
+      [
+        ...notes.map((note) => ({ kind: 'own' as const, note })),
+        ...agentNotes.map((note) => ({ kind: 'agent' as const, note })),
+      ].sort((a, b) => b.note.updatedAt.localeCompare(a.note.updatedAt)),
+    [notes, agentNotes]
+  );
 
   const handleRefresh = useCallback(async () => {
     if (!session) {
@@ -53,9 +113,9 @@ export default function NotesScreen() {
     }
     haptic('tap');
     setIsRefreshing(true);
-    await load(session);
+    await Promise.all([load(session), loadAgentNotes(session)]);
     setIsRefreshing(false);
-  }, [session, load]);
+  }, [session, load, loadAgentNotes]);
 
   const handleCreate = useCallback(async () => {
     if (!session || isCreating) {
@@ -124,17 +184,27 @@ export default function NotesScreen() {
         </View>
       ) : null}
 
-      {status === 'ready' && notes.length === 0 ? (
+      {agentNotesError ? (
+        <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>
+          {`Could not load your agents' notes.`}
+        </ThemedText>
+      ) : null}
+
+      {status === 'ready' && agentNotesLoaded && !agentNotesError && books.length === 0 ? (
         <View style={[styles.empty, { borderColor: theme.textSecondary }]}>
           <ThemedText type="smallBold">No notes yet</ThemedText>
           <ThemedText themeColor="textSecondary" type="small">
-            Tap + to start your first page.
+            Tap + to start your first page, or ask an agent to save something as a note.
           </ThemedText>
         </View>
       ) : null}
 
       <View style={styles.grid}>
-        {notes.map((note) => {
+        {books.map((book) => {
+          if (book.kind === 'agent') {
+            return <AgentNoteBook key={`agent-${book.note.id}`} note={book.note} />;
+          }
+          const { note } = book;
           const preview = previewText(note.preview, note.format);
           return (
             <Pressable
@@ -241,6 +311,17 @@ const styles = StyleSheet.create({
     padding: Spacing.three,
     gap: Spacing.two,
     justifyContent: 'space-between',
+  },
+  agentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+  },
+  agentName: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
   },
   bookTitle: {
     fontFamily: Fonts.serif,

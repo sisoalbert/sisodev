@@ -47,8 +47,17 @@ export const useNotesStore = create<NotesState>((set) => ({
   load: async (token) => {
     set((state) => ({ status: state.notes.length > 0 ? state.status : 'loading', error: null }));
     try {
-      const notes = await listNotes(token);
-      set({ notes, status: 'ready', error: null });
+      const loaded = await listNotes(token);
+      // The editor saves as it closes, just as the list loads again, so the list can be older than
+      // a save that has already been applied.
+      set((state) => {
+        const known = new Map(state.notes.map((note) => [note.id, note]));
+        const notes = loaded.map((note) => {
+          const current = known.get(note.id);
+          return current && current.updatedAt > note.updatedAt ? current : note;
+        });
+        return { notes, status: 'ready', error: null };
+      });
     } catch (error) {
       set({ status: 'error', error: errorMessage(error) });
     }

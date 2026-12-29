@@ -134,6 +134,50 @@ export function traceArgs(raw: string): JsonValue {
   }
 }
 
+/** Tools whose arguments and results carry the text of an agent note (lib/agent-notes.ts). */
+const NOTE_TOOLS = new Set(["create_note", "read_note", "update_note", "delete_note"]);
+const NOTE_TEXT_KEYS = new Set(["content", "append", "find", "replace"]);
+
+/** `value` with every piece of note text swapped for its length. */
+function withoutNoteText(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(withoutNoteText);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      NOTE_TEXT_KEYS.has(key) && typeof item === "string"
+        ? `[${item.length} characters]`
+        : withoutNoteText(item),
+    ])
+  );
+}
+
+/**
+ * A tool call's arguments and result as they are stored in a trace. Note text is left out, so a
+ * deleted note does not live on in the traces.
+ */
+export function traceToolCall(
+  name: string,
+  rawArgs: string,
+  result: unknown
+): { args: JsonValue; result: JsonValue } {
+  if (!NOTE_TOOLS.has(name)) {
+    return { args: traceArgs(rawArgs), result: cutJson(result) };
+  }
+  let args: JsonValue;
+  try {
+    const parsed: unknown = rawArgs ? JSON.parse(rawArgs) : {};
+    args = typeof parsed === "string" ? `[${parsed.length} characters]` : cutJson(withoutNoteText(parsed));
+  } catch {
+    args = `[${rawArgs.length} characters, not valid JSON]`;
+  }
+  return { args, result: cutJson(withoutNoteText(result)) };
+}
+
 /** The counter increments one run adds. */
 export function runMetrics(run: Pick<AgentRun, "trigger" | "outcome" | "steps">): Record<string, number> {
   const metrics: Record<string, number> = {};
