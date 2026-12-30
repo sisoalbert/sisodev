@@ -41,16 +41,6 @@ const COLORS = {
   lightGray: '#BFBFBF',
 } as const;
 
-/** Context sizes from OpenRouter's model list, for the ids in siso-backend/src/lib/agent-models.ts. */
-const CONTEXT_WINDOWS: Record<string, number> = {
-  'mistralai/mistral-5-flash': 1_048_576,
-  'moonshotai/kimi-k3.2-flash': 1_048_576,
-  'google/gemini-helium': 1_048_576,
-  'google/gemini-4-neon': 1_048_576,
-  'anthropic/claude-opus-5.6': 1_000_000,
-  'openai/gpt-5.6-sol': 1_050_000,
-};
-
 const CHARS_PER_TOKEN = 4;
 /** Measured from `buildAgentSystemPrompt` with an empty persona, memory, reminder and note list. */
 const BASE_PROMPT_CHARS = 4150;
@@ -98,7 +88,7 @@ export function buildAgentContext(
 
   const used =
     messageTokens === null ? 'unknown' : messageTokens + toolTokens + promptTokens + memoryTokens;
-  const window = CONTEXT_WINDOWS[environment.model] ?? 'unknown';
+  const window = environment.contextWindow ?? 'unknown';
   const free =
     typeof used === 'number' && typeof window === 'number' ? Math.max(0, window - used) : 'unknown';
 

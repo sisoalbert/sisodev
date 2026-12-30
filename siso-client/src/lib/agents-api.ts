@@ -39,11 +39,19 @@ export type AgentModel = {
   id: string;
   name: string;
   maker: string;
-  tier: 'everyday' | 'premium';
+  /** The `AgentModelTier` it is listed under. */
+  tier: string;
   description: string;
 };
 
-export type AgentModelList = { models: AgentModel[]; defaultModel: string };
+/** A section of the model picker. */
+export type AgentModelTier = { id: string; label: string };
+
+export type AgentModelList = {
+  tiers: AgentModelTier[];
+  models: AgentModel[];
+  defaultModel: string;
+};
 
 function authHeaders(token: string, json = false): Record<string, string> {
   return json
@@ -113,6 +121,8 @@ export type AgentDetails = {
     provider: string;
     model: string;
     modelName: string;
+    /** Tokens the model can read at once; missing on older servers. */
+    contextWindow?: number;
     ready: boolean;
     timeZone: string;
     historyMessages: number;

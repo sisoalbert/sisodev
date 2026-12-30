@@ -1,6 +1,11 @@
 import { Hono } from "hono";
 import { loadAgentMemory, MAX_MEMORY_LENGTH, validateMemoryInput } from "../lib/agent-memory.ts";
-import { AGENT_MODELS, DEFAULT_AGENT_MODEL, resolveAgentModel } from "../lib/agent-models.ts";
+import {
+  AGENT_MODEL_TIERS,
+  AGENT_MODELS,
+  DEFAULT_AGENT_MODEL,
+  resolveAgentModel,
+} from "../lib/agent-models.ts";
 import { AGENT_TOOLS, MAX_MODEL_CALLS } from "../lib/agent-tools.ts";
 import {
   ACTIVITY_DAYS,
@@ -143,9 +148,9 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
   return c.json({ agent: toAgent(row) }, 201);
 });
 
-/** The AI models an agent can use, in display order. Registered before `/:id`. */
+/** The AI models an agent can use and the sections to show them in, both in display order. Registered before `/:id`. */
 agentsRoutes.get("/models", (c) =>
-  c.json({ models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL }, 200)
+  c.json({ tiers: AGENT_MODEL_TIERS, models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL }, 200)
 );
 
 /**
@@ -206,6 +211,7 @@ agentsRoutes.get("/:id", async (c) => {
         provider: "OpenRouter",
         model: resolveAgentModel(row.model).id,
         modelName: resolveAgentModel(row.model).name,
+        contextWindow: resolveAgentModel(row.model).contextWindow,
         ready: Boolean(c.env.OPENROUTER_API_KEY),
         timeZone: isValidTimeZone(timezone) ? timezone : DEFAULT_TIME_ZONE,
         historyMessages: AGENT_HISTORY_LIMIT,

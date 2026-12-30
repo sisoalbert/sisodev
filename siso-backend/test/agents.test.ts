@@ -2,7 +2,7 @@ import { SELF, env, listDurableObjectIds, runDurableObjectAlarm } from "cloudfla
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChatRoom } from "../src/durable-objects/chat-room.ts";
 import type { Agent } from "../src/lib/agents.ts";
-import { AGENT_MODELS, DEFAULT_AGENT_MODEL } from "../src/lib/agent-models.ts";
+import { AGENT_MODEL_TIERS, AGENT_MODELS, DEFAULT_AGENT_MODEL } from "../src/lib/agent-models.ts";
 import type { ChatMessage, ConversationSummary, PeerUser } from "../src/lib/chats.ts";
 import { OPENROUTER_API_URL } from "../src/lib/openrouter.ts";
 
@@ -185,7 +185,11 @@ describe("agents", () => {
     const owner = await register("owner@example.com");
     const res = await api(`${AGENTS}/models`, owner.token);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL });
+    expect(await res.json()).toEqual({
+      tiers: AGENT_MODEL_TIERS,
+      models: AGENT_MODELS,
+      defaultModel: DEFAULT_AGENT_MODEL,
+    });
     expect(AGENT_MODELS[0].id).toBe(DEFAULT_AGENT_MODEL);
   });
 
@@ -195,7 +199,7 @@ describe("agents", () => {
     expect((await createAgent(owner.token)).model).toBe(DEFAULT_AGENT_MODEL);
     const picked = await createAgent(owner.token, { handle: "neon_bot", model: "google/gemini-4-neon" });
     expect(picked.model).toBe("google/gemini-4-neon");
-    for (const model of ["openrouter/free", "", 5]) {
+    for (const model of ["some/other-model", "", 5]) {
       const res = await api(AGENTS, owner.token, "POST", { ...AGENT_INPUT, handle: "bad_bot", model });
       expect(res.status).toBe(400);
     }
@@ -237,6 +241,10 @@ describe("agents", () => {
     expect(changed.status).toBe(200);
     expect(await changed.json()).toEqual({ model });
     expect(await ask()).toBe(model);
+
+    // The free router is a choice like any other.
+    expect((await api(url, owner.token, "PUT", { model: "openrouter/free" })).status).toBe(200);
+    expect(await ask()).toBe("openrouter/free");
 
     // A model that has left the list falls back to the default instead of breaking the agent.
     await env.DB.prepare("UPDATE agents SET model = 'retired/model'").run();

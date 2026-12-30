@@ -8,13 +8,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useTheme } from '@/hooks/use-theme';
-import { type AgentModel } from '@/lib/agents-api';
 import { useAgentsStore } from '@/store/agents-store';
-
-const TIERS: { tier: AgentModel['tier']; label: string }[] = [
-  { tier: 'everyday', label: 'Everyday models' },
-  { tier: 'premium', label: 'Top-end models' },
-];
 
 type AgentModelPickerProps = {
   /** Selected model id; null while it is not known yet. */
@@ -25,7 +19,7 @@ type AgentModelPickerProps = {
   disabled?: boolean;
 };
 
-/** The AI models an agent can use, everyday ones first. The list comes from the server. */
+/** The AI models an agent can use. The models and their sections come from the server. */
 export function AgentModelPicker({
   value,
   onChange,
@@ -75,7 +69,7 @@ export function AgentModelPicker({
 
   return (
     <View style={styles.sections} accessibilityRole="radiogroup" accessibilityLabel="AI model">
-      {TIERS.map(({ tier, label }) => (
+      {modelList.tiers.map(({ id: tier, label }) => (
         <View key={tier} style={styles.section}>
           <SectionLabel>{label}</SectionLabel>
           <Group>

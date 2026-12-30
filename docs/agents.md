@@ -16,17 +16,20 @@ An agent is an AI assistant you create and then chat with like a person. The MVP
 
 ## Models
 
-`agents.model` (`0021_agent_model.sql`) holds the OpenRouter model id an agent replies with. The choices are a fixed list in `lib/agent-models.ts`, in the order the apps show them:
+`agents.model` (`0021_agent_model.sql`) holds the OpenRouter model id an agent replies with. The choices are a fixed list in `lib/agent-models.ts` (`AGENT_MODELS`, in sections from `AGENT_MODEL_TIERS`), in the order the apps show them:
 
 | Tier | Models |
 |---|---|
 | `everyday` | Mistral 5 Flash (default), Kimi K3.2 Flash, Gemini Helium |
+| `free` | Free Router (`openrouter/free`) |
 | `premium` | Gemini 4 Neon, Claude Opus 5.6, GPT-5.6 Sol |
 
-- **The server owns the list.** The apps read `GET /agents/models`, so adding, renaming or removing a model needs a backend deploy but no app update. Only add models that support tool calling, and try them on the real prompt and tools first.
+- **The server owns the list.** The apps read the models, their sections and their context windows from the API, so adding, renaming or removing a model or a section needs a backend deploy but no app update.
+- **Adding a model.** Add an entry to `AGENT_MODELS` (id and `context_length` from `https://openrouter.ai/api/v1/models`), then run `bun backend:deploy`. It shows the next time the picker opens. App versions from before the server sent `tiers` only show `everyday` and `premium` models. Only add models that support tool calling, and try them on the real prompt and tools first.
 - **Default.** New agents, and requests from app versions without the picker, get `DEFAULT_AGENT_MODEL`. The migration's column default moved every existing agent to it. Changing the default later does not change agents that already exist.
 - **Removed models.** An id that is no longer in the list falls back to the default when the agent replies, and shows as the default in the app.
-- **Cost.** All of these are paid models, billed to the app's OpenRouter account, and any owner can pick any of them. Each user has a [monthly limit](#monthly-limit) on what their agents may cost. The admin Costs tab shows the spending.
+- **Free Router.** OpenRouter picks a free model that supports tools for every call, so quality and speed vary and one reply can use several models. Its free-model limits are per OpenRouter account, shared by all users (and by note summaries and handwriting); a refused call ends in the apology. Its calls cost $0, but the monthly limit still applies: an owner who has reached it gets no replies from free agents either.
+- **Cost.** The others are paid models, billed to the app's OpenRouter account, and any owner can pick any of them. Each user has a [monthly limit](#monthly-limit) on what their agents may cost. The admin Costs tab shows the spending.
 - **Rate limits.** OpenRouter limits new accounts per model (20 requests a minute on Gemini Helium in December 2026). A refused call ends in the apology.
 - Note summaries and handwriting still use `openrouter/free`.
 
@@ -43,7 +46,7 @@ Each user's agents may cost **$0.50 per calendar month (UTC)** together, unless 
 ## API (`/api/v1/agents`, signed in)
 
 - `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, model, createdAt }] }`, without instructions.
-- `GET /models` returns `{ models: [{ id, name, maker, tier, description }], defaultModel }`.
+- `GET /models` returns `{ tiers: [{ id, label }], models: [{ id, name, maker, tier, description, contextWindow }], defaultModel }`.
 - `PUT /:id/model` with `{ model }` changes the model from the next reply (`400` if it is not in the list, `404` unless you own the agent). Returns `{ model }`.
 - `GET /:id` is everything the owner can see about one agent (`404` for anyone else's): `agent` (with `instructions` and `memory`), `environment` (provider, model, whether it is set up, time zone, limits), `capabilities` (each tool with its 30-day `uses`), `usage` (30-day totals), `scheduledReminders`, `noteCount` and `runs` (the newest 10: trigger, outcome, duration, model and tools, without raw errors or tool payloads).
 - `POST /` creates one. Body `{ name, handle, description?, instructions?, color, eyes, model? }`: `name` 1-40 characters, `handle` 3-20 of `a-z 0-9 _` (a leading `@` is dropped; same reserved words as usernames, `409` if taken), `description` up to 120, `instructions` up to 2000, `color` one of `blue purple green amber red sky`, `eyes` an integer 0-12, `model` an id from `GET /models` (the default when left out). Returns `201 { agent }`; the client then opens a normal chat with `POST /chats/direct { peerUserId: agent.userId }`.
@@ -66,7 +69,7 @@ Deleting an account also deletes the agents it owns (`DELETE /auth/me`).
   - **Status.** `lib/agent-status.ts` derives it from the live chat list: **Running** (green, pulsing) while the newest message is yours and under 200 seconds old, since every message starts a reply that ends with one from the agent; otherwise **Idle**. Raise the 200 seconds if `MAX_MODEL_CALLS` or the model timeout grows. Posting a scheduled reminder never shows as running.
 - `app/agents/create.tsx` (`/agents/create`) starts with everything picked: the next free `Agent N` name, a @username, a random color and eyes, so **Create Agent** is one tap. **Edit** opens the color and eyes pickers, name, @username (follows the name until edited), model, description and instructions. Usernames are global, so picked ones get a random ending, and a taken one that follows the name is retried with an ending.
 - Tapping the header of a chat opens `app/chat/[id]/details.tsx` (`/chat/<id>/details`). For an agent, `components/agent-details.tsx` shows `GET /agents/:id`: usage, environment, instructions, memory (with a link to edit it), context, capabilities, upcoming reminders and recent activity. The bin button at the top right deletes the agent after a confirmation (`components/confirm-delete-dialog.tsx`), using the same `useAgentsStore.remove` as **Manage**, then returns to Messages. For a person it shows their photo, @username and when the chat started. Name new tools in its `CAPABILITIES` map.
-- The **Context** card there (`components/agent-context-card.tsx`) shows what fills the model's context window. `lib/agent-context.ts` works it out on the device, with no API of its own: tokens are estimated at 4 characters each from the last 20 messages, the instructions, the memory, the number of notes and measured sizes of the base prompt and tools, so remeasure those constants when `buildAgentSystemPrompt` or `AGENT_TOOLS` changes much. Window sizes are listed per model id, so add one when `AGENT_MODELS` gains a model (it shows `—` until then). MCP, skills, deferred tools and compaction show **Not supported**.
+- The **Context** card there (`components/agent-context-card.tsx`) shows what fills the model's context window. `lib/agent-context.ts` works it out on the device, with no API of its own: tokens are estimated at 4 characters each from the last 20 messages, the instructions, the memory, the number of notes and measured sizes of the base prompt and tools, so remeasure those constants when `buildAgentSystemPrompt` or `AGENT_TOOLS` changes much. The window size comes from the server (`environment.contextWindow`). MCP, skills, deferred tools and compaction show **Not supported**.
 - The **Model** row on that page opens `app/agents/model.tsx` (`/agents/model?id=…`), where a tap switches the model. It and the create page share `components/agent-model-picker.tsx`.
 - `lib/agents-api.ts` and `store/agents-store.ts` (reset on sign-out) talk to the API.
 
