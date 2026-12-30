@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
+import { AiQuotaCard } from '@/components/ai-quota';
 import { GoogleSignInButton } from '@/components/google-sign-in-button';
 import { Pressable } from '@/components/pressable';
 import { SegmentedControl } from '@/components/segmented-control';
@@ -101,6 +102,11 @@ export default function SettingsScreen() {
           value={preference}
           onChange={setPreference}
         />
+      </View>
+
+      <View style={styles.section}>
+        <SectionLabel>AI allowance</SectionLabel>
+        <AiQuotaCard />
       </View>
 
       <View style={styles.section}>

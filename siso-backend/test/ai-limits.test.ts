@@ -120,6 +120,19 @@ describe("monthly AI limit", () => {
     expect(ai.spent).toBeCloseTo(0.6);
   });
 
+  it("shows users their own limit and spending", async () => {
+    expect((await SELF.fetch(`${API}/agents/quota`)).status).toBe(401);
+    const { owner, admin, ask, setLimit } = await setUp();
+    const quota = async (token: string) => (await api("/agents/quota", token)).json();
+    const resetsOn = aiLimitResetDay(new Date());
+    expect(await quota(owner.token)).toEqual({ limitCents: 50, spent: 0, resetsOn });
+    await ask();
+    expect(await quota(owner.token)).toEqual({ limitCents: 50, spent: 0.2, resetsOn });
+    await setLimit(100);
+    expect(await quota(owner.token)).toEqual({ limitCents: 100, spent: 0.2, resetsOn });
+    expect(await quota(admin.token)).toEqual({ limitCents: 50, spent: 0, resetsOn });
+  });
+
   it("shares one limit across a user's agents, and deleting an agent does not reset it", async () => {
     const { owner, agent, ask } = await setUp();
     replyCost = 0.5;

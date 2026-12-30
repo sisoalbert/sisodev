@@ -38,7 +38,12 @@ export function toAiUsage(row: { ai_limit_cents: number | null; ai_spent: number
   };
 }
 
-export async function isOverAiLimit(db: D1Database, userId: string, now: Date): Promise<boolean> {
+/** This month's limit and spending, or null when the user does not exist. */
+export async function loadAiUsage(
+  db: D1Database,
+  userId: string,
+  now: Date
+): Promise<AiUsage | null> {
   const row = await db
     .prepare(
       `SELECT u.ai_limit_cents, COALESCE(s.cost, 0) AS ai_spent
@@ -47,11 +52,12 @@ export async function isOverAiLimit(db: D1Database, userId: string, now: Date): 
     )
     .bind(userId, aiMonth(now))
     .first<{ ai_limit_cents: number | null; ai_spent: number }>();
-  if (!row) {
-    return false;
-  }
-  const { limitCents, spent } = toAiUsage(row);
-  return spent * 100 >= limitCents;
+  return row ? toAiUsage(row) : null;
+}
+
+export async function isOverAiLimit(db: D1Database, userId: string, now: Date): Promise<boolean> {
+  const usage = await loadAiUsage(db, userId, now);
+  return usage !== null && usage.spent * 100 >= usage.limitCents;
 }
 
 /**

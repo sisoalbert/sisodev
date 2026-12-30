@@ -7,6 +7,7 @@ import {
   resolveAgentModel,
 } from "../lib/agent-models.ts";
 import { AGENT_TOOLS, MAX_MODEL_CALLS } from "../lib/agent-tools.ts";
+import { aiLimitResetDay, loadAiUsage } from "../lib/ai-limits.ts";
 import {
   ACTIVITY_DAYS,
   type MetricRow,
@@ -152,6 +153,19 @@ agentsRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
 agentsRoutes.get("/models", (c) =>
   c.json({ tiers: AGENT_MODEL_TIERS, models: AGENT_MODELS, defaultModel: DEFAULT_AGENT_MODEL }, 200)
 );
+
+/** The monthly limit the user's agents share and what they have spent of it. Before `/:id`. */
+agentsRoutes.get("/quota", async (c) => {
+  const now = new Date();
+  const usage = await loadAiUsage(c.env.DB, c.get("user").id, now);
+  if (!usage) {
+    return c.json({ error: "User not found" }, 404);
+  }
+  return c.json(
+    { limitCents: usage.limitCents, spent: usage.spent, resetsOn: aiLimitResetDay(now) },
+    200
+  );
+});
 
 /**
  * Everything the owner can see about one of their agents: persona, memory, the environment it runs

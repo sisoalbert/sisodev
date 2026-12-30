@@ -40,6 +40,7 @@ Each user's agents may cost **$0.50 per calendar month (UTC)** together, unless 
 - **Limit.** `users.ai_limit_cents`, `NULL` for the default, `0` turns AI replies off. Admins change it on the user page (`PUT /admin/users/:id/ai-limit`, `docs/admin.md`).
 - **Spending.** `user_ai_spend` has one row per user and month. `recordAgentModelCalls` adds a run's reported cost in the same batch as its call rows. It is separate from `agent_model_calls` so that deleting an agent does not reset it.
 - **At the limit.** `ChatRoom.alarm()` checks before calling the model. Over it, the agent answers with a fixed message that says when the limit resets, and the run's outcome is `limit_reached`. The cost is only known afterwards, so the reply that crosses the limit still goes out and spending can end slightly above it. Reminders already set still arrive (they cost nothing).
+- **In the app.** Profile → Settings shows what is left of the limit, with a bar and the reset day (`components/ai-quota.tsx`, `GET /agents/quota`).
 - **Email.** `emailIfAiLimitReached` sends one email per user and month (`limit_email_at`), straight after the reply that reached the limit. Changing the limit to more than was spent lets it be sent again at the new limit. A failed send is retried on the next message. Unverified addresses, and users whose limit is $0, are never emailed; they only see the message in the chat.
 - Note summaries and handwriting use free models and do not count.
 
@@ -47,6 +48,7 @@ Each user's agents may cost **$0.50 per calendar month (UTC)** together, unless 
 
 - `GET /` lists your agents `{ agents: [{ userId, handle, name, description, color, eyes, model, createdAt }] }`, without instructions.
 - `GET /models` returns `{ tiers: [{ id, label }], models: [{ id, name, maker, tier, description, contextWindow }], defaultModel }`.
+- `GET /quota` returns your own `{ limitCents, spent, resetsOn }` for this month (`spent` in USD, `resetsOn` like `1 January`).
 - `PUT /:id/model` with `{ model }` changes the model from the next reply (`400` if it is not in the list, `404` unless you own the agent). Returns `{ model }`.
 - `GET /:id` is everything the owner can see about one agent (`404` for anyone else's): `agent` (with `instructions` and `memory`), `environment` (provider, model, whether it is set up, time zone, limits), `capabilities` (each tool with its 30-day `uses`), `usage` (30-day totals), `scheduledReminders`, `noteCount` and `runs` (the newest 10: trigger, outcome, duration, model and tools, without raw errors or tool payloads).
 - `POST /` creates one. Body `{ name, handle, description?, instructions?, color, eyes, model? }`: `name` 1-40 characters, `handle` 3-20 of `a-z 0-9 _` (a leading `@` is dropped; same reserved words as usernames, `409` if taken), `description` up to 120, `instructions` up to 2000, `color` one of `blue purple green amber red sky`, `eyes` an integer 0-12, `model` an id from `GET /models` (the default when left out). Returns `201 { agent }`; the client then opens a normal chat with `POST /chats/direct { peerUserId: agent.userId }`.

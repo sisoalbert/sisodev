@@ -80,6 +80,22 @@ export async function listAgentModels(token: string): Promise<AgentModelList> {
   return (await response.json()) as AgentModelList;
 }
 
+/** The monthly limit your agents share. */
+export type AiQuota = {
+  limitCents: number;
+  /** USD spent this month; can end slightly above the limit. */
+  spent: number;
+  /** The day it starts again, e.g. `1 January`. */
+  resetsOn: string;
+};
+
+export async function getAiQuota(token: string): Promise<AiQuota> {
+  const response = await expectOk(
+    await authFetch('/api/v1/agents/quota', { method: 'GET', headers: authHeaders(token) })
+  );
+  return (await response.json()) as AiQuota;
+}
+
 /** Changes the model an agent replies with, from its next reply. */
 export async function setAgentModel(token: string, userId: string, model: string): Promise<string> {
   const response = await expectOk(
