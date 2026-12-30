@@ -44,9 +44,12 @@ import {
   zonedTimeToUtc,
 } from "./timezones.ts";
 
-/** Most model calls for one reply: each one after the first sees the previous tool results. */
+/**
+ * Most model calls for one reply: each one after the first sees the previous tool results. The last
+ * one may not call tools, so it always answers with every result in view.
+ */
 export const MAX_MODEL_CALLS = 3;
-/** Tool calls run from one model response; extra ones are ignored. */
+/** Tool calls run from one model response; the model is told that extra ones were not run. */
 const MAX_TOOL_CALLS_PER_RESPONSE = 5;
 /** Reminders listed in the system prompt (the list tool returns all of them). */
 export const PROMPT_REMINDER_LIMIT = 10;
@@ -878,6 +881,9 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
   }
 }
 
+/** Tools that change nothing, so their confirmations are not worth telling the owner. */
+const READ_ONLY_TOOLS = new Set(["list_reminders", "read_note"]);
+
 /** A failed tool in words for the owner, used when the model never answers in text itself. */
 function describeToolError(outcome: ToolError): string {
   const options = outcome.suggestions?.length
@@ -900,9 +906,9 @@ export type AgentTurnResult = (
 
 /**
  * One agent reply: calls the model with the tools, runs the tools it asks for, feeds the results
- * back, and stops when it answers in text or after MAX_MODEL_CALLS calls. If it is still asking
- * for tools on the last call, the server's own confirmations become the reply, so the owner always
- * learns what was actually saved.
+ * back, and stops when it answers in text or after MAX_MODEL_CALLS calls. If it never answers, or a
+ * call fails after tools ran, the server's own confirmations of everything saved in the turn become
+ * the reply, so the owner always learns what was actually done.
  */
 export async function runAgentTurn(params: {
   apiKey: string;
@@ -921,7 +927,10 @@ export async function runAgentTurn(params: {
   const steps: AgentTraceStep[] = [];
   let toolCallCount = 0;
   let modelCalls = 0;
-  let lastConfirmations: string[] = [];
+  /** What the tools changed, over the whole turn. */
+  const saved: string[] = [];
+  /** What went wrong in the last round only: the model may have put earlier failures right. */
+  let problems: string[] = [];
   const links = new Map<string, MessageLink>();
   const ctx: AgentToolContext = { ...params.ctx, links };
   const done = (result: { ok: true; text: string } | { ok: false; status: 429 | 502; error: string }) =>
@@ -933,7 +942,14 @@ export async function runAgentTurn(params: {
       links: [...links.values()],
     }) as AgentTurnResult;
 
+  /** The reply when the model gives none: what was done, or else its failure. */
+  const doneWithoutAnswer = (failure: { ok: false; status: 429 | 502; error: string }) => {
+    const lines = [...new Set([...saved, ...problems])];
+    return done(lines.length > 0 ? { ok: true, text: lines.join("\n") } : failure);
+  };
+
   for (let call = 1; call <= MAX_MODEL_CALLS; call += 1) {
+    const isLastCall = call === MAX_MODEL_CALLS;
     const started = Date.now();
     const usage: { tokens?: number; cost?: number } = {};
     const result = await agentCompletionWithOpenRouter({
@@ -941,6 +957,7 @@ export async function runAgentTurn(params: {
       model: params.model,
       messages,
       tools: AGENT_TOOLS,
+      toolChoice: isLastCall ? "none" : "auto",
       onAttempt: (attempt) => {
         const { totalTokens, cost } = attempt.usage;
         if (totalTokens !== null) {
@@ -955,13 +972,9 @@ export async function runAgentTurn(params: {
     modelCalls += 1;
     if (!result.ok) {
       steps.push({ kind: "model", model: null, ms: Date.now() - started, ok: false, error: result.error, ...usage });
-      // A failure after tools ran still reports what they did.
-      if (lastConfirmations.length > 0) {
-        return done({ ok: true, text: lastConfirmations.join("\n") });
-      }
-      return done(result);
+      return doneWithoutAnswer(result);
     }
-    const calls = result.toolCalls.slice(0, MAX_TOOL_CALLS_PER_RESPONSE);
+    const calls = result.toolCalls;
     steps.push({
       kind: "model",
       model: result.model,
@@ -971,14 +984,33 @@ export async function runAgentTurn(params: {
       ...(calls.length > 0 ? { toolCalls: calls.map((toolCall) => toolCall.function.name) } : {}),
       ...usage,
     });
-    if (calls.length === 0) {
+    // Tool calls a model makes on the last call anyway are not run: it could not see the results.
+    if (calls.length === 0 || (isLastCall && result.text)) {
       return done({ ok: true, text: result.text });
+    }
+    if (isLastCall) {
+      break;
     }
 
     messages.push({ role: "assistant", content: result.text, tool_calls: calls });
-    lastConfirmations = [];
-    for (const toolCall of calls) {
+    problems = [];
+    for (const [index, toolCall] of calls.entries()) {
       const toolStarted = Date.now();
+      if (index >= MAX_TOOL_CALLS_PER_RESPONSE) {
+        const skipped: ToolError = {
+          ok: false,
+          error: `Not run: only ${MAX_TOOL_CALLS_PER_RESPONSE} tool calls run at a time. Call it again if you can, otherwise tell the owner it was not done.`,
+        };
+        steps.push({
+          kind: "tool",
+          name: toolCall.function.name,
+          ...traceToolCall(toolCall.function.name, toolCall.function.arguments, skipped),
+          ok: false,
+          ms: 0,
+        });
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(skipped) });
+        continue;
+      }
       const outcome = await runAgentTool(toolCall, ctx);
       toolCallCount += 1;
       steps.push({
@@ -988,10 +1020,20 @@ export async function runAgentTurn(params: {
         ok: outcome.ok,
         ms: Date.now() - toolStarted,
       });
-      lastConfirmations.push(outcome.ok ? outcome.message : describeToolError(outcome));
+      if (!outcome.ok) {
+        problems.push(describeToolError(outcome));
+      } else if (!READ_ONLY_TOOLS.has(toolCall.function.name)) {
+        saved.push(outcome.message);
+      }
       messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome) });
+    }
+    const skippedCount = calls.length - MAX_TOOL_CALLS_PER_RESPONSE;
+    if (skippedCount > 0) {
+      problems.push(
+        `I didn't get to ${skippedCount} more ${skippedCount === 1 ? "thing" : "things"} you asked for. Please ask me again for the rest.`
+      );
     }
   }
 
-  return done({ ok: true, text: lastConfirmations.join("\n") });
+  return doneWithoutAnswer({ ok: false, status: 502, error: "no answer after the last model call" });
 }

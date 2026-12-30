@@ -87,6 +87,8 @@ const MESSAGE_COLUMNS = "seq, id, client_id, sender_id, text, created_at, audio,
 const AGENT_SEEN_EMOJI = "👀";
 
 const AGENT_FALLBACK_REPLY = "Sorry, I couldn't come up with a reply just now. Please try again.";
+const AGENT_INTERRUPTED_REPLY =
+  "Sorry, I was interrupted before I could finish replying. Something you asked me to save or change may already be done, so please check before asking again.";
 const AGENT_VOICE_FAILED_REPLY =
   "Sorry, I couldn't make out that voice message. Please try again, or type it instead.";
 const AGENT_RATE_LIMITED_REPLY =
@@ -257,6 +259,9 @@ export class ChatRoom extends DurableObject<AppBindings> {
   // The AI agent in this room, if any. `undefined` until looked up; a room's participants never
   // change, so the answer is kept for as long as the object stays in memory.
   private agentUserId: string | null | undefined;
+  // Whether this instance is writing a reply. A started reply (`agent_pending.started_seq`) that no
+  // instance is writing was interrupted.
+  private isReplying = false;
 
   constructor(ctx: DurableObjectState, env: AppBindings) {
     super(ctx, env);
@@ -306,10 +311,15 @@ export class ChatRoom extends DurableObject<AppBindings> {
           synced_version INTEGER NOT NULL DEFAULT 0
         );
         INSERT OR IGNORE INTO sync_state (id, version, synced_version) VALUES (1, 0, 0);
-        -- At most one agent reply is owed at a time: the seq of the newest message to answer.
+        -- At most one agent reply is owed at a time. The row stays until the reply is stored.
         CREATE TABLE IF NOT EXISTS agent_pending (
           id INTEGER PRIMARY KEY CHECK (id = 1),
-          after_seq INTEGER NOT NULL
+          -- The newest message to answer.
+          after_seq INTEGER NOT NULL,
+          -- The oldest one.
+          first_seq INTEGER,
+          -- The after_seq a run is answering, set before it calls the model or any tool.
+          started_seq INTEGER
         );
         -- The newest message the agent's model has been given (it carries the agent's 👀).
         CREATE TABLE IF NOT EXISTS agent_seen (
@@ -351,6 +361,20 @@ export class ChatRoom extends DurableObject<AppBindings> {
       for (const name of ["audio", "links"]) {
         if (!columns.includes(name)) {
           this.ctx.storage.sql.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
+        }
+      }
+      // On an agent's reply: the newest message it answers. Newer ones may have a lower seq than
+      // the reply, when they arrived while it was being written.
+      if (!columns.includes("answers_seq")) {
+        this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN answers_seq INTEGER");
+      }
+      const pendingColumns = this.ctx.storage.sql
+        .exec<{ name: string }>("SELECT name FROM pragma_table_info('agent_pending')")
+        .toArray()
+        .map((column) => column.name);
+      for (const name of ["first_seq", "started_seq"]) {
+        if (!pendingColumns.includes(name)) {
+          this.ctx.storage.sql.exec(`ALTER TABLE agent_pending ADD COLUMN ${name} INTEGER`);
         }
       }
     });
@@ -539,20 +563,47 @@ export class ChatRoom extends DurableObject<AppBindings> {
    */
   private async scheduleAgentReply(afterSeq: number): Promise<void> {
     this.ctx.storage.sql.exec(
-      "INSERT INTO agent_pending (id, after_seq) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET after_seq = MAX(after_seq, excluded.after_seq)",
+      `INSERT INTO agent_pending (id, after_seq, first_seq) VALUES (1, ?1, ?1)
+       ON CONFLICT(id) DO UPDATE SET after_seq = MAX(after_seq, excluded.after_seq)`,
       afterSeq
     );
     await this.ctx.storage.setAlarm(Date.now());
   }
 
-  private recentTurnsForAgent(agentUserId: string, timeZone: string): AgentChatTurn[] {
+  /** Settles the reply owed up to `seq`; messages that arrived since are still owed one. */
+  private finishPendingReply(seq: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM agent_pending WHERE after_seq <= ?", seq);
+    this.ctx.storage.sql.exec(
+      "UPDATE agent_pending SET started_seq = NULL, first_seq = MAX(COALESCE(first_seq, 0), ?)",
+      seq + 1
+    );
+  }
+
+  /**
+   * The conversation up to the message being answered. Each reply is placed right after the message
+   * it answered, so a message sent while the agent was writing never looks answered already.
+   */
+  private recentTurnsForAgent(
+    agentUserId: string,
+    timeZone: string,
+    uptoSeq: number
+  ): AgentChatTurn[] {
     const rows = this.ctx.storage.sql
-      .exec<{ sender_id: string; text: string; created_at: string; audio: string | null }>(
-        "SELECT sender_id, text, created_at, audio FROM messages ORDER BY seq DESC LIMIT ?",
+      .exec<{
+        seq: number;
+        answers_seq: number | null;
+        sender_id: string;
+        text: string;
+        created_at: string;
+        audio: string | null;
+      }>(
+        `SELECT seq, answers_seq, sender_id, text, created_at, audio FROM messages
+          WHERE seq <= ?1 OR answers_seq < ?1 ORDER BY seq DESC LIMIT ?2`,
+        uptoSeq,
         AGENT_HISTORY_LIMIT
       )
       .toArray()
-      .reverse();
+      .sort((a, b) => (a.answers_seq ?? a.seq) - (b.answers_seq ?? b.seq) || a.seq - b.seq);
     return rows.map((row) => {
       if (row.sender_id === agentUserId) {
         return { role: "assistant", content: row.text };
@@ -659,19 +710,56 @@ export class ChatRoom extends DurableObject<AppBindings> {
     );
   }
 
-  /** Answers the newest message(s) to the agent. Never throws: a failure becomes a short apology. */
+  /**
+   * Answers the newest message(s) to the agent. The pending row stays until the reply is stored, so
+   * a run cut off by a deploy or crash is picked up when the alarm runs again.
+   */
   override async alarm(): Promise<void> {
+    if (this.isReplying) {
+      return;
+    }
     const pending = this.ctx.storage.sql
-      .exec<{ after_seq: number }>("SELECT after_seq FROM agent_pending WHERE id = 1")
+      .exec<{ after_seq: number; started_seq: number | null }>(
+        "SELECT after_seq, started_seq FROM agent_pending WHERE id = 1"
+      )
       .toArray()[0];
     if (!pending) {
       return;
     }
-    // Cleared first so an error can never make the alarm retry and answer twice.
-    this.ctx.storage.sql.exec("DELETE FROM agent_pending WHERE id = 1");
+    this.isReplying = true;
+    try {
+      await this.writeAgentReply(pending.started_seq ?? pending.after_seq, pending.started_seq !== null);
+    } finally {
+      this.isReplying = false;
+    }
+    await this.wakeForPendingReply();
+  }
 
+  /** Sets the alarm again when messages arrived during the run. Never throws. */
+  private async wakeForPendingReply(): Promise<void> {
+    try {
+      if (this.ctx.storage.sql.exec("SELECT 1 FROM agent_pending").toArray().length > 0) {
+        await this.ctx.storage.setAlarm(Date.now());
+      }
+    } catch {
+      // The chat was deleted during the run, and its tables with it.
+    }
+  }
+
+  /**
+   * One run of the agent, answering up to `seq`. A failure becomes a short apology. An `interrupted`
+   * run had already reached the model, whose tools may have saved things, so it is not repeated: the
+   * owner is told instead. Throws only when the agent could not be looked up, before anything was
+   * done, so that the runtime retries the alarm.
+   */
+  private async writeAgentReply(seq: number, interrupted: boolean): Promise<void> {
     const meta = this.getMeta();
-    if (!meta) {
+    const agentId = meta ? await this.getAgentUserId(meta) : null;
+    if (meta && this.agentUserId === undefined) {
+      throw new Error("agent lookup failed");
+    }
+    if (!meta || !agentId) {
+      this.finishPendingReply(seq);
       return;
     }
     // The run is traced for the admin dashboard whatever happens (lib/agent-trace.ts).
@@ -680,7 +768,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       id: crypto.randomUUID(),
       trigger: "reply",
       startedAt: startedAt.toISOString(),
-      answeredSeq: pending.after_seq,
+      answeredSeq: seq,
       outcome: "ok",
       error: null,
       modelCalls: 0,
@@ -689,19 +777,30 @@ export class ChatRoom extends DurableObject<AppBindings> {
     };
     // Collected here, not returned, so requests already made are recorded even if the run throws.
     const modelCalls: AgentModelCall[] = [];
-    let agentId: string | null = null;
     let ownerId: string | null = null;
     let replySeq: number | null = null;
+    const reply = async (text: string, links?: MessageLink[]): Promise<void> => {
+      const sent = await this.sendMessage({ senderId: agentId, text, links, answersSeq: seq });
+      if (!sent.ok) {
+        throw new Error(sent.error);
+      }
+      replySeq = sent.message.seq;
+    };
     try {
-      agentId = await this.getAgentUserId(meta);
-      const persona = agentId ? await loadAgentPersona(this.env.DB, agentId) : null;
-      if (!agentId || !persona) {
+      if (interrupted) {
+        run.outcome = "error";
+        run.error = "interrupted";
+        await reply(AGENT_INTERRUPTED_REPLY);
+        return;
+      }
+      const persona = await loadAgentPersona(this.env.DB, agentId);
+      if (!persona) {
         return;
       }
       ownerId = persona.ownerId;
 
       // The agent "reads" what it is about to answer, which shows as read ticks to its owner.
-      await this.markRead({ userId: agentId, readSeq: pending.after_seq });
+      await this.markRead({ userId: agentId, readSeq: seq });
 
       // First run in this chat: 👀 starts after the agent's last message, so chats older than the
       // feature are not marked all the way back.
@@ -709,7 +808,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         `INSERT OR IGNORE INTO agent_seen (id, seq)
          SELECT 1, COALESCE(MAX(seq), 0) FROM messages WHERE sender_id = ? AND seq < ?`,
         agentId,
-        pending.after_seq
+        seq
       );
 
       const limiter = new D1RateLimiter(this.env.DB);
@@ -720,19 +819,19 @@ export class ChatRoom extends DurableObject<AppBindings> {
       );
       if (!rate.allowed) {
         run.outcome = "rate_limited";
-        const sent = await this.sendMessage({ senderId: agentId, text: AGENT_RATE_LIMITED_REPLY });
-        replySeq = sent.ok ? sent.message.seq : null;
+        await reply(AGENT_RATE_LIMITED_REPLY);
         return;
       }
 
       if (await isOverAiLimit(this.env.DB, persona.ownerId, startedAt)) {
         run.outcome = "limit_reached";
-        const sent = await this.sendMessage({ senderId: agentId, text: agentLimitReply(startedAt) });
-        replySeq = sent.ok ? sent.message.seq : null;
+        await reply(agentLimitReply(startedAt));
         return;
       }
 
-      this.markSeenByAgent(agentId, pending.after_seq);
+      this.markSeenByAgent(agentId, seq);
+      // From here on the run costs money and its tools change things, so it is never repeated.
+      this.ctx.storage.sql.exec("UPDATE agent_pending SET started_seq = ?", seq);
 
       const apiKey = this.env.OPENROUTER_API_KEY?.trim();
       let text = AGENT_FALLBACK_REPLY;
@@ -740,7 +839,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
       if (apiKey) {
         run.steps = await this.transcribeForAgent(agentId, apiKey, (call) => modelCalls.push(call));
       }
-      if (apiKey && this.isOnlyFailedVoice(agentId, pending.after_seq)) {
+      if (apiKey && this.isOnlyFailedVoice(agentId, seq)) {
         text = AGENT_VOICE_FAILED_REPLY;
         run.outcome = "fallback";
         run.error = "voice message could not be transcribed";
@@ -768,7 +867,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
             reminders,
             notes,
           }),
-          history: this.recentTurnsForAgent(agentId, toolContext.timeZone),
+          history: this.recentTurnsForAgent(agentId, toolContext.timeZone, seq),
           ctx: toolContext,
           onModelCall: (call) => modelCalls.push(call),
         });
@@ -776,9 +875,9 @@ export class ChatRoom extends DurableObject<AppBindings> {
         run.modelCalls = result.modelCalls;
         run.toolCalls = result.toolCalls;
         links = result.links;
-        const reply = result.ok ? stripMessageStamp(result.text) : "";
-        if (reply) {
-          text = reply.slice(0, MAX_CHAT_MESSAGE_LENGTH);
+        const answer = result.ok ? stripMessageStamp(result.text) : "";
+        if (answer) {
+          text = answer.slice(0, MAX_CHAT_MESSAGE_LENGTH);
         } else {
           run.outcome = "fallback";
           run.error = result.ok ? "empty reply" : result.error;
@@ -788,30 +887,50 @@ export class ChatRoom extends DurableObject<AppBindings> {
         run.error = "OPENROUTER_API_KEY is not set";
         console.error(JSON.stringify({ event: "chat_agent_not_configured" }));
       }
-      const sent = await this.sendMessage({ senderId: agentId, text, links });
-      replySeq = sent.ok ? sent.message.seq : null;
+      await reply(text, links);
     } catch (error) {
       run.outcome = "error";
       run.error = error instanceof Error ? error.message : "unknown_error";
       console.error(
         JSON.stringify({
           event: "chat_agent_reply_failed",
-          message: error instanceof Error ? error.message : "unknown_error",
+          message: run.error,
         })
       );
-    } finally {
-      if (agentId) {
-        this.saveAgentRun(agentId, { ...run, replySeq, durationMs: Date.now() - startedAt.getTime() });
-        // After the reply is sent, in the background: recording never delays or breaks it.
-        const recorded = recordAgentModelCalls(
-          this.env.DB,
-          { runId: run.id, agentUserId: agentId, conversationId: meta.conversation_id },
-          modelCalls
-        );
-        this.ctx.waitUntil(
-          ownerId ? this.emailAfter(recorded, ownerId, startedAt) : recorded
+      try {
+        // The error may have come after the reply was stored; then there is nothing to add.
+        const stored = this.ctx.storage.sql
+          .exec<{ seq: number }>("SELECT seq FROM messages WHERE seq > ?1 AND answers_seq = ?1 LIMIT 1", seq)
+          .toArray()[0];
+        if (stored) {
+          replySeq = stored.seq;
+        } else {
+          await reply(interrupted ? AGENT_INTERRUPTED_REPLY : AGENT_FALLBACK_REPLY);
+        }
+      } catch (apologyError) {
+        console.error(
+          JSON.stringify({
+            event: "chat_agent_apology_failed",
+            message: apologyError instanceof Error ? apologyError.message : "unknown_error",
+          })
         );
       }
+    } finally {
+      try {
+        this.finishPendingReply(seq);
+      } catch {
+        // The chat was deleted during the run, and its tables with it.
+      }
+      this.saveAgentRun(agentId, { ...run, replySeq, durationMs: Date.now() - startedAt.getTime() });
+      // After the reply is sent, in the background: recording never delays or breaks it.
+      const recorded = recordAgentModelCalls(
+        this.env.DB,
+        { runId: run.id, agentUserId: agentId, conversationId: meta.conversation_id },
+        modelCalls
+      );
+      this.ctx.waitUntil(
+        ownerId ? this.emailAfter(recorded, ownerId, startedAt) : recorded
+      );
     }
   }
 
@@ -1422,6 +1541,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
     voice?: Pick<StoredVoice, "key" | "mime" | "bytes" | "duration" | "waveform">;
     /** Notes and reminders an agent's message is about, which the app links to. */
     links?: MessageLink[];
+    /** On an agent's reply: the newest message it answers. Storing it settles the owed reply. */
+    answersSeq?: number;
   }): Promise<SendMessageResult> {
     const validated = validateChatMessageInput({
       text: input.voice ? VOICE_MESSAGE_TEXT : input.text,
@@ -1488,8 +1609,8 @@ export class ChatRoom extends DurableObject<AppBindings> {
       const id = crypto.randomUUID();
       const inserted = this.ctx.storage.sql
         .exec<{ seq: number }>(
-          `INSERT INTO messages (id, client_id, sender_id, text, created_at, audio, links)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO messages (id, client_id, sender_id, text, created_at, audio, links, answers_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING seq`,
           id,
           validated.clientId,
@@ -1497,9 +1618,13 @@ export class ChatRoom extends DurableObject<AppBindings> {
           validated.text,
           nowIso,
           voice ? JSON.stringify(voice) : null,
-          links ? JSON.stringify(links) : null
+          links ? JSON.stringify(links) : null,
+          input.answersSeq ?? null
         )
         .one();
+      if (input.answersSeq !== undefined) {
+        this.finishPendingReply(input.answersSeq);
+      }
 
       // Sending a message advances the sender's own read watermark to at least this seq.
       this.ctx.storage.sql.exec(
@@ -1635,7 +1760,7 @@ export class ChatRoom extends DurableObject<AppBindings> {
         sql.exec(
           `DELETE FROM agent_pending WHERE NOT EXISTS (
              SELECT 1 FROM messages WHERE sender_id != ?1
-               AND seq > COALESCE((SELECT MAX(seq) FROM messages WHERE sender_id = ?1), 0))`,
+               AND seq >= COALESCE(agent_pending.first_seq, agent_pending.after_seq))`,
           agentId
         );
       }

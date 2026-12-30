@@ -454,13 +454,20 @@ export type AgentCompletionResult =
  * The answer is either text, tool calls, or both.
  */
 export async function agentCompletionWithOpenRouter(
-  params: ClientParams & { model: string; messages: AgentToolMessage[]; tools: AgentToolSpec[] }
+  params: ClientParams & {
+    model: string;
+    messages: AgentToolMessage[];
+    /** Sent even when none may be called: some providers need them to read earlier tool calls. */
+    tools: AgentToolSpec[];
+    toolChoice?: "auto" | "none";
+  }
 ): Promise<AgentCompletionResult> {
   const body = JSON.stringify({
     model: params.model,
     max_tokens: AGENT_MAX_TOKENS,
     messages: params.messages,
     tools: params.tools,
+    tool_choice: params.toolChoice ?? "auto",
   });
   const result = await chat(
     { ...params, timeoutMs: params.timeoutMs ?? AGENT_REQUEST_TIMEOUT_MS },
