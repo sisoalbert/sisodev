@@ -2,7 +2,7 @@
   "expo": {
     "name": "Siso",
     "slug": "siso",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "siso",
@@ -61,7 +61,14 @@
         {
           "icon": "./assets/images/notification-icon.png",
           "color": "#1A1A17",
-          "defaultChannel": "default"
+          "defaultChannel": "default",
+          "sounds": ["./assets/sounds/alarm.wav"]
+        }
+      ],
+      [
+        "react-native-alarm-scheduler",
+        {
+          "alarmKitUsageDescription": "Allow $(PRODUCT_NAME) to ring alarms for the reminders you set."
         }
       ],
       [

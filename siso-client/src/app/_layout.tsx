@@ -12,6 +12,7 @@ import { KeyboardProvider } from '@/components/keyboard-provider';
 import { SplashScreenController } from '@/components/splash-screen-controller';
 import { SessionProvider, useSession } from '@/context/session';
 import { ThemePreferenceProvider } from '@/context/theme-preference';
+import { useAlarmSync } from '@/hooks/use-alarm-sync';
 import { useChatInbox } from '@/hooks/use-chat-inbox';
 import { usePushNotifications } from '@/hooks/use-push-notifications';
 import { useSyncTimeZone } from '@/hooks/use-sync-time-zone';
@@ -42,6 +43,7 @@ function RootNavigator() {
 
   useChatInbox();
   usePushNotifications();
+  useAlarmSync();
   useSyncTimeZone(session);
 
   // Uploads queued for note photos run for as long as someone is signed in, whichever screen is

@@ -17,6 +17,8 @@ type RemindersState = {
   status: Status;
   /** True during every load, also when `status` stays `ready` because older reminders are shown. */
   isLoading: boolean;
+  /** `reminders` is the whole list from the server, not just what was created before it loaded. */
+  isComplete: boolean;
   error: string | null;
   load: (token: string) => Promise<void>;
   create: (token: string, input: ReminderInput) => Promise<Reminder>;
@@ -46,13 +48,14 @@ export const useRemindersStore = create<RemindersState>((set) => ({
   reminders: [],
   status: 'idle',
   isLoading: false,
+  isComplete: false,
   error: null,
 
   load: async (token) => {
     set((state) => ({ status: state.reminders.length > 0 ? state.status : 'loading', isLoading: true, error: null }));
     try {
       const reminders = await listReminders(token);
-      set({ reminders, status: 'ready', isLoading: false, error: null });
+      set({ reminders, status: 'ready', isLoading: false, isComplete: true, error: null });
     } catch (error) {
       set({ status: 'error', isLoading: false, error: errorMessage(error) });
     }
@@ -88,5 +91,5 @@ export const useRemindersStore = create<RemindersState>((set) => ({
     set((state) => ({ reminders: state.reminders.filter((reminder) => reminder.id !== id) }));
   },
 
-  reset: () => set({ reminders: [], status: 'idle', isLoading: false, error: null }),
+  reset: () => set({ reminders: [], status: 'idle', isLoading: false, isComplete: false, error: null }),
 }));

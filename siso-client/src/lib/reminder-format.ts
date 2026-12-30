@@ -1,4 +1,4 @@
-import type { Reminder } from '@/lib/reminders-api';
+import type { Reminder, ReminderNotify } from '@/lib/reminders-api';
 
 /** "Tue, Dec 15, 9:00 AM" in the device's locale; empty for an invalid date. */
 export function formatReminderTime(date: Date): string {
@@ -32,10 +32,18 @@ export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
   failed: "Couldn't send",
 };
 
+export const NOTIFY_LABEL: Record<ReminderNotify, string> = {
+  all: 'Email and push notification',
+  push: 'Push notification',
+  alarm: 'Alarm',
+  email: 'Email',
+};
+
 /** When a reminder is due next, or what happened to it once it was sent. */
 export function describeReminder(reminder: Reminder): string {
   const when = formatReminderTime(new Date(reminder.remindAt));
-  const verb = reminder.delivery === 'chat' ? 'Posted' : 'Sent';
+  const verb =
+    reminder.delivery === 'chat' ? 'Posted' : reminder.notify === 'alarm' ? 'Went off' : 'Sent';
   const sent = `${verb} ${formatReminderTime(new Date(reminder.lastSentAt ?? reminder.remindAt))}`;
   switch (reminderState(reminder)) {
     case 'waiting':

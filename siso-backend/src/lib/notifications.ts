@@ -51,6 +51,8 @@ export type NotificationInput = {
    * Omit for one-off notifications.
    */
   groupKey?: string;
+  /** `false` only adds it to the list, e.g. when an alarm is already ringing. Default `true`. */
+  push?: boolean;
 };
 
 function clip(value: string, max: number): string {
@@ -60,7 +62,7 @@ function clip(value: string, max: number): string {
 
 /**
  * Stores each notification in the user's list, then pushes it to every device the user has
- * registered. Push problems are logged, never thrown: the list entry is what matters.
+ * registered (unless `push` is false). Push problems are logged, never thrown: the list entry is what matters.
  */
 export async function notifyUsers(
   env: PushEnv,
@@ -110,9 +112,12 @@ export async function notifyUsers(
     .all<{ user_id: string; count: number }>();
   const unreadByUser = new Map(unread.map((row) => [row.user_id, row.count]));
 
-  const messages: PushMessage[] = inputs.map((input, index) => {
+  const messages = inputs.flatMap((input, index): PushMessage[] => {
+    if (input.push === false) {
+      return [];
+    }
     const row = rows[index];
-    return {
+    return [{
       userId: input.userId,
       notificationId: row.id,
       title: row.title,
@@ -121,7 +126,7 @@ export async function notifyUsers(
       tag: input.groupKey ?? row.id,
       badge: unreadByUser.get(input.userId) ?? 0,
       channelId: input.type === "chat" ? "chat" : "default",
-    };
+    }];
   });
 
   let push: PushResult = { expo: 0, web: 0, removed: 0 };

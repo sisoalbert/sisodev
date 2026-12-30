@@ -6,8 +6,10 @@ import {
   REMINDER_COLUMNS,
   REMINDER_COLUMNS_R,
   type ReminderRow,
+  saveSetAlarms,
   toReminder,
   validateReminderInput,
+  validateSetAlarms,
 } from "../lib/reminders.ts";
 import { type AgentColor, readBoundedJson } from "../lib/validation.ts";
 import { requireAuth } from "../middleware/auth.ts";
@@ -93,6 +95,14 @@ remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     );
   }
 
+  // A repeating alarm rings at the same time on the owner's clock, so it follows their time zone.
+  const owner =
+    validated.notify === "alarm"
+      ? await c.env.DB.prepare("SELECT timezone FROM users WHERE id = ?1")
+          .bind(user.id)
+          .first<{ timezone: string | null }>()
+      : null;
+
   const nowIso = now.toISOString();
   const row: ReminderRow = {
     id: crypto.randomUUID(),
@@ -105,9 +115,12 @@ remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
     created_at: nowIso,
     updated_at: nowIso,
     delivery: "email",
+    // Apps from before notification types existed send none, and expect both.
+    notify: validated.notify ?? "all",
+    alarm_session_id: null,
     conversation_id: null,
     agent_user_id: null,
-    timezone: "UTC",
+    timezone: owner?.timezone ?? "UTC",
     outcome: null,
     outcome_at: null,
     follow_up_at: null,
@@ -117,13 +130,45 @@ remindersRoutes.post("/", requireCsrfForCookieAuth, async (c) => {
   };
 
   await c.env.DB.prepare(
-    `INSERT INTO reminders (id, user_id, title, notes, remind_at, repeat, status, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scheduled', ?7, ?7)`
+    `INSERT INTO reminders (id, user_id, title, notes, remind_at, repeat, status, notify, timezone,
+                            created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scheduled', ?7, ?8, ?9, ?9)`
   )
-    .bind(row.id, user.id, row.title, row.notes, row.remind_at, row.repeat, nowIso)
+    .bind(
+      row.id,
+      user.id,
+      row.title,
+      row.notes,
+      row.remind_at,
+      row.repeat,
+      row.notify,
+      row.timezone,
+      nowIso
+    )
     .run();
 
   return c.json({ reminder: toReminder(row) }, 201);
+});
+
+/**
+ * The app reports every alarm this phone has set in its system. Alarms no phone has set are
+ * pushed by the cron instead of staying silent.
+ */
+remindersRoutes.put("/alarms", requireCsrfForCookieAuth, async (c) => {
+  const parsed = await readBoundedJson(c.req.raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const alarms = validateSetAlarms(parsed.data);
+  if (!alarms) {
+    return c.json({ error: "alarms must be a list of { id, remindAt }" }, 400);
+  }
+  await saveSetAlarms(
+    c.env.DB,
+    { userId: c.get("user").id, sessionId: c.get("session").id },
+    alarms
+  );
+  return c.body(null, 204);
 });
 
 // Editing the time (re)schedules the reminder, so a sent or failed one can be reused.
@@ -140,10 +185,22 @@ remindersRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
   if (!validated.ok) {
     return c.json({ error: validated.error }, 400);
   }
-  const { title, notes, remindAt, repeat } = validated;
-  if (title === undefined && notes === undefined && remindAt === undefined && repeat === undefined) {
-    return c.json({ error: "Provide title, notes, remindAt or repeat to update" }, 400);
+  const { title, notes, remindAt, repeat, notify } = validated;
+  if ([title, notes, remindAt, repeat, notify].every((value) => value === undefined)) {
+    return c.json({ error: "Provide title, notes, remindAt, repeat or notify to update" }, 400);
   }
+  if (notify !== undefined) {
+    const current = await c.env.DB.prepare(
+      "SELECT delivery FROM reminders WHERE id = ?1 AND user_id = ?2"
+    )
+      .bind(c.req.param("id"), user.id)
+      .first<{ delivery: string }>();
+    if (current?.delivery === "chat") {
+      return c.json({ error: "Your agent posts this reminder in its chat" }, 409);
+    }
+  }
+  // The phone has to set a changed alarm again before it counts as set.
+  const changesAlarm = [title, remindAt, repeat, notify].some((value) => value !== undefined);
 
   const row = await c.env.DB.prepare(
     `UPDATE reminders
@@ -153,6 +210,12 @@ remindersRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
             repeat = COALESCE(?6, repeat),
             status = CASE WHEN ?5 IS NULL THEN status ELSE 'scheduled' END,
             ${clearOutcomeSql("?5")},
+            notify = COALESCE(?8, notify),
+            alarm_session_id = CASE WHEN ?9 THEN NULL ELSE alarm_session_id END,
+            timezone = CASE
+              WHEN ?8 = 'alarm' OR (?8 IS NULL AND notify = 'alarm' AND ?5 IS NOT NULL)
+              THEN COALESCE((SELECT u.timezone FROM users u WHERE u.id = ?2), timezone)
+              ELSE timezone END,
             updated_at = ?7
       WHERE id = ?1 AND user_id = ?2
       RETURNING ${COLUMNS}`
@@ -164,7 +227,9 @@ remindersRoutes.patch("/:id", requireCsrfForCookieAuth, async (c) => {
       notes ?? null,
       remindAt ?? null,
       repeat ?? null,
-      now.toISOString()
+      now.toISOString(),
+      notify ?? null,
+      changesAlarm ? 1 : 0
     )
     .first<ReminderRow>();
 

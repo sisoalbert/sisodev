@@ -10,6 +10,10 @@ export type ReminderStatus = 'scheduled' | 'sent' | 'failed';
 export type ReminderOutcome = 'waiting' | 'done' | 'missed';
 /** `email`: created here and emailed. `chat`: set by an agent and posted into its chat. */
 export type ReminderDelivery = 'email' | 'chat';
+/** The notification types to pick from. */
+export type ReminderNotifyChoice = 'push' | 'alarm' | 'email';
+/** `all`: email and push, for reminders from before there was a choice. */
+export type ReminderNotify = ReminderNotifyChoice | 'all';
 
 export type Reminder = {
   id: string;
@@ -23,6 +27,10 @@ export type Reminder = {
   createdAt: string;
   updatedAt: string;
   delivery: ReminderDelivery;
+  /** How it reaches you when `delivery` is `email`. This and the next are missing from an older server. */
+  notify?: ReminderNotify;
+  /** A phone has this alarm set. Without one the server sends a push instead. */
+  alarmSet?: boolean;
   /** The agent chat a chat reminder is posted into. */
   conversationId: string | null;
   agentUserId: string | null;
@@ -45,6 +53,7 @@ export type ReminderInput = {
   notes?: string;
   remindAt?: string;
   repeat?: ReminderRepeat;
+  notify?: ReminderNotifyChoice;
 };
 
 function authHeaders(token: string, json = false): Record<string, string> {
@@ -104,6 +113,20 @@ export async function setReminderDone(token: string, id: string, done: boolean):
     })
   );
   return ((await response.json()) as { reminder: Reminder }).reminder;
+}
+
+/** Tells the server every alarm this phone has set; it pushes the ones no phone has. */
+export async function reportSetAlarms(
+  token: string,
+  alarms: { id: string; remindAt: string }[]
+): Promise<void> {
+  await expectOk(
+    await authFetch('/api/v1/reminders/alarms', {
+      method: 'PUT',
+      headers: authHeaders(token, true),
+      body: JSON.stringify({ alarms }),
+    })
+  );
 }
 
 /** The device's IANA time zone, or null when the runtime cannot tell. */

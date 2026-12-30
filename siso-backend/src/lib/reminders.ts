@@ -33,6 +33,10 @@ export type ReminderStatus = "scheduled" | "sent" | "failed";
 export type ReminderOutcome = "waiting" | "done" | "missed";
 /** `email`: emailed and pushed (the Automations tab). `chat`: posted into an agent's chat. */
 export type ReminderDelivery = "email" | "chat";
+/** The notification types a user can pick for a reminder made in the Automations tab. */
+export const NOTIFY_VALUES = ["push", "alarm", "email"] as const;
+/** `all` (email and push) is what reminders from before the choice existed keep doing. */
+export type ReminderNotify = (typeof NOTIFY_VALUES)[number] | "all";
 
 const REPEAT_INTERVAL_DAYS: Record<Exclude<ReminderRepeat, "none">, number> = {
   daily: 1,
@@ -51,6 +55,9 @@ export type ReminderRow = {
   created_at: string;
   updated_at: string;
   delivery: ReminderDelivery;
+  notify: ReminderNotify;
+  /** The session of the phone that has this alarm set, if any. */
+  alarm_session_id: string | null;
   conversation_id: string | null;
   agent_user_id: string | null;
   timezone: string;
@@ -73,6 +80,8 @@ const REMINDER_COLUMN_NAMES = [
   "created_at",
   "updated_at",
   "delivery",
+  "notify",
+  "alarm_session_id",
   "conversation_id",
   "agent_user_id",
   "timezone",
@@ -114,6 +123,8 @@ export function toReminder(row: ReminderRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     delivery: row.delivery,
+    notify: row.notify,
+    alarmSet: row.alarm_session_id !== null,
     conversationId: row.conversation_id,
     agentUserId: row.agent_user_id,
     timezone: row.timezone,
@@ -134,6 +145,7 @@ export type ReminderInput = {
   notes?: string;
   remindAt?: string;
   repeat?: ReminderRepeat;
+  notify?: (typeof NOTIFY_VALUES)[number];
 };
 
 export type ReminderInputResult = ({ ok: true } & ReminderInput) | { ok: false; error: string };
@@ -196,7 +208,64 @@ export function validateReminderInput(body: unknown, now: Date): ReminderInputRe
     result.repeat = record.repeat as ReminderRepeat;
   }
 
+  if (record.notify !== undefined) {
+    if (!NOTIFY_VALUES.some((value) => value === record.notify)) {
+      return { ok: false, error: `notify must be one of: ${NOTIFY_VALUES.join(", ")}` };
+    }
+    result.notify = record.notify as ReminderInput["notify"];
+  }
+
   return result;
+}
+
+export type SetAlarm = { id: string; remindAt: string };
+
+/** Validates `{ alarms: [{ id, remindAt }] }`, the alarms a phone has set. */
+export function validateSetAlarms(body: unknown): SetAlarm[] | null {
+  const alarms = (body as { alarms?: unknown } | null)?.alarms;
+  if (!Array.isArray(alarms) || alarms.length > MAX_REMINDERS_PER_USER) {
+    return null;
+  }
+  const result: SetAlarm[] = [];
+  for (const alarm of alarms as ({ id?: unknown; remindAt?: unknown } | null)[]) {
+    if (typeof alarm?.id !== "string" || typeof alarm.remindAt !== "string") {
+      return null;
+    }
+    result.push({ id: alarm.id, remindAt: alarm.remindAt });
+  }
+  return result;
+}
+
+/**
+ * Records which alarms the phone of this session has set (all of them, every time). Only matches
+ * the time the server has too, so an alarm that was moved meanwhile is not taken for set. The
+ * conditions keep unchanged rows from being written (D1 write budget).
+ */
+export async function saveSetAlarms(
+  db: D1Database,
+  owner: { userId: string; sessionId: string },
+  alarms: SetAlarm[]
+): Promise<void> {
+  const reported = JSON.stringify(alarms);
+  const isReported = `EXISTS (
+    SELECT 1 FROM json_each(?3) j
+     WHERE json_extract(j.value, '$.id') = reminders.id
+       AND json_extract(j.value, '$.remindAt') = reminders.remind_at)`;
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE reminders SET alarm_session_id = NULL
+          WHERE user_id = ?1 AND alarm_session_id = ?2 AND NOT ${isReported}`
+      )
+      .bind(owner.userId, owner.sessionId, reported),
+    db
+      .prepare(
+        `UPDATE reminders SET alarm_session_id = ?2
+          WHERE user_id = ?1 AND notify = 'alarm' AND status = 'scheduled'
+            AND alarm_session_id IS NULL AND ${isReported}`
+      )
+      .bind(owner.userId, owner.sessionId, reported),
+  ]);
 }
 
 /**
@@ -300,6 +369,9 @@ type DueRow = {
   remind_at: string;
   repeat: ReminderRepeat;
   delivery: ReminderDelivery;
+  notify: ReminderNotify;
+  /** 1 when a phone that is still signed in has this alarm set, so it rings by itself. */
+  alarm_set: number;
   conversation_id: string | null;
   agent_user_id: string | null;
   timezone: string;
@@ -325,15 +397,29 @@ export type ReminderRunResult = {
   posted: number;
 };
 
-/** Chat reminders are posted by the agent; email reminders need a verified address. */
+function isEmailed(row: DueRow): boolean {
+  return row.delivery === "email" && (row.notify === "email" || row.notify === "all");
+}
+
+/** An alarm no phone has set would stay silent, so it is pushed instead. */
+function isPushed(row: DueRow): boolean {
+  return row.notify === "push" || row.notify === "all" || (row.notify === "alarm" && !row.alarm_set);
+}
+
+/** Chat reminders are posted by the agent; emailed ones need a verified address. */
 function canDeliver(row: DueRow): boolean {
-  return row.delivery === "chat" ? Boolean(row.conversation_id && row.agent_user_id) : Boolean(row.email_verified);
+  if (row.delivery === "chat") {
+    return Boolean(row.conversation_id && row.agent_user_id);
+  }
+  return !isEmailed(row) || Boolean(row.email_verified);
 }
 
 /**
  * Delivers every reminder that is due at `now` (up to REMINDER_BATCH_SIZE per run).
  *
- * - Email reminders are emailed, and added to the owner's notifications with a push.
+ * - Reminders from the Automations tab are added to the owner's notifications, then emailed and/or
+ *   pushed as `notify` says. An alarm rings on the phone by itself; it is only pushed when no phone
+ *   has it set.
  * - Chat reminders are posted into the agent's chat as the agent; the chat room pushes the
  *   message to the owner like any other chat message, so there is no second notification here.
  *
@@ -345,9 +431,11 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
   const nowIso = now.toISOString();
   const { results: due } = await env.DB.prepare(
     `SELECT r.id, r.user_id, r.title, r.notes, r.remind_at, r.repeat, r.delivery,
+            r.notify, s.id IS NOT NULL AS alarm_set,
             r.conversation_id, r.agent_user_id, r.timezone, u.timezone AS owner_timezone, u.email,
             u.email_verified
        FROM reminders r JOIN users u ON u.id = r.user_id
+       LEFT JOIN sessions s ON s.id = r.alarm_session_id AND s.expires_at > ?1
       WHERE r.status = 'scheduled' AND r.remind_at <= ?1
       ORDER BY r.remind_at
       LIMIT ?2`
@@ -403,7 +491,7 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     })
   );
 
-  const toEmail: DueRow[] = [];
+  const toNotify: DueRow[] = [];
   const toPost: (DueRow & { followUpAt: string | null })[] = [];
   due.forEach((row, index) => {
     if (claims[index].meta.changes !== 1) {
@@ -414,7 +502,7 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     } else if (row.delivery === "chat") {
       toPost.push({ ...row, followUpAt: plans[index].followUpAt });
     } else {
-      toEmail.push(row);
+      toNotify.push(row);
     }
   });
 
@@ -461,31 +549,40 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
     });
   }
 
-  if (toEmail.length > 0) {
+  const toEmail = toNotify.filter(isEmailed);
+  const notEmailed = toNotify.filter((row) => !isEmailed(row));
+
+  if (toNotify.length > 0) {
     // In-app notification + push. Independent of the email: one failing does not stop the other.
     try {
       const { push } = await notifyUsers(
         env,
-        toEmail.map((row) => ({
+        toNotify.map((row) => ({
           userId: row.user_id,
           type: "reminder" as const,
           title: row.title,
-          body: row.notes || "Reminder",
+          body: row.notes || (row.notify === "alarm" ? "Alarm" : "Reminder"),
           url: "/automations",
+          push: isPushed(row),
         })),
         now
       );
       result.pushed = push.expo + push.web;
+      result.sent += notEmailed.length;
     } catch (error) {
+      result.failed += notEmailed.length;
+      undelivered.push(...notEmailed);
       console.error(
         JSON.stringify({
           event: "reminder_notification_failed",
-          count: toEmail.length,
+          count: toNotify.length,
           message: error instanceof Error ? error.message : "unknown_error",
         })
       );
     }
+  }
 
+  if (toEmail.length > 0) {
     try {
       await sendEmailBatch(
         env,
@@ -493,7 +590,7 @@ export async function runDueReminders(env: ReminderEnv, now: Date): Promise<Remi
           reminderEmail({ to: row.email, title: row.title, notes: row.notes, repeat: row.repeat })
         )
       );
-      result.sent = toEmail.length;
+      result.sent += toEmail.length;
     } catch (error) {
       result.failed += toEmail.length;
       undelivered.push(...toEmail);
