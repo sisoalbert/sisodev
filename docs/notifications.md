@@ -13,7 +13,7 @@ What sends a notification today:
 | Source | When | Title / body | Opens |
 | --- | --- | --- | --- |
 | Chat message (`ChatRoom` DO) | the recipient has no socket open in that chat | `@sender` / message preview | `/chat/<id>` |
-| Reminder (`runDueReminders`) | the reminder fires (as well as the email) | reminder title / notes | `/automations` |
+| Reminder (`runDueReminders`) | the reminder fires, unless its type is email or its alarm rings on a phone (`docs/automations.md`) | reminder title / notes | `/automations` |
 | Test (`POST /notifications/test`) | the user taps *Send a test notification* | "Test notification" | the list |
 
 ## Data (migration `0013_notifications.sql`)

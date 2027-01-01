@@ -41,7 +41,7 @@ function ReminderCreated({ reminder }: { reminder: Reminder }) {
       <CreatureAnimation mood="happy" size={240} loops={2} onFinish={leave} />
       <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.createdText}>
         <ThemedText type="subtitle" style={styles.centeredText}>
-          Reminder set
+          {reminder.notify === 'alarm' ? 'Alarm set' : 'Reminder set'}
         </ThemedText>
         <ThemedText themeColor="textSecondary" numberOfLines={2} style={styles.centeredText}>
           {reminder.title}
@@ -84,7 +84,7 @@ export default function CreateReminderScreen() {
   return (
     <SubPage
       title="New reminder"
-      subtitle="We will email it to you when it is due."
+      subtitle="Get a push notification, an alarm or an email when it is due."
       backHref="/automations">
       {user && !canUse ? (
         <Pressable
@@ -97,7 +97,7 @@ export default function CreateReminderScreen() {
           ]}>
           <ThemedText type="smallBold">Verify your email to use reminders</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Reminders are sent to {user.email}. Tap to verify it.
+            Your account email is {user.email}. Tap to verify it.
           </ThemedText>
         </Pressable>
       ) : null}

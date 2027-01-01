@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import type { SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
@@ -16,11 +17,12 @@ import { withoutImages } from '@/lib/markdown-text';
 import {
   describeReminder,
   formatReminderTime,
+  NOTIFY_LABEL,
   REMINDER_STATE_LABEL,
   reminderState,
   type ReminderState,
 } from '@/lib/reminder-format';
-import type { ReminderRepeat } from '@/lib/reminders-api';
+import type { Reminder, ReminderNotify, ReminderRepeat } from '@/lib/reminders-api';
 import { useRemindersStore } from '@/store/reminders-store';
 
 const REPEAT_LABEL: Record<ReminderRepeat, string> = {
@@ -36,6 +38,28 @@ const STATE_TINT: Record<ReminderState, string> = {
   missed: TINTS.red,
   failed: TINTS.red,
 };
+
+const NOTIFY_ICON: Record<ReminderNotify, SymbolViewProps['name']> = {
+  all: { ios: 'envelope', android: 'mail', web: 'mail' },
+  push: { ios: 'bell', android: 'notifications', web: 'notifications' },
+  alarm: { ios: 'alarm', android: 'alarm', web: 'alarm' },
+  email: { ios: 'envelope', android: 'mail', web: 'mail' },
+};
+
+/** Where the notification goes, or whether an alarm is ready to ring. */
+function describeNotify(reminder: Reminder, email: string | undefined): string | undefined {
+  switch (reminder.notify ?? 'all') {
+    case 'push':
+      return 'On your devices';
+    case 'alarm':
+      if (reminder.status !== 'scheduled') return undefined;
+      return reminder.alarmSet
+        ? 'Set on your phone'
+        : 'Not set on a phone yet. Open Siso on your phone, or you get a push notification instead.';
+    default:
+      return email;
+  }
+}
 
 /** One reminder (`/automations/<id>`): when and how it is sent, with edit and delete. */
 export default function ReminderDetailsScreen() {
@@ -155,10 +179,10 @@ export default function ReminderDetailsScreen() {
           />
         ) : (
           <Row
-            icon={{ ios: 'envelope', android: 'mail', web: 'mail' }}
+            icon={NOTIFY_ICON[reminder.notify ?? 'all']}
             tint={TINTS.green}
-            title="Emailed to you"
-            subtitle={user?.email}
+            title={NOTIFY_LABEL[reminder.notify ?? 'all']}
+            subtitle={describeNotify(reminder, user?.email)}
           />
         )}
         <Row
@@ -202,7 +226,9 @@ export default function ReminderDetailsScreen() {
           icon={{ ios: 'pencil', android: 'edit', web: 'edit' }}
           tint={TINTS.amber}
           title="Edit"
-          subtitle="Name, notes, time and repeat"
+          subtitle={
+            chatId ? 'Name, notes, time and repeat' : 'Name, notes, time, repeat and notification type'
+          }
           disabled={isDeleting}
           onPress={() => {
             setConfirmingDelete(false);

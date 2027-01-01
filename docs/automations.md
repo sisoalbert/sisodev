@@ -1,11 +1,23 @@
 # Automations (reminders)
 
-The MVP automation is a **reminder**: a short title (plus optional notes) that is emailed to its
-owner at a chosen time, either once or repeating daily or weekly. It runs entirely on Cloudflare:
-a Cron Trigger wakes the Worker every minute, and the Worker emails whatever is due. Each reminder
-that fires is also added to the owner's notifications list and pushed to their devices
-(`notifyUsers` in `lib/notifications.ts`, see `docs/notifications.md`); the push and the email are
-independent, so one failing never stops the other.
+The MVP automation is a **reminder**: a short title (plus optional notes) that reaches its owner at
+a chosen time by push notification, alarm or email, either once or repeating daily or weekly. It runs entirely on Cloudflare:
+a Cron Trigger wakes the Worker every minute, and the Worker sends whatever is due. Each reminder
+that fires is also added to the owner's notifications list (`notifyUsers` in
+`lib/notifications.ts`, see `docs/notifications.md`).
+
+## Notification types
+
+| `notify` | What happens |
+| --- | --- |
+| `push` | a push notification |
+| `alarm` | the phone rings by itself (`docs/alarms.md`); a push only when no phone has the alarm set |
+| `email` | an email |
+| `all` | email and push: reminders from before the choice, and older apps. Kept until changed |
+
+The form (`components/notify-picker.tsx`) always offers push and alarm in the phone app, with a
+button to allow them. A browser offers push only once it is allowed there, and never alarms, except
+for the type a reminder already has. Chat reminders have no type.
 
 AI agents can also create **chat reminders** from their chat. The same cron posts those into the
 agent's chat as the agent instead of emailing them; see [docs/agents.md](agents.md#chat-reminders-and-the-tool-loop).
@@ -18,7 +30,8 @@ Automations tab ──POST /api/v1/reminders──▶ D1 `reminders` (status = s
 Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminders(now)
                                                      │  1. SELECT due rows (LIMIT 15)
                                                      │  2. claim each with a conditional UPDATE
-                                                     │  3a. email rows: one Resend batch request
+                                                     │  3a. other rows: list + push, then one
+                                                     │      Resend batch for the emailed ones
                                                      │  3b. chat rows: ChatRoom.postAgentMessage
                                                      ▼
                                      owner's inbox / the agent's chat
@@ -74,6 +87,8 @@ Cron Trigger "* * * * *" ──▶ Worker `scheduled()` ──▶ runDueReminder
 | `status` | `scheduled` \| `sent` \| `failed` |
 | `last_sent_at` | when the last email went out |
 | `delivery` | `email` \| `chat` (`0016_chat_reminders.sql`) |
+| `notify` | `push` \| `alarm` \| `email` \| `all` (`0026_reminder_notify.sql`) |
+| `alarm_session_id` | the session of the phone that has the alarm set, or `NULL` |
 | `conversation_id`, `agent_user_id` | chat reminders only: the chat and the agent that posts |
 | `timezone` | IANA zone repeats keep their local time in, default `UTC` |
 
@@ -90,8 +105,9 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/reminders` | | `{ reminders }`, upcoming (soonest first) then finished |
-| `POST` | `/api/v1/reminders` | `{ title, notes?, remindAt, repeat? }` | `201 { reminder }`; 403 if email unverified; 409 over 50 reminders |
-| `PATCH` | `/api/v1/reminders/:id` | any of `title`, `notes`, `remindAt`, `repeat` | `{ reminder }`; a new `remindAt` sets `status` back to `scheduled` |
+| `POST` | `/api/v1/reminders` | `{ title, notes?, remindAt, repeat?, notify? }` | `201 { reminder }`; 403 if email unverified; 409 over 50 reminders |
+| `PATCH` | `/api/v1/reminders/:id` | any of `title`, `notes`, `remindAt`, `repeat`, `notify` | `{ reminder }`; a new `remindAt` sets `status` back to `scheduled`; 409 for `notify` on a chat reminder |
+| `PUT` | `/api/v1/reminders/alarms` | `{ alarms: [{ id, remindAt }] }` | `204`; every alarm this phone has set |
 | `PUT` | `/api/v1/reminders/:id/outcome` | `{ done }` | `{ reminder }`; marks it done or opens it again; 409 for a repeating one that has not been sent yet |
 | `DELETE` | `/api/v1/reminders/:id` | | `204` |
 
@@ -107,10 +123,12 @@ All routes need auth (bearer or cookie + CSRF on mutations), like notes.
   first when the account is not verified.
 - `siso-client/src/app/automations/create.tsx` (`/automations/create`, pushed sub page inside the
   signed-in guard): a title, quick time presets (In 1 hour, This evening / Tomorrow 6 PM,
-  Tomorrow 9 AM, Next week) and a Once / Daily / Weekly control. Saving adds the reminder to the
+  Tomorrow 9 AM, Next week), *Pick a time* for any day and time, a Once / Daily / Weekly control and
+  the notification type. Saving adds the reminder to the
   store, plays the happy creature animation (`docs/creature-animations.md`) and goes back to the
-  list when it ends or on Done. Presets avoid adding a native date-picker module, so no
-  dev-build rebuild is needed.
+  list when it ends or on Done. The day and time
+  are picked in `components/date-time-field.tsx` (`@expo/ui`; Android has a dialog for each) and
+  `.web.tsx` (the browser's own input).
 
 - `siso-client/src/app/automations/[id]/index.tsx` (`/automations/<id>`, opened by tapping a
   reminder in the list): its notes as rich text (Markdown, with tappable web, mail and phone links,
@@ -157,6 +175,5 @@ per minute (≈1,440/day); Resend's free tier allows 100 emails/day, which is th
 
 ## Next steps
 
-- Let users choose email, push or both per reminder (both go out today).
 - A per-user time zone so repeats keep their local time across DST.
 - Other automation types (e.g. a daily notes digest) can reuse the same `scheduled` handler.

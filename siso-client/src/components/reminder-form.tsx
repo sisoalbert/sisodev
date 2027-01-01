@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 
+import { DateTimeField } from '@/components/date-time-field';
+import { NotifyPicker } from '@/components/notify-picker';
 import { Pressable } from '@/components/pressable';
 import { SegmentedControl } from '@/components/segmented-control';
 import { DANGER, SectionLabel } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, WebNoOutlineStyle } from '@/constants/theme';
+import { useNotifyStatus } from '@/hooks/use-notify-status';
 import { useTheme } from '@/hooks/use-theme';
 import { haptic } from '@/lib/haptics';
 import { formatReminderTime } from '@/lib/reminder-format';
@@ -14,12 +17,18 @@ import {
   MAX_REMINDER_TITLE_LENGTH,
   type Reminder,
   type ReminderInput,
+  type ReminderNotify,
   type ReminderRepeat,
 } from '@/lib/reminders-api';
 
 type PresetKey = 'hour' | 'evening' | 'morning' | 'week';
 
-/** Quick times instead of a date picker (no extra native module needed). */
+/** `custom` is the day and time picked by hand. */
+type WhenKey = PresetKey | 'custom';
+
+const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+
+/** Quick times, next to picking one by hand. */
 function presetDate(key: PresetKey, now: Date): Date {
   const date = new Date(now);
   date.setSeconds(0, 0);
@@ -76,28 +85,45 @@ type ReminderFormProps = {
   onSubmit: (input: ReminderInput) => Promise<void>;
 };
 
-/** Name, time and repeat of a reminder (plus its notes when editing). */
+/** Name, time, repeat and notification type of a reminder (plus its notes when editing). */
 export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit }: ReminderFormProps) {
   const theme = useTheme();
 
   const [title, setTitle] = useState(reminder?.title ?? '');
   const [notes, setNotes] = useState(reminder?.notes ?? '');
   /** `null` keeps the time of the reminder being edited. */
-  const [preset, setPreset] = useState<PresetKey | null>(reminder ? null : 'hour');
+  const [preset, setPreset] = useState<WhenKey | null>(reminder ? null : 'hour');
+  const [customDate, setCustomDate] = useState(() => presetDate('morning', new Date()));
   const [repeat, setRepeat] = useState<ReminderRepeat>(reminder?.repeat ?? 'none');
+  /** `null` until the user picks one; see `notify` for what applies then. */
+  const [pickedNotify, setPickedNotify] = useState<ReminderNotify | null>(null);
+  const { status: notifyStatus, refresh: refreshNotifyStatus } = useNotifyStatus();
   const [focused, setFocused] = useState<'title' | 'notes' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   // Re-read the clock whenever the chosen preset changes, so the preview stays current.
   const [now, setNow] = useState(() => new Date());
 
+  // An agent posts its reminders in its chat, so those have no type to pick.
+  const hasNotify = reminder?.delivery !== 'chat';
+  const currentNotify = reminder ? (reminder.notify ?? 'all') : undefined;
+  const notify: ReminderNotify =
+    pickedNotify ??
+    currentNotify ??
+    (notifyStatus?.push.permission === 'granted' ? 'push' : 'email');
+
   const isFinished = reminder !== undefined && reminder.status !== 'scheduled';
   const previewDate = useMemo(() => {
+    if (preset === 'custom') return customDate;
     if (preset) return presetDate(preset, now);
     return reminder && !isFinished ? new Date(reminder.remindAt) : null;
-  }, [preset, now, reminder, isFinished]);
+  }, [preset, customDate, now, reminder, isFinished]);
 
-  const handleSelectPreset = (key: PresetKey | null) => {
+  const handleSelectPreset = (key: WhenKey | null) => {
+    // Start from the time that was chosen so far.
+    if (key === 'custom' && preset !== 'custom' && previewDate && previewDate > new Date()) {
+      setCustomDate(previewDate);
+    }
     setNow(new Date());
     setPreset(key);
     setFormError(null);
@@ -119,11 +145,34 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
       return;
     }
 
+    if (preset === 'custom' && customDate.getTime() <= Date.now()) {
+      haptic('error');
+      setFormError('Pick a time in the future.');
+      return;
+    }
+
+    const newNotify =
+      hasNotify && notify !== 'all' && notify !== currentNotify ? notify : undefined;
+    if (newNotify === 'push' && notifyStatus?.push.permission !== 'granted') {
+      haptic('error');
+      setFormError('Allow push notifications first, or pick another notification type.');
+      return;
+    }
+    if (newNotify === 'alarm' && notifyStatus?.alarm.permission !== 'granted') {
+      haptic('error');
+      setFormError('Allow alarms first, or pick another notification type.');
+      return;
+    }
+
     const input: ReminderInput = {};
+    if (newNotify) input.notify = newNotify;
     if (trimmedTitle !== reminder?.title) input.title = trimmedTitle;
     if (trimmedNotes !== (reminder?.notes ?? '')) input.notes = trimmedNotes;
     if (repeat !== reminder?.repeat) input.repeat = repeat;
-    if (preset) input.remindAt = presetDate(preset, new Date()).toISOString();
+    if (preset) {
+      const date = preset === 'custom' ? customDate : presetDate(preset, new Date());
+      input.remindAt = date.toISOString();
+    }
 
     setIsSaving(true);
     setFormError(null);
@@ -147,7 +196,7 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
     },
   ];
 
-  const renderChip = (key: PresetKey | null, label: string) => {
+  const renderChip = (key: WhenKey | null, label: string) => {
     const selected = key === preset;
     return (
       <Pressable
@@ -223,7 +272,19 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
               )
             : null}
           {PRESETS.map((key) => renderChip(key, presetLabel(key, now)))}
+          {renderChip('custom', 'Pick a time')}
         </View>
+        {preset === 'custom' ? (
+          <DateTimeField
+            value={customDate}
+            minimumDate={now}
+            maximumDate={new Date(now.getTime() + YEAR_MS)}
+            onChange={(date) => {
+              setCustomDate(date);
+              setFormError(null);
+            }}
+          />
+        ) : null}
       </View>
 
       <View style={styles.field}>
@@ -246,6 +307,19 @@ export function ReminderForm({ reminder, submitLabel, disabled = false, onSubmit
             : 'This reminder is done. Pick a new time to schedule it again.'}
         </ThemedText>
       </View>
+
+      {hasNotify ? (
+        <NotifyPicker
+          value={notify}
+          current={currentNotify}
+          status={notifyStatus}
+          onChange={(next) => {
+            setPickedNotify(next);
+            setFormError(null);
+          }}
+          onRefresh={refreshNotifyStatus}
+        />
+      ) : null}
 
       {formError ? (
         <ThemedText accessibilityRole="alert" type="small" style={styles.errorText}>

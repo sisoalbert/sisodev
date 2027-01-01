@@ -78,6 +78,7 @@ export default function AutomationsScreen() {
   const renderReminder = (reminder: Reminder) => {
     const chatId = reminder.delivery === 'chat' ? reminder.conversationId : null;
     const agent = reminder.agent ?? null;
+    const isAlarm = !chatId && reminder.notify === 'alarm';
     const state = reminderState(reminder);
     const canMarkDone = state === 'waiting' || state === 'missed';
     // How the last time of a repeating reminder went, once it is answered.
@@ -105,7 +106,7 @@ export default function AutomationsScreen() {
               style={state === 'failed' ? styles.errorText : undefined}>
               {describeReminder(reminder)}
             </ThemedText>
-            {reminder.repeat !== 'none' || chatId || lastTime ? (
+            {reminder.repeat !== 'none' || chatId || isAlarm || lastTime ? (
               <View style={styles.pillRow}>
                 {reminder.repeat !== 'none' ? (
                   <Pill
@@ -113,6 +114,7 @@ export default function AutomationsScreen() {
                     color={TINTS.violet}
                   />
                 ) : null}
+                {isAlarm ? <Pill label="Alarm" color={TINTS.amber} /> : null}
                 {chatId ? <Pill label={`In chat · ${agent?.name ?? 'Agent'}`} color={TINTS.blue} /> : null}
                 {lastTime ? (
                   <Pill
@@ -169,7 +171,7 @@ export default function AutomationsScreen() {
             Automations
           </ThemedText>
           <ThemedText themeColor="textSecondary" numberOfLines={1}>
-            Reminders by email or in chat.
+            Reminders, alarms and emails.
           </ThemedText>
         </View>
         <HeaderAddButton
@@ -189,7 +191,7 @@ export default function AutomationsScreen() {
           ]}>
           <ThemedText type="smallBold">Verify your email to use reminders</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Reminders are sent to {user.email}. Tap to verify it.
+            Your account email is {user.email}. Tap to verify it.
           </ThemedText>
         </Pressable>
       ) : null}
@@ -216,7 +218,7 @@ export default function AutomationsScreen() {
         <View style={[styles.empty, { borderColor: theme.textSecondary }]}>
           <ThemedText type="smallBold">No reminders yet</ThemedText>
           <ThemedText themeColor="textSecondary" type="small">
-            Tap + to add one and it will land in your inbox on time.
+            Tap + to add one: a push notification, an alarm or an email.
           </ThemedText>
         </View>
       ) : null}
