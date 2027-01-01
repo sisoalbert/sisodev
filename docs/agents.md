@@ -146,6 +146,10 @@ An agent's message can carry `links: [{ type: "note" | "reminder", id, title }]`
 - **Server.** The tools collect them during the turn (`AgentToolContext.links`), never from the model's text. They are stored in the `links` JSON column of the room's `messages`, which existing rooms add when they next start. Older messages have none.
 - **Client.** `lib/message-links.ts` turns the title in the text into a link to `/agents/note?id=…` or `/automations/<id>`. A title the text does not mention is added below it. The reminder pages reload the list on every visit, so a reminder made a moment ago is found; one deleted since shows as no longer existing.
 
+## Formatting in replies
+
+Agents write light Markdown. `lib/agent-markdown.ts` swaps it for private-use characters, and the matchers in `lib/message-links.ts` draw bold, italics, code, headings (as bold), bullets and `[text](url)` links (http(s), mailto and tel only). Only an agent's own messages are formatted, never what people type. Copy and Share keep the original text. The chat list and Agent Space previews use `agentTextPreview`, which drops the markers.
+
 ## Agent notes
 
 An agent can write longer things down: "save that packing list as a note" creates an **agent note**, and "add sunscreen", "tidy it up" or "delete it" change it. The agent that wrote a note is the only one that can read or change it. Agents have no access to the notes you write yourself (`docs/notes.md`).

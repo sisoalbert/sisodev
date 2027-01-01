@@ -21,6 +21,7 @@ import { MaxContentWidth, Spacing, WebNoOutlineStyle } from '@/constants/theme';
 import { useSession } from '@/context/session';
 import { useContentWidth } from '@/hooks/use-content-width';
 import { useTheme } from '@/hooks/use-theme';
+import { agentTextPreview } from '@/lib/agent-markdown';
 import { type PeerUser, searchUsers } from '@/lib/chat-api';
 import { haptic } from '@/lib/haptics';
 import { useChatStore } from '@/store/chat-store';
@@ -375,7 +376,13 @@ export default function MessageScreen() {
                             styles.previewText,
                             conv.unreadCount > 0 && styles.unreadPreviewText,
                           ]}>
-                          {last ? (isMine ? `You: ${last.text}` : last.text) : 'No messages yet'}
+                          {!last
+                            ? 'No messages yet'
+                            : isMine
+                              ? `You: ${last.text}`
+                              : conv.peer.agent
+                                ? agentTextPreview(last.text)
+                                : last.text}
                         </ThemedText>
                       </View>
 

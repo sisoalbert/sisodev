@@ -47,7 +47,7 @@ import { playChatSound, preloadChatSounds, restoreChatAudioMode } from '@/lib/ch
 import { ReconnectingChatSocket, type SocketConnectionState } from '@/lib/chat-socket';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { haptic, hapticIncoming } from '@/lib/haptics';
-import { messageLinkTextProps, withLinkTitles } from '@/lib/message-links';
+import { agentMessageTextProps, withLinkTitles } from '@/lib/message-links';
 import { canShareText, shareText } from '@/lib/share';
 import {
   discardRecording,
@@ -70,15 +70,23 @@ const REACTION_AVATAR_SIZE = 20;
 const CHAT_REPLY = { isEnabled: false } as const;
 
 /** What our bubble needs on top of the library's message. */
-type ChatIMessage = IMessage & { voice?: ChatMessageItem; links?: MessageLink[] };
+type ChatIMessage = IMessage & {
+  voice?: ChatMessageItem;
+  links?: MessageLink[];
+  /** Written by an AI agent, which formats with light Markdown. */
+  fromAgent?: boolean;
+};
 
-/** The library's bubble, with links to the notes and reminders an agent's message is about. */
+/** The library's bubble; an agent's message gets its formatting and links to notes and reminders. */
 function renderBubble(props: ComponentProps<typeof Bubble>) {
-  const { links } = props.currentMessage as ChatIMessage;
-  return links?.length ? (
+  const message = props.currentMessage as ChatIMessage;
+  return message.fromAgent && message.text ? (
     <Bubble
       {...props}
-      messageTextProps={{ ...props.messageTextProps, ...messageLinkTextProps(links) }}
+      messageTextProps={{
+        ...props.messageTextProps,
+        ...agentMessageTextProps(message, message.links),
+      }}
     />
   ) : (
     <Bubble {...props} />
@@ -956,6 +964,7 @@ export default function ChatDetailScreen() {
         received: isRead,
         reactions: msg.reactions,
         links: msg.links,
+        fromAgent: peerAgent !== null && !isMine,
       };
     });
   }, [

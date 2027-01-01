@@ -9,6 +9,7 @@ import { DANGER, Pill } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { agentTextPreview } from '@/lib/agent-markdown';
 import type { AgentStatus } from '@/lib/agent-status';
 import type { Agent } from '@/lib/agents-api';
 import type { ConversationSummary } from '@/lib/chat-api';
@@ -99,7 +100,9 @@ export function AgentPanel({
             lines={3}
             value={
               last
-                ? `${last.senderId === agent.userId ? '' : 'You: '}${last.text}`
+                ? last.senderId === agent.userId
+                  ? agentTextPreview(last.text)
+                  : `You: ${last.text}`
                 : conversationNote
             }
           />

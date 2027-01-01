@@ -1,10 +1,15 @@
 import type { IMessage, MessageTextProps } from '@kesha-antonov/react-native-chat';
 import { type Href, router } from 'expo-router';
+import { createElement } from 'react';
+import { Linking, StyleSheet, Text, type TextStyle } from 'react-native';
 
+import { Fonts } from '@/constants/theme';
+import { BOLD, CODE, ITALIC, LINK, markAgentText, withoutMarks } from '@/lib/agent-markdown';
 import type { MessageLink } from '@/lib/chat-api';
 import { haptic } from '@/lib/haptics';
 
 type TextProps = Partial<MessageTextProps<IMessage>>;
+type Matcher = NonNullable<TextProps['matchers']>[number];
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
@@ -21,16 +26,12 @@ function linkHref({ type, id }: MessageLink): Href | null {
 }
 
 /**
- * The title as a whole phrase, with the `**` agents often put around it. Agents change the case
- * mid-sentence ("remind you to read a book"), but a single word must match exactly: a note called
- * "List" should not link every "list".
+ * The title as a whole phrase. Agents change the case mid-sentence ("remind you to read a book"),
+ * but a single word must match exactly: a note called "List" should not link every "list".
  */
 function titlePattern(title: string): RegExp {
   const escaped = title.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-  return new RegExp(
-    `(?:\\*\\*)?${escaped}(?![\\p{L}\\p{N}])(?:\\*\\*)?`,
-    /\s/.test(title) ? 'giu' : 'gu'
-  );
+  return new RegExp(`${escaped}(?![\\p{L}\\p{N}])`, /\s/.test(title) ? 'giu' : 'gu');
 }
 
 function mentions(text: string, title: string): boolean {
@@ -45,27 +46,70 @@ export function withLinkTitles(text: string, links: MessageLink[] | undefined): 
   return missing.length > 0 ? `${text}\n\n${missing.map((link) => link.title).join('\n')}` : text;
 }
 
-/** Text props for the chat library that turn the titles of notes and reminders into links. */
-export function messageLinkTextProps(links: MessageLink[]): TextProps {
+const styles = StyleSheet.create({
+  bold: { fontWeight: '700' },
+  italic: { fontStyle: 'italic' },
+  code: { fontFamily: Fonts?.mono },
+});
+
+/** Draws a marked part in `style`; color and size come from the bubble's text around it. */
+function styleMatcher({ open, close }: { open: string; close: string }, style: TextStyle): Matcher {
   return {
+    // Any type but `url`, `email` and `phone`, which would replace the usual link detection.
+    type: 'mention',
+    pattern: new RegExp(`${open}[^${close}]*${close}`, 'g'),
+    renderLink: (text, _url, index) =>
+      createElement(Text, { key: `style-${index}`, style }, withoutMarks(text)),
+  };
+}
+
+const MARKDOWN_MATCHERS: Matcher[] = [
+  styleMatcher(BOLD, styles.bold),
+  styleMatcher(ITALIC, styles.italic),
+  styleMatcher(CODE, styles.code),
+  {
+    type: 'mention',
+    pattern: new RegExp(`${LINK.open}[^${LINK.close}]*${LINK.close}`, 'g'),
+    getLinkText: (text) => withoutMarks(text.split(LINK.separator)[0]),
+    getLinkUrl: (text) => withoutMarks(text.split(LINK.separator)[1] ?? ''),
+    // `markAgentText` only makes links of http(s), mailto and tel addresses.
+    onPress: (url) => {
+      haptic('tap');
+      Linking.openURL(url).catch(() => haptic('error'));
+    },
+  },
+];
+
+/**
+ * Text props for the chat library that draw an agent's light Markdown and turn the titles of notes
+ * and reminders into links. The message itself keeps its text, so Copy and Share are unchanged.
+ */
+export function agentMessageTextProps(message: IMessage, links: MessageLink[] = []): TextProps {
+  const titles = [...links]
+    .filter((link) => linkHref(link))
+    .sort((a, b) => b.title.length - a.title.length)
+    .map((link) => titlePattern(link.title));
+  return {
+    currentMessage: { ...message, text: markAgentText(message.text, titles) },
     // Longest first, so "Trip plan" is not taken by a note called "Trip".
     matchers: [...links]
       .sort((a, b) => b.title.length - a.title.length)
-      .flatMap((link) => {
+      .flatMap((link): Matcher[] => {
         const href = linkHref(link);
         if (!href) return [];
-        return {
-          // Any type but `url`, `email` and `phone`, which would replace the usual link detection.
-          type: 'mention' as const,
-          pattern: titlePattern(link.title),
-          notPrecededBy: WORD_CHARACTER,
-          getLinkText: (text: string) => text.replace(/^\*\*|\*\*$/g, ''),
-          onPress: () => {
-            haptic('tap');
-            router.push(href);
+        return [
+          {
+            type: 'mention',
+            pattern: titlePattern(link.title),
+            notPrecededBy: WORD_CHARACTER,
+            onPress: () => {
+              haptic('tap');
+              router.push(href);
+            },
           },
-        };
-      }),
+        ];
+      })
+      .concat(MARKDOWN_MATCHERS),
     linkProps: ({ type }) =>
       type === 'mention'
         ? // Holding opens the message menu; without this, letting go would open the link too.
