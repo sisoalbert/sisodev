@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentModelCall, recordAgentModelCalls } from "../lib/agent-costs.ts";
 import { listAgentNoteHeadings } from "../lib/agent-notes.ts";
+import { loadAgentMcpTools, mcpKey } from "../lib/agent-mcp.ts";
 import { listAgentReminders, PROMPT_REMINDER_LIMIT, runAgentTurn } from "../lib/agent-tools.ts";
 import {
   type AgentRun,
@@ -854,9 +855,10 @@ export class ChatRoom extends DurableObject<AppBindings> {
           timeZone: persona.ownerTimeZone ?? DEFAULT_TIME_ZONE,
           now,
         };
-        const [reminders, notes] = await Promise.all([
+        const [reminders, notes, mcp] = await Promise.all([
           listAgentReminders(toolContext, PROMPT_REMINDER_LIMIT),
           listAgentNoteHeadings(toolContext),
+          loadAgentMcpTools(this.env.DB, mcpKey(this.env), agentId),
         ]);
         const result = await runAgentTurn({
           apiKey,
@@ -866,9 +868,10 @@ export class ChatRoom extends DurableObject<AppBindings> {
             timeZone: toolContext.timeZone,
             reminders,
             notes,
+            mcpServers: mcp?.serverNames,
           }),
           history: this.recentTurnsForAgent(agentId, toolContext.timeZone, seq),
-          ctx: toolContext,
+          ctx: { ...toolContext, mcp },
           onModelCall: (call) => modelCalls.push(call),
         });
         run.steps = [...run.steps, ...result.steps];

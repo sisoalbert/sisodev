@@ -89,6 +89,7 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="agents/create" />
+        <Stack.Screen name="agents/mcp" />
         <Stack.Screen name="agents/memory" />
         <Stack.Screen name="agents/model" />
         <Stack.Screen name="agents/note" />

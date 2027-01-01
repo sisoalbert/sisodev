@@ -23,6 +23,7 @@ export default defineConfig(async () => {
             OPENROUTER_API_KEY: "or_test_key",
             VAPID_PRIVATE_KEY: JSON.stringify(vapidPrivateJwk),
             EXPO_ACCESS_TOKEN: "expo_test_token",
+            MCP_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
           },
         },
       }),

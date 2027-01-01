@@ -1,4 +1,16 @@
 import { Hono } from "hono";
+import {
+  addAgentMcpServer,
+  deleteAgentMcpServer,
+  listAgentMcpServers,
+  loadMcpToolLabels,
+  MAX_ENABLED_MCP_TOOLS,
+  MAX_MCP_SERVERS_PER_AGENT,
+  mcpKey,
+  refreshAgentMcpServer,
+  updateAgentMcpServer,
+  validateMcpServerInput,
+} from "../lib/agent-mcp.ts";
 import { loadAgentMemory, MAX_MEMORY_LENGTH, validateMemoryInput } from "../lib/agent-memory.ts";
 import {
   AGENT_MODEL_TIERS,
@@ -6,7 +18,7 @@ import {
   DEFAULT_AGENT_MODEL,
   resolveAgentModel,
 } from "../lib/agent-models.ts";
-import { AGENT_TOOLS, MAX_MODEL_CALLS } from "../lib/agent-tools.ts";
+import { AGENT_TOOLS, MAX_MODEL_CALLS, MAX_MODEL_CALLS_WITH_MCP } from "../lib/agent-tools.ts";
 import { aiLimitResetDay, loadAiUsage } from "../lib/ai-limits.ts";
 import {
   ACTIVITY_DAYS,
@@ -40,11 +52,26 @@ import { requireAuth } from "../middleware/auth.ts";
 import { noStoreMiddleware, requireCsrfForCookieAuth } from "../middleware/security.ts";
 import type { AppEnv } from "../types.ts";
 
+async function ownsAgent(db: D1Database, ownerId: string, agentUserId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 FROM agents WHERE user_id = ?1 AND owner_id = ?2")
+    .bind(agentUserId, ownerId)
+    .first();
+  return row !== null;
+}
+
+/** Counts one attempt to reach an MCP server; the seconds to wait when there were too many. */
+async function mcpRetryAfter(db: D1Database, userId: string): Promise<number | null> {
+  const { limit, windowSeconds } = RATE_LIMITS.connectMcpUser;
+  const rate = await new D1RateLimiter(db).consume(`connect-mcp:user:${userId}`, limit, windowSeconds);
+  return rate.allowed ? null : rate.retryAfterSeconds;
+}
+
 /** Agent runs listed on the details page. */
 const RECENT_RUNS = 10;
 
 /** What the owner sees of a run: what happened, not the raw errors or tool payloads. */
-function toRunSummary({ stepsJson, ...run }: StoredAgentRun) {
+function toRunSummary({ stepsJson, ...run }: StoredAgentRun, labels: Map<string, string>) {
   const steps = parseRunSteps(stepsJson);
   return {
     id: run.id,
@@ -58,7 +85,9 @@ function toRunSummary({ stepsJson, ...run }: StoredAgentRun) {
       (last, step) => (step.kind === "model" && step.model ? step.model : last),
       null
     ),
-    tools: steps.flatMap((step) => (step.kind === "tool" ? [{ name: step.name, ok: step.ok }] : [])),
+    tools: steps.flatMap((step) =>
+      step.kind === "tool" ? [{ name: step.name, ok: step.ok, label: labels.get(step.name) }] : []
+    ),
   };
 }
 
@@ -210,6 +239,15 @@ agentsRoutes.get("/:id", async (c) => {
     db.prepare("SELECT COUNT(*) AS count FROM agent_notes WHERE agent_user_id = ?1").bind(id),
   ]);
 
+  const mcpServers = (await listAgentMcpServers(db, user.id, id)).map((server) => ({
+    id: server.id,
+    name: server.name,
+    enabled: server.enabled,
+    enabledTools: server.tools.filter((tool) => tool.enabled).length,
+  }));
+  const toolLabels = await loadMcpToolLabels(db, id);
+  const hasMcpTools = mcpServers.some((server) => server.enabled && server.enabledTools > 0);
+
   const conversation = conversations.results[0] as { id: string } | undefined;
   const runs = conversation
     ? await c.env.CHAT_ROOMS.getByName(conversation.id).getRecentAgentRuns(RECENT_RUNS)
@@ -229,17 +267,18 @@ agentsRoutes.get("/:id", async (c) => {
         ready: Boolean(c.env.OPENROUTER_API_KEY),
         timeZone: isValidTimeZone(timezone) ? timezone : DEFAULT_TIME_ZONE,
         historyMessages: AGENT_HISTORY_LIMIT,
-        maxModelCalls: MAX_MODEL_CALLS,
+        maxModelCalls: hasMcpTools ? MAX_MODEL_CALLS_WITH_MCP : MAX_MODEL_CALLS,
         maxMemoryLength: MAX_MEMORY_LENGTH,
       },
       capabilities: AGENT_TOOLS.map(({ function: { name } }) => ({
         name,
         uses: toolCounts.get(name) ?? 0,
       })),
+      mcpServers,
       usage: { days: ACTIVITY_DAYS, ...totals },
       scheduledReminders: (reminders.results[0] as { count: number }).count,
       noteCount: (notes.results[0] as { count: number }).count,
-      runs: runs.map(toRunSummary),
+      runs: runs.map((run) => toRunSummary(run, toolLabels)),
     },
     200
   );
@@ -299,6 +338,93 @@ agentsRoutes.put("/:id/model", requireCsrfForCookieAuth, async (c) => {
     return c.json({ error: "Agent not found" }, 404);
   }
   return c.json({ model: row.model }, 200);
+});
+
+/** MCP servers linked to this agent only (docs/agents.md, "Connected tools (MCP)"). */
+agentsRoutes.get("/:id/mcp", async (c) => {
+  const userId = c.get("user").id;
+  if (!(await ownsAgent(c.env.DB, userId, c.req.param("id")))) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+  return c.json(
+    {
+      servers: await listAgentMcpServers(c.env.DB, userId, c.req.param("id")),
+      maxServers: MAX_MCP_SERVERS_PER_AGENT,
+      maxEnabledTools: MAX_ENABLED_MCP_TOOLS,
+    },
+    200
+  );
+});
+
+agentsRoutes.post("/:id/mcp", requireCsrfForCookieAuth, async (c) => {
+  const userId = c.get("user").id;
+  const agentId = c.req.param("id");
+  const parsed = await readBoundedJson(c.req.raw, MAX_AGENT_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const input = validateMcpServerInput(parsed.data);
+  if (!input.ok) {
+    return c.json({ error: input.error }, 400);
+  }
+  if (!(await ownsAgent(c.env.DB, userId, agentId))) {
+    return c.json({ error: "Agent not found" }, 404);
+  }
+  const retryAfter = await mcpRetryAfter(c.env.DB, userId);
+  if (retryAfter !== null) {
+    c.header("Retry-After", String(retryAfter));
+    return c.json({ error: "Too many connection attempts. Please try again later." }, 429);
+  }
+  const result = await addAgentMcpServer(c.env.DB, mcpKey(c.env), userId, agentId, input);
+  return result.ok
+    ? c.json({ server: result.server, skippedTools: result.skippedTools }, 201)
+    : c.json({ error: result.error }, result.status);
+});
+
+agentsRoutes.patch("/:id/mcp/:serverId", requireCsrfForCookieAuth, async (c) => {
+  const parsed = await readBoundedJson(c.req.raw, MAX_AGENT_BODY_BYTES);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, parsed.status);
+  }
+  const result = await updateAgentMcpServer(
+    c.env.DB,
+    c.get("user").id,
+    c.req.param("id"),
+    c.req.param("serverId"),
+    parsed.data
+  );
+  return result.ok
+    ? c.json({ server: result.server }, 200)
+    : c.json({ error: result.error }, result.status);
+});
+
+agentsRoutes.post("/:id/mcp/:serverId/refresh", requireCsrfForCookieAuth, async (c) => {
+  const userId = c.get("user").id;
+  const retryAfter = await mcpRetryAfter(c.env.DB, userId);
+  if (retryAfter !== null) {
+    c.header("Retry-After", String(retryAfter));
+    return c.json({ error: "Too many connection attempts. Please try again later." }, 429);
+  }
+  const result = await refreshAgentMcpServer(
+    c.env.DB,
+    mcpKey(c.env),
+    userId,
+    c.req.param("id"),
+    c.req.param("serverId")
+  );
+  return result.ok
+    ? c.json({ server: result.server, skippedTools: result.skippedTools }, 200)
+    : c.json({ error: result.error }, result.status);
+});
+
+agentsRoutes.delete("/:id/mcp/:serverId", requireCsrfForCookieAuth, async (c) => {
+  const deleted = await deleteAgentMcpServer(
+    c.env.DB,
+    c.get("user").id,
+    c.req.param("id"),
+    c.req.param("serverId")
+  );
+  return deleted ? c.body(null, 204) : c.json({ error: "Connection not found" }, 404);
 });
 
 agentsRoutes.delete("/:id", requireCsrfForCookieAuth, async (c) => {

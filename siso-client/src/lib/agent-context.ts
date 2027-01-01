@@ -43,9 +43,11 @@ const COLORS = {
 
 const CHARS_PER_TOKEN = 4;
 /** Measured from `buildAgentSystemPrompt` with an empty persona, memory, reminder and note list. */
-const BASE_PROMPT_CHARS = 4150;
+const BASE_PROMPT_CHARS = 4430;
 /** Measured from `AGENT_TOOLS` as JSON, divided by its 12 tools. */
 const CHARS_PER_TOOL = 595;
+/** A rough average: MCP tools range from a few words to the server's 4,500-character cap. */
+const CHARS_PER_MCP_TOOL = 800;
 /** One line of the prompt's reminder list: id, title and time. At most 10 are sent. */
 const CHARS_PER_REMINDER = 110;
 const MAX_PROMPT_REMINDERS = 10;
@@ -60,7 +62,7 @@ function toTokens(chars: number): number {
 
 /** `messages` are the chat's sent messages, newest first; null while they are not loaded. */
 export function buildAgentContext(
-  { agent, environment, capabilities, scheduledReminders, noteCount = 0 }: AgentDetails,
+  { agent, environment, capabilities, mcpServers, scheduledReminders, noteCount = 0 }: AgentDetails,
   messages: ContextMessage[] | null
 ): AgentContext {
   const messageTokens = messages
@@ -75,6 +77,12 @@ export function buildAgentContext(
       )
     : null;
   const toolTokens = toTokens(capabilities.length * CHARS_PER_TOOL);
+  // Older servers do not send the list.
+  const mcpToolCount = mcpServers?.reduce(
+    (count, server) => count + (server.enabled ? server.enabledTools : 0),
+    0
+  );
+  const mcpTokens = toTokens((mcpToolCount ?? 0) * CHARS_PER_MCP_TOOL);
   const promptTokens = toTokens(
     BASE_PROMPT_CHARS +
       agent.name.length +
@@ -87,7 +95,9 @@ export function buildAgentContext(
   const memoryTokens = toTokens(memory.length);
 
   const used =
-    messageTokens === null ? 'unknown' : messageTokens + toolTokens + promptTokens + memoryTokens;
+    messageTokens === null
+      ? 'unknown'
+      : messageTokens + mcpTokens + toolTokens + promptTokens + memoryTokens;
   const window = environment.contextWindow ?? 'unknown';
   const free =
     typeof used === 'number' && typeof window === 'number' ? Math.max(0, window - used) : 'unknown';
@@ -97,7 +107,12 @@ export function buildAgentContext(
     window,
     rows: [
       { key: 'messages', label: 'Messages', value: messageTokens ?? 'unknown', color: COLORS.blue },
-      { key: 'mcp-tools', label: 'MCP tools', value: 'unsupported', color: COLORS.orange },
+      {
+        key: 'mcp-tools',
+        label: 'MCP tools',
+        value: mcpToolCount === undefined ? 'unsupported' : mcpTokens,
+        color: COLORS.orange,
+      },
       { key: 'system-tools', label: 'System tools', value: toolTokens, color: COLORS.green },
       { key: 'system-prompt', label: 'System prompt', value: promptTokens, color: COLORS.gray },
       { key: 'skills', label: 'Skills', value: 'unsupported', color: COLORS.gray },
@@ -132,7 +147,7 @@ export function buildAgentContext(
       },
     ],
     counts: [
-      { key: 'mcp-count', label: 'MCP tools', value: 'unsupported' },
+      { key: 'mcp-count', label: 'MCP tools', value: mcpToolCount ?? 'unsupported' },
       { key: 'system-count', label: 'System tools', value: capabilities.length },
       { key: 'memory-count', label: 'Memory files', value: memory ? 1 : 0 },
       { key: 'skills-count', label: 'Skills', value: 'unsupported' },

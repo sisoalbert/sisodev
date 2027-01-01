@@ -76,6 +76,10 @@ export default defineConfig(({ mode }) => {
         // Not declared here on purpose (a declared secret is required): the optional Expo access
         // token EXPO_ACCESS_TOKEN, needed once "Enhanced push security" is on at expo.dev.
         // `cf workers secrets update EXPO_ACCESS_TOKEN --type secret_text` (lib/push.ts reads it).
+        // Also optional and undeclared: MCP_ENCRYPTION_KEY, 32 random bytes in base64
+        // (`openssl rand -base64 32`), which encrypts the URLs and tokens of agents' MCP servers
+        // (lib/agent-mcp.ts). Without it connected tools are off. Never change it once in use:
+        // saved connections could not be read and would have to be added again.
         // Public Web OAuth 2.0 Client ID from Firebase/GCP project `sisodv`, used to verify
         // Google Sign-In ID tokens (`aud` claim) from iOS, Android and Web clients.
         GOOGLE_WEB_CLIENT_ID: bindings.text(

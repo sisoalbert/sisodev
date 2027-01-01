@@ -128,7 +128,8 @@ export type AgentRunSummary = {
   modelCalls: number;
   /** The model that wrote the reply; null when none answered. */
   model: string | null;
-  tools: { name: string; ok: boolean }[];
+  /** `label` is set for connected MCP tools ("Search issues · Linear"). */
+  tools: { name: string; ok: boolean; label?: string }[];
 };
 
 export type AgentDetails = {
@@ -156,6 +157,8 @@ export type AgentDetails = {
     fallbacks: number;
     remindersPosted: number;
   };
+  /** MCP servers linked to this agent; missing on servers older than connected tools. */
+  mcpServers?: { id: string; name: string; enabled: boolean; enabledTools: number }[];
   scheduledReminders: number;
   /** Notes the agent has written; missing on servers older than agent notes. */
   noteCount?: number;
@@ -198,6 +201,94 @@ export async function saveAgentMemory(token: string, userId: string, memory: str
     })
   );
   return ((await response.json()) as { memory: string }).memory;
+}
+
+/** An MCP server linked to one agent. The server never sends its URL or token back. */
+export type AgentMcpServer = {
+  id: string;
+  name: string;
+  host: string;
+  enabled: boolean;
+  /** `readOnly` is what the MCP server says about the tool. */
+  tools: { name: string; description: string; readOnly: boolean; enabled: boolean }[];
+  createdAt: string;
+};
+
+export type AgentMcpList = {
+  servers: AgentMcpServer[];
+  maxServers: number;
+  /** Most tools allowed per server. */
+  maxEnabledTools: number;
+};
+
+function mcpPath(userId: string, serverId?: string): string {
+  const base = `/api/v1/agents/${encodeURIComponent(userId)}/mcp`;
+  return serverId ? `${base}/${encodeURIComponent(serverId)}` : base;
+}
+
+export async function listAgentMcpServers(token: string, userId: string): Promise<AgentMcpList> {
+  const response = await expectOk(
+    await authFetch(mcpPath(userId), { method: 'GET', headers: authHeaders(token) })
+  );
+  return (await response.json()) as AgentMcpList;
+}
+
+/** Connects to the server and saves it when that works. */
+export async function addAgentMcpServer(
+  token: string,
+  userId: string,
+  input: { url: string; name: string; token: string }
+): Promise<{ server: AgentMcpServer; skippedTools: number }> {
+  const response = await expectOk(
+    await authFetch(mcpPath(userId), {
+      method: 'POST',
+      headers: authHeaders(token, true),
+      body: JSON.stringify(input),
+    })
+  );
+  return (await response.json()) as { server: AgentMcpServer; skippedTools: number };
+}
+
+/** `enabledTools` is the whole new list of allowed tools. */
+export async function updateAgentMcpServer(
+  token: string,
+  userId: string,
+  serverId: string,
+  change: { enabled?: boolean; enabledTools?: string[] }
+): Promise<AgentMcpServer> {
+  const response = await expectOk(
+    await authFetch(mcpPath(userId, serverId), {
+      method: 'PATCH',
+      headers: authHeaders(token, true),
+      body: JSON.stringify(change),
+    })
+  );
+  return ((await response.json()) as { server: AgentMcpServer }).server;
+}
+
+/** Reads the server's tool list again. */
+export async function refreshAgentMcpServer(
+  token: string,
+  userId: string,
+  serverId: string
+): Promise<AgentMcpServer> {
+  const response = await expectOk(
+    await authFetch(`${mcpPath(userId, serverId)}/refresh`, {
+      method: 'POST',
+      headers: authHeaders(token),
+    })
+  );
+  return ((await response.json()) as { server: AgentMcpServer }).server;
+}
+
+export async function deleteAgentMcpServer(
+  token: string,
+  userId: string,
+  serverId: string
+): Promise<void> {
+  await expectOk(
+    await authFetch(mcpPath(userId, serverId), { method: 'DELETE', headers: authHeaders(token) })
+  );
 }
 
 export async function deleteAgent(token: string, userId: string): Promise<void> {

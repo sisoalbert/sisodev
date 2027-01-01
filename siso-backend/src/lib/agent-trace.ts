@@ -169,13 +169,19 @@ function withoutNoteText(value: unknown): unknown {
 
 /**
  * A tool call's arguments and result as they are stored in a trace. Note text is left out, so a
- * deleted note does not live on in the traces.
+ * deleted note does not live on in the traces, and so is everything a connected MCP tool was sent
+ * or returned.
  */
 export function traceToolCall(
   name: string,
   rawArgs: string,
   result: unknown
 ): { args: JsonValue; result: JsonValue } {
+  // Connected MCP tools carry data from the owner's other accounts, which admins must not see.
+  if (name.startsWith("mcp_")) {
+    const { ok, error } = (result ?? {}) as { ok?: unknown; error?: unknown };
+    return { args: `[${rawArgs.length} characters]`, result: cutJson({ ok, error }) };
+  }
   if (!NOTE_TOOLS.has(name)) {
     return { args: traceArgs(rawArgs), result: cutJson(result) };
   }

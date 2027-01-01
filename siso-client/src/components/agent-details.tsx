@@ -91,7 +91,7 @@ const OUTCOME_LABEL: Record<AgentRunSummary['outcome'], string> = {
 function capability(name: string): Capability {
   return (
     CAPABILITIES[name] ?? {
-      title: name.replaceAll('_', ' '),
+      title: name.replace(/^mcp_/, '').replaceAll('_', ' '),
       subtitle: 'Tool',
       icon: { ios: 'wrench', android: 'build', web: 'build' },
     }
@@ -212,7 +212,17 @@ export function AgentDetailsSections({
     );
   }
 
-  const { agent, environment, capabilities, usage, scheduledReminders, noteCount = 0, runs } = details;
+  const {
+    agent,
+    environment,
+    capabilities,
+    mcpServers,
+    usage,
+    scheduledReminders,
+    noteCount = 0,
+    runs,
+  } = details;
+  const activeServers = mcpServers?.filter((server) => server.enabled) ?? [];
 
   return (
     <>
@@ -290,6 +300,29 @@ export function AgentDetailsSections({
         <TextCard text={readableMemory(agent.memory)} empty="Nothing remembered yet." />
       </View>
 
+      {mcpServers ? (
+        <View style={styles.section}>
+          <SectionLabel>Connected tools</SectionLabel>
+          <Group>
+            <Row
+              icon={{ ios: 'puzzlepiece.extension', android: 'extension', web: 'extension' }}
+              tint={TINTS.violet}
+              title="MCP servers"
+              subtitle={
+                activeServers.length > 0
+                  ? activeServers
+                      .map(({ name, enabledTools }) => `${name} (${plural(enabledTools, 'tool')})`)
+                      .join(', ')
+                  : mcpServers.length > 0
+                    ? 'Turned off'
+                    : 'Link outside tools to this agent only'
+              }
+              onPress={() => router.push({ pathname: '/agents/mcp', params: { id: agent.userId } })}
+            />
+          </Group>
+        </View>
+      ) : null}
+
       <AgentContextCard details={details} conversationId={conversationId} />
 
       <View style={styles.section}>
@@ -364,7 +397,7 @@ export function AgentDetailsSections({
                     {run.tools.map((tool, index) => (
                       <Pill
                         key={index}
-                        label={`${capability(tool.name).title}${tool.ok ? '' : ' · failed'}`}
+                        label={`${tool.label ?? capability(tool.name).title}${tool.ok ? '' : ' · failed'}`}
                         color={tool.ok ? TINTS.blue : TINTS.red}
                       />
                     ))}

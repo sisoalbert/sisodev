@@ -6,6 +6,7 @@
  */
 import { addMemoryFact, changeAgentMemory, removeMemoryFact } from "./agent-memory.ts";
 import type { AgentModelCall } from "./agent-costs.ts";
+import type { AgentMcpToolset } from "./agent-mcp.ts";
 import {
   type AgentNoteRow,
   createAgentNote,
@@ -49,6 +50,8 @@ import {
  * one may not call tools, so it always answers with every result in view.
  */
 export const MAX_MODEL_CALLS = 3;
+/** The same for an agent with connected MCP tools: looking something up often takes a few steps. */
+export const MAX_MODEL_CALLS_WITH_MCP = 5;
 /** Tool calls run from one model response; the model is told that extra ones were not run. */
 const MAX_TOOL_CALLS_PER_RESPONSE = 5;
 /** Reminders listed in the system prompt (the list tool returns all of them). */
@@ -64,6 +67,8 @@ export type AgentToolContext = {
   now: Date;
   /** Notes and reminders saved so far in this turn, by id, filled in by the tools. */
   links?: Map<string, MessageLink>;
+  /** Outside tools the owner connected to this agent (lib/agent-mcp.ts). */
+  mcp?: AgentMcpToolset | null;
 };
 
 const REMINDER_TIME_PROPERTIES = {
@@ -831,6 +836,9 @@ export async function runAgentTool(call: AgentToolCall, ctx: AgentToolContext): 
   }
 
   try {
+    if (ctx.mcp?.has(call.function.name)) {
+      return await ctx.mcp.call(call.function.name, args);
+    }
     switch (call.function.name) {
       case "create_reminder":
         return await createReminderTool(args, ctx);
@@ -906,7 +914,7 @@ export type AgentTurnResult = (
 
 /**
  * One agent reply: calls the model with the tools, runs the tools it asks for, feeds the results
- * back, and stops when it answers in text or after MAX_MODEL_CALLS calls. If it never answers, or a
+ * back, and stops when it answers in text or after the most model calls allowed. If it never answers, or a
  * call fails after tools ran, the server's own confirmations of everything saved in the turn become
  * the reply, so the owner always learns what was actually done.
  */
@@ -948,15 +956,17 @@ export async function runAgentTurn(params: {
     return done(lines.length > 0 ? { ok: true, text: lines.join("\n") } : failure);
   };
 
-  for (let call = 1; call <= MAX_MODEL_CALLS; call += 1) {
-    const isLastCall = call === MAX_MODEL_CALLS;
+  const tools = ctx.mcp ? [...AGENT_TOOLS, ...ctx.mcp.specs] : AGENT_TOOLS;
+  const maxModelCalls = ctx.mcp ? MAX_MODEL_CALLS_WITH_MCP : MAX_MODEL_CALLS;
+  for (let call = 1; call <= maxModelCalls; call += 1) {
+    const isLastCall = call === maxModelCalls;
     const started = Date.now();
     const usage: { tokens?: number; cost?: number } = {};
     const result = await agentCompletionWithOpenRouter({
       apiKey: params.apiKey,
       model: params.model,
       messages,
-      tools: AGENT_TOOLS,
+      tools,
       toolChoice: isLastCall ? "none" : "auto",
       onAttempt: (attempt) => {
         const { totalTokens, cost } = attempt.usage;
@@ -1022,7 +1032,10 @@ export async function runAgentTurn(params: {
       });
       if (!outcome.ok) {
         problems.push(describeToolError(outcome));
-      } else if (!READ_ONLY_TOOLS.has(toolCall.function.name)) {
+      } else if (
+        !READ_ONLY_TOOLS.has(toolCall.function.name) &&
+        !ctx.mcp?.isReadOnly(toolCall.function.name)
+      ) {
         saved.push(outcome.message);
       }
       messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome) });

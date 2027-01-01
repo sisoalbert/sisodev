@@ -191,3 +191,55 @@ export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
   return bytesToHex(new Uint8Array(digest));
 }
+
+const SEAL_VERSION = "v1";
+const SEAL_KEY_BYTES = 32;
+const SEAL_IV_BYTES = 12;
+
+/** Imports a base64 256-bit key for `sealText`/`openText`; null when it is missing or malformed. */
+export async function importSealKey(base64: string | undefined): Promise<CryptoKey | null> {
+  const bytes = base64 ? base64ToBytes(base64.trim()) : null;
+  if (!bytes || bytes.byteLength !== SEAL_KEY_BYTES) {
+    return null;
+  }
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+/**
+ * Encrypts text that must be read back later (unlike passwords and sessions, which are hashed).
+ * `context` is authenticated but not stored: opening with another one fails, so a sealed value
+ * cannot be moved to a different row.
+ */
+export async function sealText(key: CryptoKey, text: string, context: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(SEAL_IV_BYTES));
+  const sealed = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: textEncoder.encode(context) },
+    key,
+    textEncoder.encode(text)
+  );
+  return `${SEAL_VERSION}.${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(sealed))}`;
+}
+
+/** Decrypts a `sealText` value; null when the key or context is wrong or it was changed. */
+export async function openText(
+  key: CryptoKey,
+  sealed: string,
+  context: string
+): Promise<string | null> {
+  const [version, ivB64, dataB64] = sealed.split(".");
+  const iv = base64ToBytes(ivB64 ?? "");
+  const data = base64ToBytes(dataB64 ?? "");
+  if (version !== SEAL_VERSION || iv?.byteLength !== SEAL_IV_BYTES || !data) {
+    return null;
+  }
+  try {
+    const opened = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: textEncoder.encode(context) },
+      key,
+      data
+    );
+    return new TextDecoder().decode(opened);
+  } catch {
+    return null;
+  }
+}
